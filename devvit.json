@@ -1,6 +1,14 @@
 {
   "$schema": "https://developers.reddit.com/schema/config-file.v1.json",
   "name": "atoz-1v1",
+  "permissions": {
+    "redis": true,
+    "realtime": true,
+    "reddit": {
+      "enable": true,
+      "asUser": ["SUBMIT_COMMENT"]
+    }
+  },
   "post": {
     "dir": "dist/client",
     "entrypoints": {
@@ -17,26 +25,35 @@
     "dir": "dist/server",
     "entry": "index.cjs"
   },
+  "scheduler": {
+    "tasks": {
+      "daily-post": {
+        "endpoint": "/internal/daily-post",
+        "cron": "0 0 * * *"
+      }
+    }
+  },
   "menu": {
     "items": [
       {
-        "label": "Create a new post",
-        "description": "atoz-1v1",
+        "label": "AtoZ: create today's post",
+        "description": "Create today's AtoZ Daily custom post (if missing) and open it",
         "location": "subreddit",
         "forUserType": "moderator",
-        "endpoint": "/internal/menu/post-create"
+        "endpoint": "/internal/daily-post"
       },
       {
-        "label": "Example form",
-        "description": "Show a simple form",
-        "location": "subreddit",
+        "label": "AtoZ: review flagged runs",
+        "description": "Inspect and approve or reject flagged sub-2.6s speed runs",
+        "location": "post",
         "forUserType": "moderator",
-        "endpoint": "/internal/menu/example-form"
+        "postFilter": "currentApp",
+        "endpoint": "/internal/menu/flagged-runs"
       }
     ]
   },
   "forms": {
-    "exampleForm": "/internal/form/example-submit"
+    "approveFlaggedForm": "/internal/form/approve-flagged"
   },
   "triggers": {
     "onAppInstall": "/internal/triggers/on-app-install"
