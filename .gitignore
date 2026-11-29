@@ -1,9 +1,8 @@
-node_modules/
-dist/
-.vite/
-*.local
-.env
-.env.*
-!.env.example
+node_modules
 .DS_Store
-Thumbs.db
+dist
+coverage
+.env
+.env*
+.devvit
+*.log

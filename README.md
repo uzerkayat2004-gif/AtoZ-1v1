@@ -1,30 +1,27 @@
-# AtoZ 1v1
+## Devvit React Starter
 
-Head-to-head competitive A-to-Z alphabet typing sprint game with an interactive 3D mechanical keyboard, game lobby client, live practice bots, solo time trials, and regional leaderboards.
+A starter to build web applications on Reddit's developer platform
 
-## Features
-
-- **Interactive 3D Mechanical Keyboard**: Sculpted 65% staggered QWERTY layout with dual Light and Warm Carbon Dark themes, Web Audio mechanical switch synthesis (`Thock`, `Clicky`, `Synth`), and instant homepage 1v1-vs-Robot warmups.
-- **Game Lobby & Modes**: Multi-tab game client featuring Ranked 1v1 matchmaking, Friend Duel rooms with shareable codes, 7-tier Practice Bots (`Bronze` to `Grandmaster`), and Solo Sprint.
-- **Live Duel Engine**: Millisecond race timer with `250ms` wrong-key lockout and `300ms` false-start penalty across Classic (`A → Z`), Reverse (`Z → A`), and Shuffled sequences.
-- **Rankings & Career Stats**: World, Continent, and Country ladders alongside career win–loss records, fastest splits, milestones, and persistent browser preferences.
-
-## Tech Stack
-
-- **Frontend**: React 19, TypeScript, Vite 6, Tailwind CSS v4, Framer Motion, Lucide React
-- **Testing**: Vitest & jsdom
+- [Devvit](https://developers.reddit.com/): A way to build and deploy immersive games on Reddit
+- [Vite](https://vite.dev/): For compiling the webView
+- [React](https://react.dev/): For UI
+- [Hono](https://hono.dev/): For backend logic
+- [Tailwind](https://tailwindcss.com/): For styles
+- [TypeScript](https://www.typescriptlang.org/): For type safety
 
 ## Getting Started
 
-```bash
-pnpm install
-pnpm dev
-```
+> Make sure you have Node 22 downloaded on your machine before running!
 
-Open `http://localhost:5173/` in your browser.
+1. Run `npm create devvit@latest --template=react`
+2. Go through the installation wizard. You will need to create a Reddit account and connect it to Reddit developers
+3. Copy the command on the success page into your terminal
 
-## Scripts
+## Commands
 
-- `pnpm dev` — Start the Vite development server on port `5173`
-- `pnpm test` — Run Vitest unit tests (`tests/elo.test.ts`, `tests/typingEngine.test.ts`)
-- `pnpm build` — Type-check with `tsc --noEmit` and build production assets
+- `npm run dev`: Starts a development server where you can develop your application live on Reddit.
+- `npm run build`: Builds your client and server projects
+- `npm run deploy`: Uploads a new version of your app
+- `npm run launch`: Publishes your app for review
+- `npm run login`: Logs your CLI into Reddit
+- `npm run type-check`: Type checks, lints, and prettifies your app
