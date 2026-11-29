@@ -1,6 +1,8 @@
 import { Hono } from 'hono';
 import { serve } from '@hono/node-server';
-import { createServer, getServerPort } from '@devvit/web/server';
+import type { UiResponse } from '@devvit/web/shared';
+import { type TaskResponse, context, createServer, getServerPort } from '@devvit/web/server';
+import { ensureTodaysDailyPost } from './core/post';
 import { api } from './routes/api';
 import { forms } from './routes/forms';
 import { menu } from './routes/menu';
@@ -8,6 +10,49 @@ import { triggers } from './routes/triggers';
 
 const app = new Hono();
 const internal = new Hono();
+
+/**
+ * Shared idempotent handler for BOTH the daily UTC 00:00 cron task
+ * and the moderator "AtoZ: create today's post" menu action.
+ */
+internal.post('/daily-post', async (c) => {
+  let isSchedulerTask = false;
+  try {
+    const rawBody = await c.req.json<Record<string, unknown>>();
+    if (rawBody && typeof rawBody['name'] === 'string' && 'data' in rawBody) {
+      isSchedulerTask = true;
+    }
+  } catch {
+    // Empty or non-JSON body treated cleanly
+  }
+
+  try {
+    const result = await ensureTodaysDailyPost();
+    if (isSchedulerTask) {
+      return c.json<TaskResponse>({}, 200);
+    }
+
+    const postSlug = result.postId.replace(/^t3_/, '');
+    return c.json<UiResponse>(
+      {
+        navigateTo: `https://reddit.com/r/${context.subredditName}/comments/${postSlug}`,
+        showToast: {
+          appearance: 'success',
+          text: result.created
+            ? `Created ${result.postTitle}`
+            : `Today's post already exists (${result.dayKey})`,
+        },
+      },
+      200
+    );
+  } catch (error) {
+    console.error(`Error in /internal/daily-post:`, error);
+    if (isSchedulerTask) {
+      return c.json<TaskResponse>({}, 500);
+    }
+    return c.json<UiResponse>({ showToast: 'Failed to create today’s daily post.' }, 400);
+  }
+});
 
 internal.route('/menu', menu);
 internal.route('/form', forms);

@@ -1,0 +1,578 @@
+import { realtime, redis } from '@devvit/web/server';
+import {
+  computeSmartBotMsPerLetter,
+  generateSmartBotRoundSchedule,
+  pickSmartBotName,
+} from '../../shared/bots';
+import { getDuelChallengeForDay, getUtcDayKey } from '../../shared/calendar';
+import {
+  FRIEND_ROOM_CONFIG,
+  GAME_CONFIG,
+  LIVE_MATCH_CONFIG,
+  MATCHMAKING_CONFIG,
+} from '../../shared/config';
+import { generateSequence, getDailyDuelRoundSequence } from '../../shared/sequences';
+import type {
+  BotRoundSchedule,
+  FriendRoom,
+  MatchState,
+  QueueParticipant,
+  QueueStatusResponse,
+  QueueType,
+  SequenceMode,
+} from '../../shared/types';
+import { REDIS_KEYS, createRandomId } from './redisStore';
+
+type QueueMeta = QueueParticipant & {
+  queue: QueueType;
+  dayKey: string;
+  joinedAt: number;
+};
+
+function getAllowedEloGap(waitedMs: number): number {
+  for (let i = MATCHMAKING_CONFIG.gapSchedule.length - 1; i >= 0; i--) {
+    const step = MATCHMAKING_CONFIG.gapSchedule[i];
+    if (step && waitedMs >= step.elapsedMs) {
+      return step.maxEloGap;
+    }
+  }
+  return 100;
+}
+
+function buildInitialMatchState(params: {
+  matchId: string;
+  dayKey: string;
+  mode: MatchState['mode'];
+  queueOrigin: MatchState['queueOrigin'];
+  unrankedBotFallback: boolean;
+  players: [QueueParticipant, QueueParticipant];
+  sequenceModeOverride?: SequenceMode | undefined;
+  seriesFormatOverride?: 3 | 5 | undefined;
+  nowMs?: number | undefined;
+}): MatchState {
+  const nowMs = params.nowMs ?? Date.now();
+  const dailyDuel = getDuelChallengeForDay(params.dayKey);
+
+  let sequenceMode: SequenceMode = 'classic';
+  let seriesFormat: MatchState['seriesFormat'] = 3;
+  let runs = 1;
+  let letterCount: number = GAME_CONFIG.alphabetLength;
+  let roundLimitMs: number = GAME_CONFIG.rankedRoundLimitMs;
+  let duelKind: MatchState['duelKind'];
+
+  if (params.mode === 'duel-daily') {
+    duelKind = dailyDuel.kind;
+    sequenceMode = dailyDuel.sequenceMode;
+    seriesFormat = dailyDuel.seriesFormat;
+    runs = dailyDuel.runs;
+    letterCount = dailyDuel.letterCount;
+    roundLimitMs = dailyDuel.roundLimitMs;
+  } else if (params.mode === 'friend') {
+    sequenceMode = params.sequenceModeOverride ?? 'classic';
+    seriesFormat = params.seriesFormatOverride ?? 3;
+    roundLimitMs = GAME_CONFIG.friendRoomRoundLimitMs;
+  }
+
+  const roundSeed = `${params.dayKey}:${params.matchId}:1`;
+  const sequence =
+    params.mode === 'duel-daily' && duelKind
+      ? getDailyDuelRoundSequence(params.dayKey, duelKind, params.matchId, 1)
+      : generateSequence(sequenceMode, {
+          seed: sequenceMode === 'shuffled' ? roundSeed : undefined,
+          runs,
+        });
+
+  const p0 = params.players[0];
+  const p1 = params.players[1];
+
+  const botSchedules: Record<number, BotRoundSchedule> | undefined = p1.isBot
+    ? {
+        1: generateSmartBotRoundSchedule({
+          roundNumber: 1,
+          recentTimesMsPerLetter: p0.recentTimes ?? [],
+          letterCount,
+          sequenceMode,
+          seed: `${roundSeed}:bot`,
+        }),
+      }
+    : undefined;
+
+  return {
+    matchId: params.matchId,
+    dayKey: params.dayKey,
+    mode: params.mode,
+    queueOrigin: params.queueOrigin,
+    unrankedBotFallback: params.unrankedBotFallback,
+    duelKind,
+    sequenceMode,
+    seriesFormat,
+    runs,
+    letterCount,
+    roundLimitMs,
+    status: 'countdown',
+    players: [p0, p1],
+    playerIds: [p0.userId, p1.userId],
+    scores: {
+      [p0.userId]: 0,
+      [p1.userId]: 0,
+    },
+    currentRound: 1,
+    roundStartAt: nowMs + LIVE_MATCH_CONFIG.countdownMs,
+    roundSeed,
+    sequence,
+    submissions: {},
+    roundHistory: [],
+    winnerUserId: null,
+    botSchedules,
+    lastHeartbeatAt: {
+      [p0.userId]: nowMs,
+      [p1.userId]: nowMs,
+    },
+    lastProgressAt: {
+      [p0.userId]: nowMs,
+      [p1.userId]: nowMs,
+    },
+    lastProgressIndex: {
+      [p0.userId]: 0,
+      [p1.userId]: 0,
+    },
+    createdAt: nowMs,
+    updatedAt: nowMs,
+  };
+}
+
+async function broadcastMatchFound(match: MatchState): Promise<void> {
+  const sends: Promise<void>[] = [
+    realtime.send(`match-${match.matchId}`, {
+      type: 'match_found',
+      match,
+    }),
+    realtime.send(`match-${match.matchId}`, {
+      type: 'round_ready',
+      matchId: match.matchId,
+      round: match.currentRound,
+      sequence: match.sequence,
+      serverStartAt: match.roundStartAt,
+      roundLimitMs: match.roundLimitMs,
+      runs: match.runs,
+    }),
+  ];
+
+  for (const player of match.players) {
+    if (!player.isBot) {
+      sends.push(
+        realtime.send(`user-${player.userId}`, {
+          type: 'match_found',
+          matchId: match.matchId,
+          match,
+        })
+      );
+    }
+  }
+  await Promise.all(sends);
+}
+
+async function pruneStaleQueueEntries(
+  queueKey: string,
+  nowMs: number
+): Promise<QueueMeta[]> {
+  const members = await redis.zRange(queueKey, 0, 100, { by: 'rank' });
+  const staleIds: string[] = [];
+  const validMetas: QueueMeta[] = [];
+
+  await Promise.all(
+    members.map(async (m) => {
+      const raw = await redis.get(REDIS_KEYS.queueMeta(m.member));
+      if (!raw) {
+        staleIds.push(m.member);
+        return;
+      }
+      try {
+        const meta = JSON.parse(raw) as QueueMeta;
+        if (nowMs - meta.joinedAt > MATCHMAKING_CONFIG.staleQueueEntryMs) {
+          staleIds.push(m.member);
+        } else {
+          validMetas.push(meta);
+        }
+      } catch {
+        staleIds.push(m.member);
+      }
+    })
+  );
+
+  if (staleIds.length > 0) {
+    await redis.zRem(queueKey, staleIds);
+    await Promise.all(staleIds.map((uid) => redis.del(REDIS_KEYS.queueMeta(uid))));
+  }
+
+  return validMetas;
+}
+
+async function tryPairHuman(selfMeta: QueueMeta, nowMs: number): Promise<MatchState | null> {
+  const queueKey = REDIS_KEYS.queue(selfMeta.queue, selfMeta.dayKey);
+  const candidates = await pruneStaleQueueEntries(queueKey, nowMs);
+
+  const others = candidates
+    .filter((c) => c.userId !== selfMeta.userId)
+    .sort((a, b) => Math.abs(a.rating - selfMeta.rating) - Math.abs(b.rating - selfMeta.rating));
+
+  const selfWait = nowMs - selfMeta.joinedAt;
+
+  for (const candidate of others) {
+    if (candidate.queue !== selfMeta.queue || candidate.dayKey !== selfMeta.dayKey) {
+      continue;
+    }
+
+    const candWait = nowMs - candidate.joinedAt;
+    const maxGap = Math.max(getAllowedEloGap(selfWait), getAllowedEloGap(candWait));
+    if (Math.abs(candidate.rating - selfMeta.rating) > maxGap) {
+      continue;
+    }
+
+    const selfMetaKey = REDIS_KEYS.queueMeta(selfMeta.userId);
+    const candMetaKey = REDIS_KEYS.queueMeta(candidate.userId);
+    const selfMatchKey = REDIS_KEYS.userMatch(selfMeta.userId);
+    const candMatchKey = REDIS_KEYS.userMatch(candidate.userId);
+
+    const txn = await redis.watch(selfMetaKey, candMetaKey, selfMatchKey, candMatchKey);
+    const [freshSelf, freshCand, existingSelfMatch, existingCandMatch] = await Promise.all([
+      redis.get(selfMetaKey),
+      redis.get(candMetaKey),
+      redis.get(selfMatchKey),
+      redis.get(candMatchKey),
+    ]);
+
+    if (!freshSelf || !freshCand || existingSelfMatch || existingCandMatch) {
+      await txn.unwatch();
+      continue;
+    }
+
+    const matchId = createRandomId('m');
+    const match = buildInitialMatchState({
+      matchId,
+      dayKey: selfMeta.dayKey,
+      mode: selfMeta.queue === 'ranked' ? 'ranked' : 'duel-daily',
+      queueOrigin: selfMeta.queue,
+      unrankedBotFallback: false,
+      players: [selfMeta, candidate],
+      nowMs,
+    });
+
+    const ttlDate = new Date(nowMs + LIVE_MATCH_CONFIG.matchRedisTtlSec * 1000);
+
+    await txn.multi();
+    await txn.zRem(queueKey, [selfMeta.userId, candidate.userId]);
+    await txn.del(selfMetaKey);
+    await txn.del(candMetaKey);
+    await txn.set(REDIS_KEYS.match(matchId), JSON.stringify(match), { expiration: ttlDate });
+    await txn.set(selfMatchKey, matchId, { expiration: ttlDate });
+    await txn.set(candMatchKey, matchId, { expiration: ttlDate });
+
+    const execResult = await txn.exec();
+    if (execResult) {
+      await broadcastMatchFound(match);
+      return match;
+    }
+  }
+
+  return null;
+}
+
+async function spawnSmartBotMatch(selfMeta: QueueMeta, nowMs: number): Promise<MatchState | null> {
+  const queueKey = REDIS_KEYS.queue(selfMeta.queue, selfMeta.dayKey);
+  const selfMetaKey = REDIS_KEYS.queueMeta(selfMeta.userId);
+  const selfMatchKey = REDIS_KEYS.userMatch(selfMeta.userId);
+
+  const txn = await redis.watch(selfMetaKey, selfMatchKey);
+  const [freshSelf, existingMatchId] = await Promise.all([
+    redis.get(selfMetaKey),
+    redis.get(selfMatchKey),
+  ]);
+
+  if (existingMatchId) {
+    await txn.unwatch();
+    const raw = await redis.get(REDIS_KEYS.match(existingMatchId));
+    if (raw) return JSON.parse(raw) as MatchState;
+    return null;
+  }
+
+  if (!freshSelf) {
+    await txn.unwatch();
+    return null;
+  }
+
+  const matchId = createRandomId('m');
+  const basisPerLetter = computeSmartBotMsPerLetter(selfMeta.recentTimes ?? []);
+  const estimatedElo = Math.max(
+    750,
+    Math.min(2050, Math.round(1000 + (6300 - basisPerLetter * 26) * 0.28))
+  );
+  const botParticipant: QueueParticipant = {
+    userId: `bot-smart-${matchId}`,
+    username: pickSmartBotName(matchId),
+    snoovatarUrl: null,
+    rating: estimatedElo,
+    isBot: true,
+  };
+
+  const match = buildInitialMatchState({
+    matchId,
+    dayKey: selfMeta.dayKey,
+    mode: selfMeta.queue === 'ranked' ? 'ranked' : 'duel-daily',
+    queueOrigin: selfMeta.queue,
+    unrankedBotFallback: selfMeta.queue === 'ranked',
+    players: [selfMeta, botParticipant],
+    nowMs,
+  });
+
+  const ttlDate = new Date(nowMs + LIVE_MATCH_CONFIG.matchRedisTtlSec * 1000);
+  await txn.multi();
+  await txn.zRem(queueKey, [selfMeta.userId]);
+  await txn.del(selfMetaKey);
+  await txn.set(REDIS_KEYS.match(matchId), JSON.stringify(match), { expiration: ttlDate });
+  await txn.set(selfMatchKey, matchId, { expiration: ttlDate });
+
+  const execRes = await txn.exec();
+  if (!execRes) return null;
+
+  await broadcastMatchFound(match);
+  return match;
+}
+
+export async function joinMatchmakingQueue(
+  participant: QueueParticipant,
+  queue: QueueType
+): Promise<QueueStatusResponse> {
+  const nowMs = Date.now();
+  const dayKey = getUtcDayKey(nowMs);
+
+  // Clear stale finished match mapping before queuing
+  const existingMatchId = await redis.get(REDIS_KEYS.userMatch(participant.userId));
+  if (existingMatchId) {
+    const rawMatch = await redis.get(REDIS_KEYS.match(existingMatchId));
+    if (rawMatch) {
+      const m = JSON.parse(rawMatch) as MatchState;
+      if (m.status !== 'finished') {
+        return { status: 'matched', queue, waitedMs: 0, match: m };
+      }
+    }
+    await redis.del(REDIS_KEYS.userMatch(participant.userId));
+  }
+
+  const meta: QueueMeta = {
+    ...participant,
+    queue,
+    dayKey,
+    joinedAt: nowMs,
+  };
+
+  const queueKey = REDIS_KEYS.queue(queue, dayKey);
+  await Promise.all([
+    redis.zAdd(queueKey, { member: participant.userId, score: participant.rating }),
+    redis.set(REDIS_KEYS.queueMeta(participant.userId), JSON.stringify(meta), {
+      expiration: new Date(nowMs + MATCHMAKING_CONFIG.staleQueueEntryMs + 10_000),
+    }),
+  ]);
+
+  const paired = await tryPairHuman(meta, nowMs);
+  if (paired) {
+    return { status: 'matched', queue, waitedMs: 0, match: paired };
+  }
+
+  return { status: 'queued', queue, waitedMs: 0 };
+}
+
+export async function pollQueueStatus(userId: string): Promise<QueueStatusResponse> {
+  const nowMs = Date.now();
+  const existingMatchId = await redis.get(REDIS_KEYS.userMatch(userId));
+  if (existingMatchId) {
+    const rawMatch = await redis.get(REDIS_KEYS.match(existingMatchId));
+    if (rawMatch) {
+      const match = JSON.parse(rawMatch) as MatchState;
+      if (match.status !== 'finished') {
+        return {
+          status: 'matched',
+          queue: match.queueOrigin === 'friend' ? null : match.queueOrigin,
+          waitedMs: 0,
+          match,
+        };
+      }
+    }
+    await redis.del(REDIS_KEYS.userMatch(userId));
+  }
+
+  const rawMeta = await redis.get(REDIS_KEYS.queueMeta(userId));
+  if (!rawMeta) {
+    return { status: 'idle', queue: null, waitedMs: 0 };
+  }
+
+  const meta = JSON.parse(rawMeta) as QueueMeta;
+  const paired = await tryPairHuman(meta, nowMs);
+  if (paired) {
+    return {
+      status: 'matched',
+      queue: meta.queue,
+      waitedMs: Math.max(0, nowMs - meta.joinedAt),
+      match: paired,
+    };
+  }
+
+  const waitedMs = Math.max(0, nowMs - meta.joinedAt);
+  if (waitedMs >= MATCHMAKING_CONFIG.botFallbackWaitMs) {
+    const botMatch = await spawnSmartBotMatch(meta, nowMs);
+    if (botMatch) {
+      return {
+        status: 'matched',
+        queue: meta.queue,
+        waitedMs,
+        match: botMatch,
+      };
+    }
+  }
+
+  return {
+    status: 'queued',
+    queue: meta.queue,
+    waitedMs,
+  };
+}
+
+export async function leaveMatchmakingQueue(userId: string): Promise<void> {
+  const rawMeta = await redis.get(REDIS_KEYS.queueMeta(userId));
+  if (rawMeta) {
+    try {
+      const meta = JSON.parse(rawMeta) as QueueMeta;
+      await redis.zRem(REDIS_KEYS.queue(meta.queue, meta.dayKey), [userId]);
+    } catch {
+      // ignore
+    }
+  }
+  const dayKey = getUtcDayKey();
+  await Promise.all([
+    redis.zRem('queue:ranked', [userId]),
+    redis.zRem(REDIS_KEYS.queue('duel-daily', dayKey), [userId]),
+    redis.del(REDIS_KEYS.queueMeta(userId)),
+  ]);
+}
+
+function generateRoomCode(): string {
+  const chars = FRIEND_ROOM_CONFIG.codeAlphabet;
+  const bytes = new Uint8Array(FRIEND_ROOM_CONFIG.codeLength);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => chars[b % chars.length] ?? 'A').join('');
+}
+
+export async function createFriendRoom(
+  host: QueueParticipant,
+  sequenceMode: SequenceMode,
+  seriesFormat: 3 | 5
+): Promise<FriendRoom> {
+  const nowMs = Date.now();
+  let code = generateRoomCode();
+  for (let i = 0; i < 6; i++) {
+    const exists = await redis.get(REDIS_KEYS.room(code));
+    if (!exists) break;
+    code = generateRoomCode();
+  }
+
+  const room: FriendRoom = {
+    code,
+    host,
+    sequenceMode,
+    seriesFormat,
+    matchId: null,
+    createdAt: nowMs,
+  };
+
+  await redis.set(REDIS_KEYS.room(code), JSON.stringify(room), {
+    expiration: new Date(nowMs + FRIEND_ROOM_CONFIG.ttlSec * 1000),
+  });
+
+  return room;
+}
+
+export async function getFriendRoomStatus(
+  code: string
+): Promise<{ room: FriendRoom | null; match: MatchState | null }> {
+  const raw = await redis.get(REDIS_KEYS.room(code));
+  if (!raw) return { room: null, match: null };
+  const room = JSON.parse(raw) as FriendRoom;
+  if (!room.matchId) {
+    return { room, match: null };
+  }
+  const matchRaw = await redis.get(REDIS_KEYS.match(room.matchId));
+  return {
+    room,
+    match: matchRaw ? (JSON.parse(matchRaw) as MatchState) : null,
+  };
+}
+
+export async function joinFriendRoom(
+  guest: QueueParticipant,
+  rawCode: string
+): Promise<{ ok: true; match: MatchState } | { ok: false; error: string }> {
+  const code = rawCode.trim().toUpperCase();
+  if (code.length !== FRIEND_ROOM_CONFIG.codeLength) {
+    return { ok: false, error: `Enter a valid ${FRIEND_ROOM_CONFIG.codeLength}-character room code.` };
+  }
+
+  const roomKey = REDIS_KEYS.room(code);
+  const txn = await redis.watch(roomKey);
+  const raw = await redis.get(roomKey);
+  if (!raw) {
+    await txn.unwatch();
+    return { ok: false, error: 'Room not found or expired.' };
+  }
+
+  const room = JSON.parse(raw) as FriendRoom;
+  if (room.host.userId === guest.userId) {
+    await txn.unwatch();
+    return { ok: false, error: 'You cannot join your own Friend Duel room.' };
+  }
+  if (room.matchId) {
+    await txn.unwatch();
+    return { ok: false, error: 'This room has already started a match.' };
+  }
+
+  const nowMs = Date.now();
+  const matchId = createRandomId('fr');
+  const match = buildInitialMatchState({
+    matchId,
+    dayKey: getUtcDayKey(nowMs),
+    mode: 'friend',
+    queueOrigin: 'friend',
+    unrankedBotFallback: false,
+    players: [room.host, guest],
+    sequenceModeOverride: room.sequenceMode,
+    seriesFormatOverride: room.seriesFormat,
+    nowMs,
+  });
+
+  const updatedRoom: FriendRoom = { ...room, matchId };
+  const ttlDate = new Date(nowMs + LIVE_MATCH_CONFIG.matchRedisTtlSec * 1000);
+
+  await txn.multi();
+  await txn.set(roomKey, JSON.stringify(updatedRoom), {
+    expiration: new Date(room.createdAt + FRIEND_ROOM_CONFIG.ttlSec * 1000),
+  });
+  await txn.set(REDIS_KEYS.match(matchId), JSON.stringify(match), { expiration: ttlDate });
+  await txn.set(REDIS_KEYS.userMatch(room.host.userId), matchId, { expiration: ttlDate });
+  await txn.set(REDIS_KEYS.userMatch(guest.userId), matchId, { expiration: ttlDate });
+
+  const execRes = await txn.exec();
+  if (!execRes) {
+    return { ok: false, error: 'Room state changed. Try joining again.' };
+  }
+
+  await Promise.all([
+    broadcastMatchFound(match),
+    realtime.send(`user-${room.host.userId}`, {
+      type: 'friend_joined',
+      code,
+      matchId,
+      match,
+    }),
+  ]);
+
+  return { ok: true, match };
+}
