@@ -10,6 +10,8 @@ import {
   GAME_CONFIG,
   LIVE_MATCH_CONFIG,
   MATCHMAKING_CONFIG,
+  getMatchRealtimeChannel,
+  getUserRealtimeChannel,
 } from '../../shared/config';
 import { generateSequence, getDailyDuelRoundSequence } from '../../shared/sequences';
 import type {
@@ -142,12 +144,13 @@ function buildInitialMatchState(params: {
 }
 
 async function broadcastMatchFound(match: MatchState): Promise<void> {
+  const matchChannel = getMatchRealtimeChannel(match.matchId);
   const sends: Promise<void>[] = [
-    realtime.send(`match-${match.matchId}`, {
+    realtime.send(matchChannel, {
       type: 'match_found',
       match,
     }),
-    realtime.send(`match-${match.matchId}`, {
+    realtime.send(matchChannel, {
       type: 'round_ready',
       matchId: match.matchId,
       round: match.currentRound,
@@ -161,7 +164,7 @@ async function broadcastMatchFound(match: MatchState): Promise<void> {
   for (const player of match.players) {
     if (!player.isBot) {
       sends.push(
-        realtime.send(`user-${player.userId}`, {
+        realtime.send(getUserRealtimeChannel(player.userId), {
           type: 'match_found',
           matchId: match.matchId,
           match,
@@ -566,7 +569,7 @@ export async function joinFriendRoom(
 
   await Promise.all([
     broadcastMatchFound(match),
-    realtime.send(`user-${room.host.userId}`, {
+    realtime.send(getUserRealtimeChannel(room.host.userId), {
       type: 'friend_joined',
       code,
       matchId,

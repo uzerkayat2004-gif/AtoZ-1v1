@@ -137,3 +137,11 @@ export const BOARD_CONFIG = {
   snoovatarCacheTtlSec: 86400,
   flairMinStreak: 3,
 } as const;
+
+export function getUserRealtimeChannel(userId: string): string {
+  return `user_${userId.replace(/[^a-zA-Z0-9_]/g, '_')}`;
+}
+
+export function getMatchRealtimeChannel(matchId: string): string {
+  return `match_${matchId.replace(/[^a-zA-Z0-9_]/g, '_')}`;
+}

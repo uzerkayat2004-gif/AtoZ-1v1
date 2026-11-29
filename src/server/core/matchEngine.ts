@@ -1,7 +1,11 @@
 import { realtime, redis } from '@devvit/web/server';
 import { generateSmartBotRoundSchedule } from '../../shared/bots';
 import { getUtcMonthKey, getYesterdayDayKey } from '../../shared/calendar';
-import { GAME_CONFIG, LIVE_MATCH_CONFIG } from '../../shared/config';
+import {
+  GAME_CONFIG,
+  LIVE_MATCH_CONFIG,
+  getMatchRealtimeChannel,
+} from '../../shared/config';
 import { calculateEloDelta } from '../../shared/elo';
 import {
   computeBo3WinningTimesSum,
@@ -329,7 +333,7 @@ async function mutateMatchAtomic(
 }
 
 async function emitMatchEvents(out: TransitionOutput): Promise<void> {
-  const channel = `match-${out.match.matchId}`;
+  const channel = getMatchRealtimeChannel(out.match.matchId);
   for (const ev of out.events) {
     if (ev.type === 'round_result') {
       await realtime.send(channel, {
@@ -682,7 +686,7 @@ export async function relayMatchProgress(
   });
 
   if (!out) return false;
-  await realtime.send(`match-${matchId}`, {
+  await realtime.send(getMatchRealtimeChannel(matchId), {
     type: 'progress',
     matchId,
     round: out.match.currentRound,
