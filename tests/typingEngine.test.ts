@@ -1,0 +1,89 @@
+import { describe, expect, it } from 'vitest';
+import { ALPHABET, generateSequence } from '../src/shared/sequences';
+import {
+  beginRace,
+  computeAccuracy,
+  createTypingState,
+  FALSE_START_STUN_MS,
+  MISTAKE_STUN_MS,
+  processTypingKey,
+} from '../src/shared/typingEngine';
+
+describe('Sequence generation & typing engine', () => {
+  it('generates valid 26-letter classic, reverse, and shuffled sequences', () => {
+    const classic = generateSequence('classic');
+    const reverse = generateSequence('reverse');
+    const shuffled = generateSequence('shuffled');
+
+    expect(classic.join('')).toBe('ABCDEFGHIJKLMNOPQRSTUVWXYZ');
+    expect(reverse.join('')).toBe('ZYXWVUTSRQPONMLKJIHGFEDCBA');
+    expect(shuffled).toHaveLength(26);
+    expect([...shuffled].sort().join('')).toBe(ALPHABET.join(''));
+  });
+
+  it('applies 300ms false-start lockout when typing during countdown', () => {
+    let state = createTypingState(ALPHABET, 'countdown');
+    const fsOutcome = processTypingKey(state, 'a', 500);
+    expect(fsOutcome.type).toBe('false-start');
+    if (fsOutcome.type !== 'false-start') throw new Error('expected false-start');
+    state = fsOutcome.state;
+    expect(state.falseStarted).toBe(true);
+
+    const started = beginRace(state, 1000);
+    expect(started.stunnedUntilMs).toBe(1000 + FALSE_START_STUN_MS);
+
+    const locked = processTypingKey(started, 'a', 1150);
+    expect(locked.type).toBe('stunned-locked');
+
+    const unlocked = processTypingKey(started, 'a', 1301);
+    expect(unlocked.type).toBe('hit');
+  });
+
+  it('triggers 250ms mistake stun lockout on wrong key and records keyLog accurately', () => {
+    let state = beginRace(createTypingState(ALPHABET, 'countdown'), 1000);
+
+    const hitA = processTypingKey(state, 'A', 1100);
+    expect(hitA.type).toBe('hit');
+    if (hitA.type !== 'hit') throw new Error('expected hit');
+    state = hitA.state;
+    expect(state.cursor).toBe(1);
+
+    const miss = processTypingKey(state, 'z', 1150);
+    expect(miss.type).toBe('miss');
+    if (miss.type !== 'miss') throw new Error('expected miss');
+    state = miss.state;
+    expect(state.mistakes).toBe(1);
+    expect(state.stunnedUntilMs).toBe(1150 + MISTAKE_STUN_MS);
+
+    const blocked = processTypingKey(state, 'b', 1250);
+    expect(blocked.type).toBe('stunned-locked');
+
+    const hitB = processTypingKey(state, 'b', 1405);
+    expect(hitB.type).toBe('hit');
+    if (hitB.type !== 'hit') throw new Error('expected hit');
+    expect(hitB.state.keyLog).toEqual([
+      [0, 100, true],
+      [1, 150, false],
+      [1, 405, true],
+    ]);
+  });
+
+  it('completes a full A->Z sprint and computes accuracy accurately', () => {
+    let state = beginRace(createTypingState(ALPHABET, 'countdown'), 1000);
+    for (let i = 0; i < ALPHABET.length; i++) {
+      const letter = ALPHABET[i];
+      if (!letter) throw new Error('missing letter');
+      const res = processTypingKey(state, letter, 1050 + i * 100);
+      expect(res.type).toBe('hit');
+      if (res.type === 'hit') {
+        state = res.state;
+        if (i === ALPHABET.length - 1) {
+          expect(res.completed).toBe(true);
+          expect(res.elapsedMs).toBe(2550);
+        }
+      }
+    }
+    expect(state.keyLog).toHaveLength(26);
+    expect(computeAccuracy(26, 2)).toBe(92.9);
+  });
+});
