@@ -75,6 +75,7 @@ import {
 } from '../core/matchmaking';
 import { getEffectiveDailyMetadata, getOrAssignPostNumber } from '../core/post';
 import {
+  ensurePinnedDailyResultsComment,
   resolveCurrentRedditPlayer,
   submitChallengeSuggestionComment,
   submitDailyShareComment,
@@ -969,6 +970,14 @@ api.post('/share', async (c) => {
   const body = await c.req.json<ShareRequest>();
   const dayKey = isValidDayKey(body.dayKey) ? body.dayKey : getUtcDayKey();
   const kind = body.challengeKind ?? 'solo-daily';
+  const rawNote =
+    typeof body.userNote === 'string'
+      ? body.userNote.replace(/[\r\n]+/g, ' ').trim().slice(0, 140)
+      : '';
+
+  if (rawNote && !isRedditSafeChallengeText(rawNote)) {
+    return c.json({ error: 'Please keep your note Reddit-safe and friendly.' }, 400);
+  }
 
   // Once per user per day comment lock across daily results
   const dailyLockKey = REDIS_KEYS.postResultLock(dayKey, player.userId);
@@ -979,6 +988,7 @@ api.post('/share', async (c) => {
         ok: false,
         alreadyShared: true,
         postedAs: 'USER',
+        parentId: null,
         commentText: '',
         error: 'You already posted your daily result today.',
       },
@@ -1025,8 +1035,20 @@ api.post('/share', async (c) => {
     }
   }
 
+  const pinnedCommentId =
+    !rawNote && targetPostId
+      ? await ensurePinnedDailyResultsComment({
+          postId: targetPostId,
+          dayKey,
+          postNumber,
+          soloName: daily.solo.name,
+          formattedDate: daily.formattedDate,
+        }).catch(() => null)
+      : null;
+
   const result = await submitDailyShareComment({
     postId: targetPostId,
+    pinnedCommentId,
     username: player.username,
     postNumber,
     challengeName: challengeLabel,
@@ -1037,11 +1059,12 @@ api.post('/share', async (c) => {
         ? profile?.twistStreak ?? 0
         : profile?.streak ?? 0,
     allowRunAsUser: Boolean(body.allowRunAsUser),
+    userNote: rawNote || undefined,
     sequence: body.sequence,
     keyLog: body.keyLog,
   });
 
-  if (result.postedAs !== 'CLIPBOARD') {
+  if (result.postedAs === 'USER') {
     await Promise.all([
       redis.set(dailyLockKey, '1', {
         expiration: new Date(Date.now() + BOARD_CONFIG.dailyKeyTtlSec * 1000),
@@ -1056,9 +1079,11 @@ api.post('/share', async (c) => {
 
   return c.json(
     {
-      ok: result.postedAs !== 'CLIPBOARD',
+      ok: result.postedAs === 'USER',
       alreadyShared: false,
       postedAs: result.postedAs,
+      parentId: result.parentId,
+      targetType: result.targetType,
       commentText: result.commentText,
     },
     200
@@ -1096,7 +1121,7 @@ api.post('/challenge/suggest', async (c) => {
 
   return c.json(
     {
-      ok: res.postedAs !== 'CLIPBOARD',
+      ok: res.postedAs === 'USER',
       postedAs: res.postedAs,
       commentText: res.commentText,
     },

@@ -1,8 +1,12 @@
 import { useState, type MouseEvent } from 'react';
 import { Lightbulb, Send, X } from 'lucide-react';
 import { canRunAsUser, showToast } from '@devvit/web/client';
-import type { SuggestedChallengeRule } from '../../shared/communityChallenge';
+import {
+  formatChallengeSuggestionComment,
+  type SuggestedChallengeRule,
+} from '../../shared/communityChallenge';
 import { apiClient } from '../engine/apiClient';
+import { copyTextToClipboard } from '../engine/shareCard';
 
 type SuggestChallengeModalProps = {
   open: boolean;
@@ -18,6 +22,13 @@ export function SuggestChallengeModal({ open, onClose }: SuggestChallengeModalPr
   const [error, setError] = useState<string | null>(null);
 
   if (!open) return null;
+
+  const previewCommand = formatChallengeSuggestionComment({
+    kind,
+    rule,
+    limitSec,
+    name: name.trim() || undefined,
+  });
 
   const handleSubmit = async (e: MouseEvent<HTMLButtonElement>) => {
     setSubmitting(true);
@@ -38,18 +49,14 @@ export function SuggestChallengeModal({ open, onClose }: SuggestChallengeModalPr
         allowRunAsUser,
       });
 
-      if (res.ok) {
-        showToast({ appearance: 'success', text: 'Posted your !challenge idea!' });
+      if (res.ok && res.postedAs === 'USER') {
+        showToast({ appearance: 'success', text: 'Posted your !challenge comment!' });
         onClose();
         return;
       }
 
       if (res.postedAs === 'CLIPBOARD' && res.commentText) {
-        try {
-          await navigator.clipboard.writeText(res.commentText);
-        } catch {
-          // ignore clipboard restriction
-        }
+        await copyTextToClipboard(res.commentText);
         showToast({ appearance: 'neutral', text: 'Copied, paste it in the comments' });
         onClose();
         return;
@@ -144,6 +151,18 @@ export function SuggestChallengeModal({ open, onClose }: SuggestChallengeModalPr
                 className="subtile h-9 w-full rounded-xl px-3 font-semibold text-ink outline-none focus:border-accent"
               />
             </label>
+          </div>
+
+          <div className="subtile space-y-1 rounded-xl p-2.5 text-left">
+            <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-ink-3">
+              Exact comment preview (top-level as you)
+            </div>
+            <pre
+              className="whitespace-pre-wrap break-all font-mono text-[11px] font-semibold text-ink"
+              data-testid="suggest-preview-text"
+            >
+              {previewCommand}
+            </pre>
           </div>
 
           {error && <div className="text-xs font-semibold text-danger">{error}</div>}

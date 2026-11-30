@@ -1,11 +1,12 @@
 import { Hono } from 'hono';
 import { serve } from '@hono/node-server';
 import type { UiResponse } from '@devvit/web/shared';
-import { type TaskResponse, context, createServer, getServerPort } from '@devvit/web/server';
+import { type TaskResponse, context, createServer, getServerPort, redis } from '@devvit/web/server';
 import { getUtcDayKey, getYesterdayDayKey } from '../shared/calendar';
 import { syncCupStateForDay } from './core/cupEngine';
-import { ensureTodaysDailyPost } from './core/post';
-import { applyRankedDecaySweep } from './core/redisStore';
+import { ensureTodaysDailyPost, getOrAssignPostNumber } from './core/post';
+import { updatePinnedResultsComment } from './core/redditHelpers';
+import { REDIS_KEYS, applyRankedDecaySweep } from './core/redisStore';
 import { api } from './routes/api';
 import { forms } from './routes/forms';
 import { menu } from './routes/menu';
@@ -76,6 +77,29 @@ internal.post('/cup-advance', async (c) => {
     return c.json<TaskResponse>({}, 200);
   } catch (error) {
     console.error('[cup] Error in /internal/cup-advance:', error);
+    return c.json<TaskResponse>({}, 500);
+  }
+});
+
+/**
+ * Scheduled job (every 5m): updates today's pinned daily results comment with live Top 10.
+ */
+internal.post('/update-pinned-results', async (c) => {
+  try {
+    const dayKey = getUtcDayKey();
+    const postId = await redis.get(REDIS_KEYS.dailyPost(dayKey));
+    if (postId) {
+      const postNumber = await getOrAssignPostNumber(dayKey, false);
+      await updatePinnedResultsComment({
+        postId,
+        dayKey,
+        postNumber,
+        isFinal: false,
+      });
+    }
+    return c.json<TaskResponse>({}, 200);
+  } catch (error) {
+    console.warn('[pinned] Error in /internal/update-pinned-results:', error);
     return c.json<TaskResponse>({}, 500);
   }
 });

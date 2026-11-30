@@ -70,6 +70,7 @@ export function formatWordleResultComment(params: {
   rank: number | null;
   streak: number;
   gridString: string;
+  userNote?: string | undefined;
   username?: string | undefined;
   prefixUsername?: boolean | undefined;
 }): string {
@@ -81,7 +82,59 @@ export function formatWordleResultComment(params: {
     params.prefixUsername && params.username
       ? `u/${params.username} · AtoZ Day ${params.postNumber} · ${params.challengeName}`
       : `AtoZ Day ${params.postNumber} · ${params.challengeName}`;
-  return `${header}\n⏱ ${timeText}${rankPart}${streakPart}\n${params.gridString}`;
+  const core = `${header}\n⏱ ${timeText}${rankPart}${streakPart}\n${params.gridString}`;
+  const note = params.userNote?.trim();
+  return note ? `${note}\n\n${core}` : core;
+}
+
+export type PinnedLeaderboardEntry = {
+  rank: number;
+  username: string;
+  displayValue: string;
+};
+
+export function formatPinnedDailyResultsComment(params: {
+  postNumber: number;
+  formattedDate: string;
+  soloName: string;
+  soloRows: readonly PinnedLeaderboardEntry[];
+  twistName?: string | undefined;
+  twistRows?: readonly PinnedLeaderboardEntry[] | undefined;
+  isFinal: boolean;
+}): string {
+  const heading = params.isFinal
+    ? `🏁 **Final results — AtoZ Day ${params.postNumber} (${params.formattedDate})**`
+    : `🏁 **Today's results — AtoZ Day ${params.postNumber} (${params.formattedDate})**`;
+
+  const subtitle = params.isFinal
+    ? 'Day closed! Final Top 10 leaderboard below.'
+    : 'Reply with your run from inside the game using **Post my result**!';
+
+  const formatSection = (title: string, rows: readonly PinnedLeaderboardEntry[]) => {
+    if (rows.length === 0) {
+      return `**${title}**\n*No runs yet — claim #1!*`;
+    }
+    const lines = rows
+      .slice(0, 10)
+      .map((r) => `${r.rank}. u/${r.username} — ${r.displayValue}`);
+    return `**${title}**\n${lines.join('\n')}`;
+  };
+
+  const sections = [
+    `${heading}\n${subtitle}`,
+    formatSection(`Daily Solo · ${params.soloName} (Top 10)`, params.soloRows),
+  ];
+
+  if (params.twistRows && params.twistRows.length > 0) {
+    sections.push(
+      formatSection(
+        `Daily Twist${params.twistName ? ` · ${params.twistName}` : ''} (Top 10)`,
+        params.twistRows
+      )
+    );
+  }
+
+  return sections.join('\n\n');
 }
 
 const BLOCKED_WORDS = [

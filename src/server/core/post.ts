@@ -8,7 +8,9 @@ import { BOARD_CONFIG } from '../../shared/config';
 import type { DailyMetadata } from '../../shared/types';
 import {
   clearChampionsFlairForDay,
+  ensurePinnedDailyResultsComment,
   pickTopChallengeSuggestionFromPost,
+  updatePinnedResultsComment,
 } from './redditHelpers';
 import { REDIS_KEYS, recordCommunityChallengeWinner } from './redisStore';
 
@@ -78,6 +80,13 @@ export async function ensureTodaysDailyPost(options?: {
   if (existingPostId) {
     const postNumber = await getOrAssignPostNumber(dayKey, false);
     const daily = await getEffectiveDailyMetadata(dayKey, postNumber);
+    await ensurePinnedDailyResultsComment({
+      postId: existingPostId,
+      dayKey,
+      postNumber,
+      soloName: daily.solo.name,
+      formattedDate: daily.formattedDate,
+    }).catch(() => null);
     return {
       postId: existingPostId,
       dayKey,
@@ -95,6 +104,15 @@ export async function ensureTodaysDailyPost(options?: {
   const yesterdayKey = getYesterdayDayKey(dayKey);
   const yesterdayPostId = await redis.get(REDIS_KEYS.dailyPost(yesterdayKey));
   if (yesterdayPostId) {
+    const yesterdayNum = await getOrAssignPostNumber(yesterdayKey, false);
+    await updatePinnedResultsComment({
+      postId: yesterdayPostId,
+      dayKey: yesterdayKey,
+      postNumber: yesterdayNum,
+      isFinal: true,
+    }).catch((err) => {
+      console.warn('[pinned] Failed finalizing yesterday results comment:', err);
+    });
     const winnerSpec = await pickTopChallengeSuggestionFromPost(yesterdayPostId);
     if (winnerSpec) {
       await Promise.all([
@@ -129,6 +147,14 @@ export async function ensureTodaysDailyPost(options?: {
       expiration: new Date(Date.now() + BOARD_CONFIG.dailyKeyTtlSec * 1000),
     }),
   ]);
+
+  await ensurePinnedDailyResultsComment({
+    postId: post.id,
+    dayKey,
+    postNumber,
+    soloName: daily.solo.name,
+    formattedDate: daily.formattedDate,
+  }).catch(() => null);
 
   await clearChampionsFlairForDay(yesterdayKey);
 

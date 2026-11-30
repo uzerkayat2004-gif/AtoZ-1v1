@@ -48,6 +48,10 @@
       "cup-close-semis": {
         "endpoint": "/internal/cup-advance",
         "cron": "0 20 * * *"
+      },
+      "update-pinned-results": {
+        "endpoint": "/internal/update-pinned-results",
+        "cron": "*/5 * * * *"
       }
     }
   },

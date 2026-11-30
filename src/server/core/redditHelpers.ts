@@ -1,8 +1,11 @@
 import { context, reddit, redis } from '@devvit/web/server';
-import { isT3 } from '@devvit/shared-types/tid.js';
+import { isT1, isT3 } from '@devvit/shared-types/tid.js';
+import { getDailyMetadata, getUtcMonthKey } from '../../shared/calendar';
 import {
+  applyCommunityChallengeToMetadata,
   buildWordleEmojiGrid,
   formatChallengeSuggestionComment,
+  formatPinnedDailyResultsComment,
   formatWordleResultComment,
   parseAndValidateChallengeComment,
   type CommunityChallengeSpec,
@@ -12,9 +15,9 @@ import { BOARD_CONFIG } from '../../shared/config';
 import { canReceiveCupChampionRewards } from '../../shared/cup';
 import { formatRankedUserFlair } from '../../shared/elo';
 import { ALPHABET } from '../../shared/sequences';
-import { formatMs } from '../../shared/typingEngine';
+import { getTwistForDay } from '../../shared/twists';
 import type { KeyLogEntry } from '../../shared/types';
-import { REDIS_KEYS, getOrCreateProfile, getProfile } from './redisStore';
+import { REDIS_KEYS, fetchBoard, getOrCreateProfile, getProfile } from './redisStore';
 
 export type ResolvedRedditPlayer = {
   userId: string;
@@ -266,8 +269,203 @@ export async function clearChampionsFlairForDay(yesterdayKey: string): Promise<v
   }
 }
 
+export type UserCommentExecutor = (opts: {
+  id: string;
+  text: string;
+  runAs: 'USER';
+}) => Promise<{
+  id: string;
+  authorName?: string | undefined;
+  delete?: () => Promise<void>;
+}>;
+
+/**
+ * Ensures the daily post has one stickied app-authored results thread comment
+ * and stores its `t1_...` comment ID in Redis per post.
+ */
+export async function ensurePinnedDailyResultsComment(params: {
+  postId: string;
+  dayKey: string;
+  postNumber: number;
+  soloName: string;
+  formattedDate: string;
+}): Promise<string | null> {
+  const candidatePostId = params.postId.startsWith('t3_') ? params.postId : `t3_${params.postId}`;
+  if (!isT3(candidatePostId)) {
+    return null;
+  }
+
+  const redisKey = REDIS_KEYS.pinnedComment(candidatePostId);
+  const existingId = await redis.get(redisKey);
+  if (existingId && isT1(existingId)) {
+    return existingId;
+  }
+
+  const initialBody = formatPinnedDailyResultsComment({
+    postNumber: params.postNumber,
+    formattedDate: params.formattedDate,
+    soloName: params.soloName,
+    soloRows: [],
+    isFinal: false,
+  });
+
+  try {
+    const comment = await reddit.submitComment({
+      id: candidatePostId,
+      text: initialBody,
+      runAs: 'APP',
+    });
+    await comment.distinguish(true).catch((err) => {
+      console.warn(`[pinned] Failed to distinguish/sticky ${comment.id}:`, err);
+    });
+    await redis.set(redisKey, comment.id, {
+      expiration: new Date(Date.now() + BOARD_CONFIG.dailyKeyTtlSec * 1000),
+    });
+    return comment.id;
+  } catch (err) {
+    console.warn(`[pinned] Failed to create pinned results comment on ${candidatePostId}:`, err);
+    return null;
+  }
+}
+
+/**
+ * Updates the stickied results comment with live Top 10 rows or freezes it as
+ * Final results at UTC reset.
+ */
+export async function updatePinnedResultsComment(params: {
+  postId: string;
+  dayKey: string;
+  postNumber: number;
+  isFinal: boolean;
+}): Promise<boolean> {
+  const candidatePostId = params.postId.startsWith('t3_') ? params.postId : `t3_${params.postId}`;
+  if (!isT3(candidatePostId)) {
+    return false;
+  }
+
+  const frozenKey = REDIS_KEYS.pinnedFrozen(candidatePostId);
+  const alreadyFrozen = await redis.get(frozenKey);
+  if (alreadyFrozen === '1') {
+    return false;
+  }
+
+  const baseDaily = getDailyMetadata(params.dayKey, params.postNumber);
+  let soloName = baseDaily.solo.name;
+  try {
+    const overrideRaw = await redis.get(REDIS_KEYS.dailyChallengeOverride(params.dayKey));
+    if (overrideRaw) {
+      const spec = JSON.parse(overrideRaw) as CommunityChallengeSpec;
+      soloName = applyCommunityChallengeToMetadata(baseDaily, spec).solo.name;
+    }
+  } catch {
+    // Use default daily metadata
+  }
+
+  let commentId: string | null | undefined = await redis.get(
+    REDIS_KEYS.pinnedComment(candidatePostId)
+  );
+  if ((!commentId || !isT1(commentId)) && !params.isFinal) {
+    commentId = await ensurePinnedDailyResultsComment({
+      postId: candidatePostId,
+      dayKey: params.dayKey,
+      postNumber: params.postNumber,
+      soloName,
+      formattedDate: baseDaily.formattedDate,
+    });
+  }
+  if (!commentId || !isT1(commentId)) {
+    return false;
+  }
+
+  const monthKey = getUtcMonthKey(params.dayKey);
+  const [soloBoard, twistBoard] = await Promise.all([
+    fetchBoard('today-solo', null, params.dayKey, monthKey),
+    fetchBoard('today-twist', null, params.dayKey, monthKey),
+  ]);
+  const twist = getTwistForDay(params.dayKey);
+  const body = formatPinnedDailyResultsComment({
+    postNumber: params.postNumber,
+    formattedDate: baseDaily.formattedDate,
+    soloName,
+    soloRows: soloBoard.rows.slice(0, 10),
+    twistName: twist.name,
+    twistRows: twistBoard.rows.slice(0, 10),
+    isFinal: params.isFinal,
+  });
+
+  try {
+    const existing = await reddit.getCommentById(commentId);
+    await existing.edit({ text: body });
+    if (params.isFinal) {
+      await redis.set(frozenKey, '1', {
+        expiration: new Date(Date.now() + BOARD_CONFIG.dailyKeyTtlSec * 1000),
+      });
+    }
+    return true;
+  } catch (err) {
+    console.warn(`[pinned] Failed to update pinned results comment ${commentId}:`, err);
+    return false;
+  }
+}
+
+/**
+ * Submits a comment strictly as the user (`runAs: 'USER'`). Never falls back to `APP`;
+ * deletes and rejects via clipboard fallback if an unapproved runtime posts as non-user.
+ */
+export async function submitUserOnlyComment(params: {
+  targetId: string;
+  text: string;
+  expectedUsername: string;
+  allowRunAsUser: boolean;
+  executor?: UserCommentExecutor | undefined;
+}): Promise<{ postedAs: 'USER' | 'CLIPBOARD'; commentId: string | null }> {
+  if (!params.allowRunAsUser) {
+    return { postedAs: 'CLIPBOARD', commentId: null };
+  }
+  if (!isT1(params.targetId) && !isT3(params.targetId)) {
+    return { postedAs: 'CLIPBOARD', commentId: null };
+  }
+
+  const exec: UserCommentExecutor =
+    params.executor ??
+    (async (opts) => {
+      const tid = isT1(opts.id) ? opts.id : isT3(opts.id) ? opts.id : null;
+      if (!tid) {
+        throw new Error('Invalid target id');
+      }
+      return reddit.submitComment({
+        id: tid,
+        text: opts.text,
+        runAs: 'USER',
+      });
+    });
+
+  try {
+    const created = await exec({
+      id: params.targetId,
+      text: params.text,
+      runAs: 'USER',
+    });
+    const actualAuthor = created.authorName?.trim();
+    if (
+      !actualAuthor ||
+      actualAuthor.toLowerCase() !== params.expectedUsername.trim().toLowerCase()
+    ) {
+      if (created.delete) {
+        await created.delete().catch(() => undefined);
+      }
+      return { postedAs: 'CLIPBOARD', commentId: null };
+    }
+    return { postedAs: 'USER', commentId: created.id };
+  } catch (err) {
+    console.warn('[share] User comment unavailable; returning clipboard fallback:', err);
+    return { postedAs: 'CLIPBOARD', commentId: null };
+  }
+}
+
 export async function submitDailyShareComment(params: {
   postId: string;
+  pinnedCommentId?: string | null | undefined;
   username: string;
   postNumber?: number | undefined;
   challengeName: string;
@@ -275,14 +473,24 @@ export async function submitDailyShareComment(params: {
   rank: number | null;
   streak: number;
   allowRunAsUser: boolean;
+  userNote?: string | undefined;
   sequence?: readonly string[] | undefined;
   keyLog?: readonly KeyLogEntry[] | undefined;
-}): Promise<{ postedAs: 'USER' | 'APP' | 'CLIPBOARD'; commentText: string }> {
+  executor?: UserCommentExecutor | undefined;
+}): Promise<{
+  postedAs: 'USER' | 'CLIPBOARD';
+  parentId: string | null;
+  targetType: 'pinned-reply' | 'top-level';
+  commentText: string;
+}> {
   const { gridString } = buildWordleEmojiGrid({
     sequence: params.sequence && params.sequence.length > 0 ? params.sequence : ALPHABET,
     keyLog: params.keyLog ?? [],
   });
   const dayNum = params.postNumber ?? 1;
+  const trimmedNote = params.userNote?.trim().slice(0, 140) || undefined;
+  const targetType: 'pinned-reply' | 'top-level' = trimmedNote ? 'top-level' : 'pinned-reply';
+
   const core = formatWordleResultComment({
     postNumber: dayNum,
     challengeName: params.challengeName,
@@ -290,39 +498,43 @@ export async function submitDailyShareComment(params: {
     rank: params.rank,
     streak: params.streak,
     gridString,
+    userNote: trimmedNote,
   });
 
-  const candidateId = params.postId.startsWith('t3_') ? params.postId : `t3_${params.postId}`;
-  if (!isT3(candidateId)) {
-    return { postedAs: 'CLIPBOARD', commentText: core };
+  const candidatePostId = params.postId.startsWith('t3_') ? params.postId : `t3_${params.postId}`;
+  const candidatePinnedId = params.pinnedCommentId
+    ? params.pinnedCommentId.startsWith('t1_')
+      ? params.pinnedCommentId
+      : `t1_${params.pinnedCommentId}`
+    : null;
+
+  const targetId =
+    targetType === 'top-level'
+      ? isT3(candidatePostId)
+        ? candidatePostId
+        : null
+      : candidatePinnedId && isT1(candidatePinnedId)
+        ? candidatePinnedId
+        : null;
+
+  if (!targetId) {
+    return { postedAs: 'CLIPBOARD', parentId: null, targetType, commentText: core };
   }
 
-  if (params.allowRunAsUser) {
-    try {
-      await reddit.submitComment({
-        id: candidateId,
-        text: core,
-        runAs: 'USER',
-      });
-      return { postedAs: 'USER', commentText: core };
-    } catch {
-      // Fall back to app account cleanly
-    }
-  }
+  const outcome = await submitUserOnlyComment({
+    targetId,
+    text: core,
+    expectedUsername: params.username,
+    allowRunAsUser: params.allowRunAsUser,
+    executor: params.executor,
+  });
 
-  const timeStr = params.timeMs !== null ? formatMs(params.timeMs) : 'DNF';
-  const appText = `u/${params.username} finished in ${timeStr}\n\n${core}`;
-  try {
-    await reddit.submitComment({
-      id: candidateId,
-      text: appText,
-      runAs: 'APP',
-    });
-    return { postedAs: 'APP', commentText: appText };
-  } catch (err) {
-    console.warn('[share] Reddit comment failed; falling back to clipboard copy:', err);
-    return { postedAs: 'CLIPBOARD', commentText: core };
-  }
+  return {
+    postedAs: outcome.postedAs,
+    parentId: outcome.postedAs === 'USER' ? targetId : null,
+    targetType,
+    commentText: core,
+  };
 }
 
 export async function submitChallengeSuggestionComment(params: {
@@ -333,7 +545,8 @@ export async function submitChallengeSuggestionComment(params: {
   limitSec: number;
   name?: string | undefined;
   allowRunAsUser: boolean;
-}): Promise<{ postedAs: 'USER' | 'APP' | 'CLIPBOARD'; commentText: string }> {
+  executor?: UserCommentExecutor | undefined;
+}): Promise<{ postedAs: 'USER' | 'CLIPBOARD'; commentText: string }> {
   const command = formatChallengeSuggestionComment({
     kind: params.kind,
     rule: params.rule,
@@ -345,31 +558,18 @@ export async function submitChallengeSuggestionComment(params: {
     return { postedAs: 'CLIPBOARD', commentText: command };
   }
 
-  if (params.allowRunAsUser) {
-    try {
-      await reddit.submitComment({
-        id: candidateId,
-        text: command,
-        runAs: 'USER',
-      });
-      return { postedAs: 'USER', commentText: command };
-    } catch {
-      // Fall back cleanly to APP account
-    }
-  }
+  const outcome = await submitUserOnlyComment({
+    targetId: candidateId,
+    text: command,
+    expectedUsername: params.username,
+    allowRunAsUser: params.allowRunAsUser,
+    executor: params.executor,
+  });
 
-  const appBody = `${command}\n\n*(Suggested by u/${params.username})*`;
-  try {
-    await reddit.submitComment({
-      id: candidateId,
-      text: appBody,
-      runAs: 'APP',
-    });
-    return { postedAs: 'APP', commentText: command };
-  } catch (err) {
-    console.warn('[challenge] Comment post failed; returning text for clipboard:', err);
-    return { postedAs: 'CLIPBOARD', commentText: command };
-  }
+  return {
+    postedAs: outcome.postedAs,
+    commentText: command,
+  };
 }
 
 export async function pickTopChallengeSuggestionFromPost(
@@ -392,13 +592,10 @@ export async function pickTopChallengeSuggestionFromPost(
       if (c.removed || c.spam) continue;
       const author = c.authorName?.trim();
       if (!author || author === '[deleted]' || author === 'AutoModerator') continue;
-      // If posted via APP fallback with "Suggested by u/{name}", attribute the real suggester!
-      const appAttr = /\*\(Suggested by u\/([a-zA-Z0-9_-]+)\)\*/.exec(c.body)?.[1];
-      const realAuthor = appAttr ?? author;
       const parsed = parseAndValidateChallengeComment({
         body: c.body.split('\n')[0] ?? c.body,
-        authorUsername: realAuthor,
-        authorUserId: appAttr ? undefined : c.authorId,
+        authorUsername: author,
+        authorUserId: c.authorId,
         commentId: c.id,
         score: c.score,
       });

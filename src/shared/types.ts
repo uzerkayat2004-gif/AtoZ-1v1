@@ -796,6 +796,7 @@ export type ShareRequest = {
   challengeKind: 'solo-daily' | 'duel-daily' | 'cup-daily' | 'twist-daily';
   dayKey: string;
   allowRunAsUser?: boolean | undefined;
+  userNote?: string | undefined;
   keyLog?: KeyLogEntry[] | undefined;
   sequence?: string[] | undefined;
   timeMs?: number | null | undefined;
@@ -806,7 +807,9 @@ export type ShareRequest = {
 export type ShareResponse = {
   ok: boolean;
   alreadyShared: boolean;
-  postedAs: 'USER' | 'APP' | 'CLIPBOARD';
+  postedAs: 'USER' | 'CLIPBOARD';
+  parentId?: string | null | undefined;
+  targetType?: 'pinned-reply' | 'top-level' | undefined;
   commentText: string;
   error?: string | undefined;
 };
@@ -821,7 +824,7 @@ export type ChallengeSuggestRequest = {
 
 export type ChallengeSuggestResponse = {
   ok: boolean;
-  postedAs: 'USER' | 'APP' | 'CLIPBOARD';
+  postedAs: 'USER' | 'CLIPBOARD';
   commentText: string;
   error?: string | undefined;
 };

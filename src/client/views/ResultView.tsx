@@ -16,9 +16,14 @@ import {
   X,
 } from 'lucide-react';
 import { canRunAsUser, connectRealtime, showToast } from '@devvit/web/client';
+import {
+  buildWordleEmojiGrid,
+  formatWordleResultComment,
+} from '../../shared/communityChallenge';
 import { LIVE_MATCH_CONFIG, MATCH_EMOTES, getMatchRealtimeChannel } from '../../shared/config';
 import { formatPlacementLabel, getTierInfo, isPlaced } from '../../shared/elo';
 import { analyzeKeyLogHeatmap } from '../../shared/ghosts';
+import { ALPHABET } from '../../shared/sequences';
 import type {
   AudioProfile,
   CupFinishMatchResponse,
@@ -40,6 +45,7 @@ import { TierBadge } from '../components/TierBadge';
 import { apiClient, getServerNowMs } from '../engine/apiClient';
 import {
   copyShareCardOrText,
+  copyTextToClipboard,
   renderShareCardBlob,
   type ShareCardParams,
 } from '../engine/shareCard';
@@ -160,6 +166,14 @@ export function ResultView({
 }: ResultViewProps) {
   const [sharing, setSharing] = useState(false);
   const [sharedComment, setSharedComment] = useState<string | null>(null);
+  const [clipboardFallbackText, setClipboardFallbackText] = useState<string | null>(null);
+  const [pendingShare, setPendingShare] = useState<{
+    payload: Omit<ShareRequest, 'allowRunAsUser' | 'userNote'>;
+    postNumber: number;
+    streak: number;
+    username: string;
+  } | null>(null);
+  const [shareUserNote, setShareUserNote] = useState('');
   const [postedTodayState, setPostedTodayState] = useState(postedResultToday);
   const [suggestOpen, setSuggestOpen] = useState(false);
   const [shareError, setShareError] = useState<string | null>(null);
@@ -419,11 +433,39 @@ export function ResultView({
     }
   };
 
-  const submitPostMyResult = async (
-    e: MouseEvent<HTMLButtonElement>,
-    payload: Omit<ShareRequest, 'allowRunAsUser'>
+  const sharePreviewText = useMemo(() => {
+    if (!pendingShare) return '';
+    const { gridString } = buildWordleEmojiGrid({
+      sequence:
+        pendingShare.payload.sequence && pendingShare.payload.sequence.length > 0
+          ? pendingShare.payload.sequence
+          : ALPHABET,
+      keyLog: pendingShare.payload.keyLog ?? [],
+    });
+    const note = shareUserNote.replace(/[\r\n]+/g, ' ').trim().slice(0, 140) || undefined;
+    return formatWordleResultComment({
+      postNumber: pendingShare.postNumber,
+      challengeName: pendingShare.payload.challengeName ?? 'AtoZ',
+      timeMs: pendingShare.payload.timeMs ?? null,
+      rank: pendingShare.payload.rank ?? null,
+      streak: pendingShare.streak,
+      gridString,
+      userNote: note,
+    });
+  }, [pendingShare, shareUserNote]);
+
+  const openPostResultPreview = (
+    payload: Omit<ShareRequest, 'allowRunAsUser' | 'userNote'>,
+    meta: { postNumber: number; streak: number; username: string }
   ) => {
     if (postedTodayState || sharing) return;
+    setShareError(null);
+    setShareUserNote('');
+    setPendingShare({ payload, ...meta });
+  };
+
+  const confirmPostMyResult = async (e: MouseEvent<HTMLButtonElement>) => {
+    if (!pendingShare || postedTodayState || sharing) return;
     setSharing(true);
     setShareError(null);
     try {
@@ -433,23 +475,39 @@ export function ResultView({
       } catch {
         allowRunAsUser = false;
       }
-      const res = await apiClient.shareResult({ ...payload, allowRunAsUser });
-      if (res.ok) {
+      const cleanNote =
+        shareUserNote.replace(/[\r\n]+/g, ' ').trim().slice(0, 140) || undefined;
+      const res = await apiClient.shareResult({
+        ...pendingShare.payload,
+        userNote: cleanNote,
+        allowRunAsUser,
+      });
+      if (res.ok && res.postedAs === 'USER') {
         setSharedComment(res.commentText);
+        setClipboardFallbackText(null);
         setPostedTodayState(true);
         onResultPostedToday?.();
-        showToast({ appearance: 'success', text: 'Posted your Wordle result on today’s post!' });
+        setPendingShare(null);
+        showToast({
+          appearance: 'success',
+          text:
+            res.targetType === 'top-level'
+              ? 'Posted your comment on today’s post!'
+              : 'Posted as a reply under the pinned results comment!',
+        });
       } else if (res.alreadyShared) {
         setPostedTodayState(true);
         onResultPostedToday?.();
+        setPendingShare(null);
         setShareError(res.error ?? 'Already posted today.');
       } else if (res.postedAs === 'CLIPBOARD' && res.commentText) {
-        try {
-          await navigator.clipboard.writeText(res.commentText);
-        } catch {
-          // ignore restricted clipboard
-        }
-        showToast({ appearance: 'neutral', text: 'Copied, paste it in the comments' });
+        await copyTextToClipboard(res.commentText);
+        setClipboardFallbackText(res.commentText);
+        setPendingShare(null);
+        showToast({
+          appearance: 'neutral',
+          text: 'Copied, paste it as a reply under the pinned results comment',
+        });
       } else {
         setShareError(res.error ?? 'Unable to post right now.');
       }
@@ -460,22 +518,111 @@ export function ResultView({
     }
   };
 
+  const postPreviewModal = pendingShare ? (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-3 backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Preview and post your result"
+    >
+      <div className="glass-bezel w-full max-w-md">
+        <div className="glass-chamber dot-matrix space-y-3.5 p-5 text-left">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <div className="font-mono text-[11px] font-extrabold uppercase tracking-wider text-accent">
+                Posting as u/{pendingShare.username}
+              </div>
+              <h2 className="mt-0.5 text-base font-extrabold text-ink">
+                {shareUserNote.trim()
+                  ? 'Top-level comment (with your message)'
+                  : 'Reply under pinned results comment'}
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPendingShare(null)}
+              className="btn btn-ghost btn-sm px-2"
+              aria-label="Cancel post preview"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="subtile space-y-1 rounded-2xl p-3">
+            <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-ink-3">
+              Exact comment preview
+            </div>
+            <pre
+              className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-ink"
+              data-testid="post-result-preview-text"
+            >
+              {sharePreviewText}
+            </pre>
+          </div>
+
+          <label className="block space-y-1 text-xs">
+            <span className="font-bold text-ink-2">
+              Short personal message (optional — posts top-level instead of reply)
+            </span>
+            <input
+              type="text"
+              maxLength={140}
+              value={shareUserNote}
+              onChange={(e) => setShareUserNote(e.target.value)}
+              placeholder="e.g. Almost choked on Q!"
+              className="subtile h-9 w-full rounded-xl px-3 font-semibold text-ink outline-none focus:border-accent"
+            />
+          </label>
+
+          {shareError && <div className="text-xs font-semibold text-danger">{shareError}</div>}
+
+          <div className="flex gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setPendingShare(null)}
+              className="btn btn-secondary flex-1"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={sharing}
+              onClick={(e) => void confirmPostMyResult(e)}
+              className="btn btn-primary flex-1"
+              data-testid="confirm-post-result-btn"
+            >
+              <MessageSquare className="h-4 w-4" />
+              {sharing ? 'Posting...' : 'Confirm & Post'}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  ) : null;
+
   if (result.kind === 'solo') {
     const { data, challengeName, mode, dayKey, postNumber, viewer, subredditName } = result;
     const isDailySolo = mode === 'solo-daily';
     const canPostDailyResult =
       isDailySolo && data.passed && !data.unverified && data.canShare;
 
-    const handleShare = (e: MouseEvent<HTMLButtonElement>) => {
-      void submitPostMyResult(e, {
-        challengeKind: 'solo-daily',
-        dayKey,
-        sequence: result.sequence,
-        keyLog: result.keyLog,
-        timeMs: data.timeMs,
-        challengeName,
-        rank: data.rank,
-      });
+    const handleShare = () => {
+      openPostResultPreview(
+        {
+          challengeKind: 'solo-daily',
+          dayKey,
+          sequence: result.sequence,
+          keyLog: result.keyLog,
+          timeMs: data.timeMs,
+          challengeName,
+          rank: data.rank,
+        },
+        {
+          postNumber,
+          streak: data.streak,
+          username: data.profile?.username ?? viewer?.username ?? 'You',
+        }
+      );
     };
 
     const handleCopyCard = async () => {
@@ -668,6 +815,19 @@ export function ResultView({
                 </span>
               </div>
             )}
+            {clipboardFallbackText && (
+              <div
+                className="subtile space-y-1.5 rounded-xl p-2.5 text-left text-xs"
+                data-testid="clipboard-fallback-box"
+              >
+                <div className="font-bold text-accent">
+                  Copied, paste it as a reply under the pinned results comment
+                </div>
+                <pre className="whitespace-pre-wrap break-words font-mono text-[11px] text-ink">
+                  {clipboardFallbackText}
+                </pre>
+              </div>
+            )}
 
             {shareError && <div className="text-xs font-semibold text-danger">{shareError}</div>}
 
@@ -689,6 +849,8 @@ export function ResultView({
             </div>
           </div>
         </div>
+
+        {postPreviewModal}
 
         <ShareCardModal
           open={shareModalOpen}
@@ -848,16 +1010,23 @@ export function ResultView({
               <button
                 type="button"
                 disabled={sharing || postedTodayState}
-                onClick={(e) =>
-                  void submitPostMyResult(e, {
-                    challengeKind: 'cup-daily',
-                    dayKey: response.cup.dayKey,
-                    sequence: result.lastRoundSequence,
-                    keyLog: result.lastRoundKeyLog,
-                    timeMs: bestSplitMs > 0 ? bestSplitMs : null,
-                    challengeName: response.isChampion ? 'Daily Cup Champion' : cm.roundLabel,
-                    rank: response.isChampion ? 1 : null,
-                  })
+                onClick={() =>
+                  openPostResultPreview(
+                    {
+                      challengeKind: 'cup-daily',
+                      dayKey: response.cup.dayKey,
+                      sequence: result.lastRoundSequence,
+                      keyLog: result.lastRoundKeyLog,
+                      timeMs: bestSplitMs > 0 ? bestSplitMs : null,
+                      challengeName: response.isChampion ? 'Daily Cup Champion' : cm.roundLabel,
+                      rank: response.isChampion ? 1 : null,
+                    },
+                    {
+                      postNumber,
+                      streak: viewer.streak,
+                      username: viewer.username,
+                    }
+                  )
                 }
                 className="btn btn-secondary w-full"
               >
@@ -888,11 +1057,27 @@ export function ResultView({
               </button>
             </div>
 
+            {clipboardFallbackText && (
+              <div
+                className="subtile space-y-1.5 rounded-xl p-2.5 text-left text-xs"
+                data-testid="clipboard-fallback-box"
+              >
+                <div className="font-bold text-accent">
+                  Copied, paste it as a reply under the pinned results comment
+                </div>
+                <pre className="whitespace-pre-wrap break-words font-mono text-[11px] text-ink">
+                  {clipboardFallbackText}
+                </pre>
+              </div>
+            )}
+
             <TomorrowChallengePromptCard onOpen={() => setSuggestOpen(true)} />
           </div>
         </div>
 
         <SuggestChallengeModal open={suggestOpen} onClose={() => setSuggestOpen(false)} />
+
+        {postPreviewModal}
 
         <ShareCardModal
           open={shareModalOpen}
@@ -1022,16 +1207,23 @@ export function ResultView({
               <button
                 type="button"
                 disabled={sharing || postedTodayState}
-                onClick={(e) =>
-                  void submitPostMyResult(e, {
-                    challengeKind: 'twist-daily',
-                    dayKey,
-                    sequence: result.sequence,
-                    keyLog: result.keyLog,
-                    timeMs: data.timeMs,
-                    challengeName: challengeLabel,
-                    rank: data.rank,
-                  })
+                onClick={() =>
+                  openPostResultPreview(
+                    {
+                      challengeKind: 'twist-daily',
+                      dayKey,
+                      sequence: result.sequence,
+                      keyLog: result.keyLog,
+                      timeMs: data.timeMs,
+                      challengeName: challengeLabel,
+                      rank: data.rank,
+                    },
+                    {
+                      postNumber,
+                      streak: data.twistStreak,
+                      username: activeProfile.username,
+                    }
+                  )
                 }
                 className="btn btn-secondary w-full"
               >
@@ -1080,6 +1272,19 @@ export function ResultView({
                 Posted: {sharedComment}
               </div>
             )}
+            {clipboardFallbackText && (
+              <div
+                className="subtile space-y-1.5 rounded-xl p-2.5 text-left text-xs"
+                data-testid="clipboard-fallback-box"
+              >
+                <div className="font-bold text-accent">
+                  Copied, paste it as a reply under the pinned results comment
+                </div>
+                <pre className="whitespace-pre-wrap break-words font-mono text-[11px] text-ink">
+                  {clipboardFallbackText}
+                </pre>
+              </div>
+            )}
             {shareError && <div className="text-xs font-semibold text-danger">{shareError}</div>}
 
             <TomorrowChallengePromptCard onOpen={() => setSuggestOpen(true)} />
@@ -1087,6 +1292,8 @@ export function ResultView({
         </div>
 
         <SuggestChallengeModal open={suggestOpen} onClose={() => setSuggestOpen(false)} />
+
+        {postPreviewModal}
 
         <ShareCardModal
           open={shareModalOpen}
@@ -1122,16 +1329,23 @@ export function ResultView({
   const oppRematched = Boolean(match.rematchVotes?.[oppPlayer.userId]);
   const selfRematched = rematchRequested || Boolean(match.rematchVotes?.[selfPlayer.userId]);
 
-  const handleShareDuel = (e: MouseEvent<HTMLButtonElement>) => {
-    void submitPostMyResult(e, {
-      challengeKind: 'duel-daily',
-      dayKey: match.dayKey,
-      sequence: result.lastRoundSequence,
-      keyLog: result.lastRoundKeyLog,
-      timeMs: dailyMeta?.officialTimeMs ?? null,
-      challengeName: '1v1 Daily',
-      rank: dailyMeta?.rank ?? null,
-    });
+  const handleShareDuel = () => {
+    openPostResultPreview(
+      {
+        challengeKind: 'duel-daily',
+        dayKey: match.dayKey,
+        sequence: result.lastRoundSequence,
+        keyLog: result.lastRoundKeyLog,
+        timeMs: dailyMeta?.officialTimeMs ?? null,
+        challengeName: '1v1 Daily',
+        rank: dailyMeta?.rank ?? null,
+      },
+      {
+        postNumber,
+        streak: streakTotal,
+        username: selfPlayer.username,
+      }
+    );
   };
 
   const handleCopyMatchCard = async () => {
@@ -1520,6 +1734,19 @@ export function ResultView({
               Posted: {sharedComment}
             </div>
           )}
+          {clipboardFallbackText && (
+            <div
+              className="subtile space-y-1.5 rounded-xl p-2.5 text-left text-xs"
+              data-testid="clipboard-fallback-box"
+            >
+              <div className="font-bold text-accent">
+                Copied, paste it as a reply under the pinned results comment
+              </div>
+              <pre className="whitespace-pre-wrap break-words font-mono text-[11px] text-ink">
+                {clipboardFallbackText}
+              </pre>
+            </div>
+          )}
           {shareError && <div className="text-xs font-semibold text-danger">{shareError}</div>}
 
           <div className="flex flex-col gap-2">
@@ -1559,6 +1786,8 @@ export function ResultView({
           </div>
         </div>
       </div>
+
+      {postPreviewModal}
 
       <ShareCardModal
         open={shareModalOpen}
