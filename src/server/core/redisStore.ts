@@ -25,6 +25,12 @@ import {
   computeTwistBossTargetMs,
   getTwistForDay,
 } from '../../shared/twists';
+import {
+  computeGremlinTargetMs,
+  getDailyTrollPranks,
+  isTrollKeyboardDay,
+  TROLL_LIMIT_MS,
+} from '../../shared/troll';
 import type {
   BoardTabId,
   DuelDailyStatus,
@@ -37,6 +43,8 @@ import type {
   RankedStanding,
   RankingScope,
   SoloStatus,
+  TrollPrankSpec,
+  TrollStatus,
   TwistStatus,
 } from '../../shared/types';
 
@@ -52,6 +60,15 @@ export const REDIS_KEYS = {
   twistTimes: (dayKey: string) => `twist:times:${dayKey}`,
   twistBeaten: (dayKey: string) => `twist:beaten:${dayKey}`,
   twistRace: (raceId: string) => `twist:race:${raceId}`,
+  lbTroll: (dayKey: string) => `lb:troll:${dayKey}`,
+  trollDone: (dayKey: string, userId: string) => `troll:done:${dayKey}:${userId}`,
+  trollTimes: (dayKey: string) => `troll:times:${dayKey}`,
+  trollBeaten: (dayKey: string) => `troll:beaten:${dayKey}`,
+  trollRace: (raceId: string) => `troll:race:${raceId}`,
+  customChallenge: (id: string) => `custom:challenge:${id}`,
+  customCreatedCount: (dayKey: string, userId: string) => `custom:created:${dayKey}:${userId}`,
+  customRace: (raceId: string) => `custom:race:${raceId}`,
+  postCustomChallenge: (postId: string) => `post:${postId}:customChallengeId`,
   winsDay: (dayKey: string) => `wins:day:${dayKey}`,
   winsMonth: (monthKey: string) => `wins:month:${monthKey}`,
   lbCupWins: 'lb:cup:wins',
@@ -90,7 +107,7 @@ export const REDIS_KEYS = {
   room: (code: string) => `room:${code.toUpperCase()}`,
   shareLock: (
     dayKey: string,
-    kind: 'solo-daily' | 'duel-daily' | 'cup-daily' | 'twist-daily',
+    kind: 'solo-daily' | 'duel-daily' | 'cup-daily' | 'twist-daily' | 'troll-daily',
     userId: string
   ) => `share:${dayKey}:${kind}:${userId}`,
   flaggedIds: 'flagged:runs:ids',
@@ -244,6 +261,11 @@ export async function getProfile(
     twistStreak: parseIntOrDefault(raw['twistStreak'], 0),
     bestTwistStreak: parseIntOrDefault(raw['bestTwistStreak'], 0),
     lastTwistStreakDay: raw['lastTwistStreakDay'] ? raw['lastTwistStreakDay'] : null,
+    trollStreak: parseIntOrDefault(raw['trollStreak'], 0),
+    bestTrollStreak: parseIntOrDefault(raw['bestTrollStreak'], 0),
+    lastTrollStreakDay: raw['lastTrollStreakDay'] ? raw['lastTrollStreakDay'] : null,
+    gremlinsSlain: parseIntOrDefault(raw['gremlinsSlain'], 0),
+    gremlinBadgeUnlocked: raw['gremlinBadgeUnlocked'] === '1',
     bossesBeaten: parseIntOrDefault(raw['bossesBeaten'], 0),
     bossBadges: raw['bossBadges'] ? (JSON.parse(raw['bossBadges']) as string[]) : [],
     showRankFlair: raw['showRankFlair'] !== '0',
@@ -287,6 +309,11 @@ export async function getOrCreateProfile(params: {
       twistStreak: 0,
       bestTwistStreak: 0,
       lastTwistStreakDay: null,
+      trollStreak: 0,
+      bestTrollStreak: 0,
+      lastTrollStreakDay: null,
+      gremlinsSlain: 0,
+      gremlinBadgeUnlocked: false,
       bossesBeaten: 0,
       bossBadges: [],
       showRankFlair: true,
@@ -318,6 +345,11 @@ export async function getOrCreateProfile(params: {
       twistStreak: '0',
       bestTwistStreak: '0',
       lastTwistStreakDay: '',
+      trollStreak: '0',
+      bestTrollStreak: '0',
+      lastTrollStreakDay: '',
+      gremlinsSlain: '0',
+      gremlinBadgeUnlocked: '0',
       bossesBeaten: '0',
       bossBadges: '[]',
       showRankFlair: '1',
@@ -1109,6 +1141,8 @@ function getBoardConfig(
       return { key: REDIS_KEYS.lbDuel(dayKey), reverse: false };
     case 'today-twist':
       return { key: REDIS_KEYS.lbTwist(dayKey), reverse: false };
+    case 'today-troll':
+      return { key: REDIS_KEYS.lbTroll(dayKey), reverse: false };
     case 'wins-today':
       return { key: REDIS_KEYS.winsDay(dayKey), reverse: true };
     case 'wins-month':
@@ -1167,7 +1201,7 @@ export async function getRankedStanding(profile: PlayerProfile): Promise<RankedS
 
 function formatBoardValue(tab: BoardTabId, rawScore: number): string {
   const intScore = Math.floor(rawScore);
-  if (tab === 'today-solo' || tab === 'today-twist' || tab === 'sprint') {
+  if (tab === 'today-solo' || tab === 'today-twist' || tab === 'today-troll' || tab === 'sprint') {
     return formatMs(intScore);
   }
   if (tab === 'today-1v1') {
@@ -1354,10 +1388,11 @@ export async function fetchAllBoards(
   dayKey: string,
   monthKey: string
 ): Promise<Record<BoardTabId, LeaderboardResponse>> {
-  const [todaySolo, today1v1, todayTwist, winsToday, winsMonth, cupWins, ranked, sprint] = await Promise.all([
+  const [todaySolo, today1v1, todayTwist, todayTroll, winsToday, winsMonth, cupWins, ranked, sprint] = await Promise.all([
     fetchBoard('today-solo', currentUserId, dayKey, monthKey),
     fetchBoard('today-1v1', currentUserId, dayKey, monthKey),
     fetchBoard('today-twist', currentUserId, dayKey, monthKey),
+    fetchBoard('today-troll', currentUserId, dayKey, monthKey),
     fetchBoard('wins-today', currentUserId, dayKey, monthKey),
     fetchBoard('wins-month', currentUserId, dayKey, monthKey),
     fetchBoard('cup-wins', currentUserId, dayKey, monthKey),
@@ -1369,6 +1404,7 @@ export async function fetchAllBoards(
     'today-solo': todaySolo,
     'today-1v1': today1v1,
     'today-twist': todayTwist,
+    'today-troll': todayTroll,
     'wins-today': winsToday,
     'wins-month': winsMonth,
     'cup-wins': cupWins,
@@ -1868,5 +1904,231 @@ export async function recordTwistDailyFinish(params: {
     twistStreak: finalProfile?.twistStreak ?? 0,
     bestTwistStreak: finalProfile?.bestTwistStreak ?? 0,
     beatenByCount: Number.isFinite(beatenByCount) ? beatenByCount : 0,
+  };
+}
+
+export type StoredTrollToken = {
+  raceId: string;
+  userId: string;
+  dayKey: string;
+  sequence: string[];
+  pranks: TrollPrankSpec[];
+  isKeyboardDay: boolean;
+  gremlinTargetMs: number;
+  limitMs: number;
+  issuedAtMs: number;
+  isPractice: boolean;
+  used: boolean;
+};
+
+export async function getTrollGremlinTargetForDay(dayKey: string): Promise<number> {
+  const pranks = getDailyTrollPranks(dayKey);
+  const raw = await redis.get(REDIS_KEYS.trollTimes(dayKey));
+  if (!raw) return computeGremlinTargetMs(pranks, []);
+  try {
+    const parsed = JSON.parse(raw) as number[];
+    return computeGremlinTargetMs(pranks, Array.isArray(parsed) ? parsed : []);
+  } catch {
+    return computeGremlinTargetMs(pranks, []);
+  }
+}
+
+export async function getTrollStatus(
+  userId: string | null,
+  dayKey: string
+): Promise<TrollStatus> {
+  const pranks = getDailyTrollPranks(dayKey);
+  const isKeyboardDay = isTrollKeyboardDay(dayKey);
+  const [totalPlayers, beatenRaw, gremlinTargetMs, doneRaw, rankZero, profile] = await Promise.all([
+    redis.zCard(REDIS_KEYS.lbTroll(dayKey)),
+    redis.get(REDIS_KEYS.trollBeaten(dayKey)),
+    getTrollGremlinTargetForDay(dayKey),
+    userId ? redis.get(REDIS_KEYS.trollDone(dayKey, userId)) : Promise.resolve(undefined),
+    userId ? redis.zRank(REDIS_KEYS.lbTroll(dayKey), userId) : Promise.resolve(undefined),
+    userId ? getProfile(userId) : Promise.resolve(null),
+  ]);
+
+  const beatenByCount = beatenRaw ? Number.parseInt(beatenRaw, 10) : 0;
+  const parsed = doneRaw
+    ? (() => {
+        try {
+          return JSON.parse(doneRaw) as {
+            officialTimeMs?: number | null;
+            beatGremlin?: boolean;
+          };
+        } catch {
+          return null;
+        }
+      })()
+    : null;
+
+  return {
+    dayKey,
+    isKeyboardDay,
+    limitMs: TROLL_LIMIT_MS,
+    gremlinTargetMs,
+    pranks,
+    completed: Boolean(parsed),
+    officialTimeMs: parsed?.officialTimeMs ?? null,
+    rank: parsed && rankZero !== undefined ? rankZero + 1 : null,
+    totalPlayers,
+    beatGremlin: Boolean(parsed?.beatGremlin),
+    beatenByCount: Number.isFinite(beatenByCount) ? beatenByCount : 0,
+    trollStreak: profile?.trollStreak ?? 0,
+    bestTrollStreak: profile?.bestTrollStreak ?? 0,
+  };
+}
+
+export async function issueTrollRaceToken(params: {
+  userId: string;
+  dayKey: string;
+  sequence: string[];
+  pranks: TrollPrankSpec[];
+  isKeyboardDay: boolean;
+  gremlinTargetMs: number;
+  limitMs: number;
+  issuedAtMs: number;
+  isPractice: boolean;
+}): Promise<StoredTrollToken> {
+  const raceId = createRandomId('troll');
+  const token: StoredTrollToken = {
+    raceId,
+    userId: params.userId,
+    dayKey: params.dayKey,
+    sequence: params.sequence,
+    pranks: params.pranks,
+    isKeyboardDay: params.isKeyboardDay,
+    gremlinTargetMs: params.gremlinTargetMs,
+    limitMs: params.limitMs,
+    issuedAtMs: params.issuedAtMs,
+    isPractice: params.isPractice,
+    used: false,
+  };
+  await redis.set(REDIS_KEYS.trollRace(raceId), JSON.stringify(token), {
+    expiration: new Date(Date.now() + ANTI_CHEAT_CONFIG.raceTokenTtlSec * 1000),
+  });
+  return token;
+}
+
+export async function consumeTrollRaceToken(
+  raceId: string,
+  userId: string
+): Promise<StoredTrollToken | null> {
+  const key = REDIS_KEYS.trollRace(raceId);
+  const raw = await redis.get(key);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as StoredTrollToken;
+    if (parsed.used || parsed.userId !== userId) return null;
+    await redis.set(key, JSON.stringify({ ...parsed, used: true }), {
+      expiration: new Date(Date.now() + 60_000),
+    });
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export async function recordTrollDailyFinish(params: {
+  userId: string;
+  dayKey: string;
+  yesterdayKey: string;
+  timeMs: number | null;
+  passed: boolean;
+  beatGremlin: boolean;
+  nowMs?: number | undefined;
+}): Promise<{
+  isOfficialFirstFinish: boolean;
+  rank: number | null;
+  totalPlayers: number;
+  trollStreak: number;
+  bestTrollStreak: number;
+  beatenByCount: number;
+  badgeNewlyUnlocked: boolean;
+}> {
+  const nowMs = params.nowMs ?? Date.now();
+  const doneKey = REDIS_KEYS.trollDone(params.dayKey, params.userId);
+  const existingDone = await redis.get(doneKey);
+  const lbKey = REDIS_KEYS.lbTroll(params.dayKey);
+
+  let isOfficialFirstFinish = false;
+
+  if (!existingDone && params.passed && params.timeMs !== null) {
+    isOfficialFirstFinish = true;
+    await Promise.all([
+      redis.set(
+        doneKey,
+        JSON.stringify({
+          officialTimeMs: params.timeMs,
+          beatGremlin: params.beatGremlin,
+        }),
+        { expiration: new Date(nowMs + BOARD_CONFIG.dailyKeyTtlSec * 1000) }
+      ),
+      redis.zAdd(lbKey, {
+        member: params.userId,
+        score: buildTieBreakScore(params.timeMs, nowMs),
+      }),
+      redis.expire(lbKey, BOARD_CONFIG.dailyKeyTtlSec),
+    ]);
+
+    const timesRaw = await redis.get(REDIS_KEYS.trollTimes(params.dayKey));
+    const prevTimes: number[] = timesRaw ? (JSON.parse(timesRaw) as number[]) : [];
+    const nextTimes = [...prevTimes, params.timeMs].slice(-100);
+    await redis.set(REDIS_KEYS.trollTimes(params.dayKey), JSON.stringify(nextTimes), {
+      expiration: new Date(nowMs + BOARD_CONFIG.dailyKeyTtlSec * 1000),
+    });
+
+    const profRaw = await redis.hGetAll(REDIS_KEYS.profile(params.userId));
+    const prevStreak = parseIntOrDefault(profRaw['trollStreak'], 0);
+    const prevBest = parseIntOrDefault(profRaw['bestTrollStreak'], 0);
+    const lastDay = profRaw['lastTrollStreakDay'] ? profRaw['lastTrollStreakDay'] : null;
+    const streakOut = advanceDailyStreak(
+      {
+        streak: prevStreak,
+        bestStreak: prevBest,
+        lastStreakDay: lastDay,
+      },
+      params.dayKey,
+      params.yesterdayKey
+    );
+    await redis.hSet(REDIS_KEYS.profile(params.userId), {
+      trollStreak: String(streakOut.streak),
+      bestTrollStreak: String(streakOut.bestStreak),
+      lastTrollStreakDay: streakOut.lastStreakDay ?? params.dayKey,
+    });
+  }
+
+  let badgeNewlyUnlocked = false;
+  if (params.beatGremlin) {
+    const prof = await getProfile(params.userId, nowMs);
+    if (prof && !prof.gremlinBadgeUnlocked) {
+      badgeNewlyUnlocked = true;
+    }
+    if (isOfficialFirstFinish || badgeNewlyUnlocked) {
+      await Promise.all([
+        redis.incrBy(REDIS_KEYS.trollBeaten(params.dayKey), 1),
+        redis.hIncrBy(REDIS_KEYS.profile(params.userId), 'gremlinsSlain', 1),
+        redis.hSet(REDIS_KEYS.profile(params.userId), { gremlinBadgeUnlocked: '1' }),
+      ]);
+      await redis.expire(REDIS_KEYS.trollBeaten(params.dayKey), BOARD_CONFIG.dailyKeyTtlSec);
+    }
+  }
+
+  const [rankZero, totalPlayers, beatenRaw, finalProfile] = await Promise.all([
+    redis.zRank(lbKey, params.userId),
+    redis.zCard(lbKey),
+    redis.get(REDIS_KEYS.trollBeaten(params.dayKey)),
+    getProfile(params.userId, nowMs),
+  ]);
+
+  const beatenByCount = beatenRaw ? Number.parseInt(beatenRaw, 10) : 0;
+  return {
+    isOfficialFirstFinish,
+    rank: rankZero !== undefined ? rankZero + 1 : null,
+    totalPlayers,
+    trollStreak: finalProfile?.trollStreak ?? 0,
+    bestTrollStreak: finalProfile?.bestTrollStreak ?? 0,
+    beatenByCount: Number.isFinite(beatenByCount) ? beatenByCount : 0,
+    badgeNewlyUnlocked,
   };
 }

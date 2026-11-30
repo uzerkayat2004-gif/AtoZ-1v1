@@ -673,3 +673,48 @@ export async function awardCupChampionFlair(params: {
   }
   return syncUserRankedAndCupFlair(params.userId);
 }
+
+export async function submitUserOnlyCustomChallengePost(params: {
+  challengeId: string;
+  hostUsername: string;
+  ruleLabel: string;
+  ruleDescription: string;
+  hostTimeDisplay: string;
+  allowRunAsUser: boolean;
+}): Promise<{ postedAs: 'USER' | 'LINK_FALLBACK'; postId: string | null; postUrl: string | null }> {
+  const subredditName = context.subredditName;
+  const title = `u/${params.hostUsername} challenges you: ${params.ruleLabel}`;
+  const fallbackBody = `${title} (${params.ruleDescription}) — Time to beat: ${params.hostTimeDisplay}.`;
+
+  if (!subredditName || !params.allowRunAsUser) {
+    return { postedAs: 'LINK_FALLBACK', postId: null, postUrl: null };
+  }
+
+  try {
+    const post = await reddit.submitCustomPost({
+      subredditName,
+      title,
+      runAs: 'USER',
+      userGeneratedContent: {
+        text: fallbackBody,
+      },
+      postData: {
+        customChallengeId: params.challengeId,
+      },
+      textFallback: {
+        text: fallbackBody,
+      },
+    });
+    const author = post.authorName?.trim();
+    if (!author || author.toLowerCase() !== params.hostUsername.trim().toLowerCase()) {
+      await post.delete?.().catch(() => undefined);
+      return { postedAs: 'LINK_FALLBACK', postId: null, postUrl: null };
+    }
+    const cleanId = post.id.replace(/^t3_/, '');
+    const postUrl = `https://www.reddit.com/r/${subredditName}/comments/${cleanId}/`;
+    return { postedAs: 'USER', postId: post.id, postUrl };
+  } catch (err) {
+    console.warn('[customChallenge] User custom post unavailable; falling back to link:', err);
+    return { postedAs: 'LINK_FALLBACK', postId: null, postUrl: null };
+  }
+}

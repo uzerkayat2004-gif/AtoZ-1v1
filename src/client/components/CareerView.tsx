@@ -235,22 +235,30 @@ export function CareerView({
         </div>
       </div>
 
-      {/* Daily Twist & Boss Badges */}
+      {/* Daily Twist Boss & Gremlin Badges */}
       <div className="card space-y-2.5 rounded-3xl p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Bot className="h-4 w-4 text-accent" />
             <h2 className="text-sm font-extrabold text-ink sm:text-base">
-              Twist Bosses Beaten ({profile.bossesBeaten ?? 0})
+              Twist Bosses ({profile.bossesBeaten ?? 0}) · Gremlins Slain ({profile.gremlinsSlain ?? 0})
             </h2>
           </div>
           <span className="font-mono text-xs font-bold text-ink-2">
-            Twist Streak: {profile.twistStreak ?? 0}d (Best {profile.bestTwistStreak ?? 0}d)
+            Twist {profile.twistStreak ?? 0}d · Troll {profile.trollStreak ?? 0}d
           </span>
         </div>
-        {profile.bossBadges && profile.bossBadges.length > 0 ? (
+        {(profile.gremlinBadgeUnlocked || (profile.bossBadges && profile.bossBadges.length > 0)) ? (
           <div className="flex flex-wrap gap-1.5">
-            {profile.bossBadges.map((badge) => (
+            {profile.gremlinBadgeUnlocked && (
+              <span
+                className="rounded-xl border border-lime-400/45 bg-lime-500/15 px-2.5 py-1 font-mono text-[11px] font-extrabold text-lime-700 dark:text-lime-300"
+                data-testid="career-gremlin-badge"
+              >
+                👹 Gremlin Slayer
+              </span>
+            )}
+            {profile.bossBadges?.map((badge) => (
               <span
                 key={badge}
                 className="rounded-xl border border-purple-400/35 bg-purple-500/10 px-2.5 py-1 font-mono text-[11px] font-bold text-purple-700 dark:text-purple-300"
@@ -261,7 +269,7 @@ export function CareerView({
           </div>
         ) : (
           <p className="text-xs text-ink-2">
-            Beat a Daily Twist Boss to collect your first Boss badge.
+            Beat a Daily Twist Boss or The Gremlin to collect your first Boss badges.
           </p>
         )}
       </div>

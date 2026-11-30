@@ -14,11 +14,15 @@ import {
   getMatchRealtimeChannel,
   getUserRealtimeChannel,
 } from '../../shared/config';
+import { buildBotGhostOffsets, extractOffsetsFromKeyLog } from '../../shared/ghosts';
+import { PAR_MS } from '../../shared/par';
 import { createInitialReadyState } from '../../shared/readyStateMachine';
 import { generateSequence, getDailyDuelRoundSequence } from '../../shared/sequences';
 import type {
   BotRoundSchedule,
   FriendRoom,
+  GhostRun,
+  KeyLogEntry,
   MatchState,
   QueueParticipant,
   QueueStatusResponse,
@@ -93,7 +97,10 @@ export function buildInitialMatchState(params: {
     playerIds: [p0.userId, p1.userId],
     botUserIds: p1.isBot ? [p1.userId] : [],
     nowMs,
-    readyTimeoutMs: LIVE_MATCH_CONFIG.readyTimeoutMs,
+    readyTimeoutMs:
+      params.mode === 'friend'
+        ? LIVE_MATCH_CONFIG.friendReadyTimeoutMs
+        : LIVE_MATCH_CONFIG.readyTimeoutMs,
   });
 
   const botSchedules: Record<number, BotRoundSchedule> | undefined = p1.isBot
@@ -524,6 +531,7 @@ export async function createFriendRoom(
     seriesFormat,
     matchId: null,
     createdAt: nowMs,
+    expiresAt: nowMs + FRIEND_ROOM_CONFIG.ttlSec * 1000,
   };
 
   await redis.set(REDIS_KEYS.room(code), JSON.stringify(room), {
@@ -618,4 +626,109 @@ export async function joinFriendRoom(
   ]);
 
   return { ok: true, match };
+}
+
+export async function saveFriendRoomGhost(params: {
+  code: string;
+  userId: string;
+  username: string;
+  snoovatarUrl: string | null;
+  timeMs: number;
+  keyLog: KeyLogEntry[];
+  letterCount?: number | undefined;
+}): Promise<{ ok: true; room: FriendRoom; ghost: GhostRun } | { ok: false; error: string }> {
+  const cleaned = params.code.trim().toUpperCase();
+  const roomKey = REDIS_KEYS.room(cleaned);
+  const raw = await redis.get(roomKey);
+  if (!raw) {
+    return { ok: false, error: 'Friend room expired or not found.' };
+  }
+  const room = JSON.parse(raw) as FriendRoom;
+  const letterCount = params.letterCount ?? GAME_CONFIG.alphabetLength;
+  const offsetsMs = extractOffsetsFromKeyLog(params.keyLog);
+  const ghost: GhostRun = {
+    userId: params.userId,
+    username: params.username,
+    snoovatarUrl: params.snoovatarUrl,
+    totalMs: Math.round(params.timeMs),
+    offsetsMs:
+      offsetsMs.length === letterCount
+        ? offsetsMs
+        : buildBotGhostOffsets(Math.max(PAR_MS.classic, params.timeMs), letterCount),
+    isBot: false,
+  };
+
+  if (params.userId === room.host.userId) {
+    room.hostGhost = ghost;
+  } else {
+    room.guestGhost = ghost;
+  }
+
+  const nowMs = Date.now();
+  const expMs = Math.max(nowMs + 3600_000, room.expiresAt ?? room.createdAt + FRIEND_ROOM_CONFIG.ttlSec * 1000);
+  await redis.set(roomKey, JSON.stringify(room), { expiration: new Date(expMs) });
+  return { ok: true, room, ghost };
+}
+
+export async function getOrBuildFriendOfflineGhost(params: {
+  code?: string | undefined;
+  opponentUserId?: string | undefined;
+  opponentUsername?: string | undefined;
+  opponentSnoovatarUrl?: string | null | undefined;
+  viewerUserId: string;
+  sequenceMode: SequenceMode;
+}): Promise<{ ghost: GhostRun; hasRealGhost: boolean }> {
+  const cleaned = params.code?.trim().toUpperCase();
+  if (cleaned) {
+    const raw = await redis.get(REDIS_KEYS.room(cleaned));
+    if (raw) {
+      const room = JSON.parse(raw) as FriendRoom;
+      const roomGhost =
+        params.viewerUserId === room.host.userId ? room.guestGhost : room.hostGhost;
+      if (roomGhost) {
+        return { ghost: roomGhost, hasRealGhost: true };
+      }
+      if (!params.opponentUserId && params.viewerUserId !== room.host.userId) {
+        params.opponentUserId = room.host.userId;
+        params.opponentUsername = room.host.username;
+        params.opponentSnoovatarUrl = room.host.snoovatarUrl;
+      }
+    }
+  }
+
+  const oppId = params.opponentUserId;
+  if (oppId) {
+    const oppProf = await getOrCreateProfile({
+      userId: oppId,
+      username: params.opponentUsername ?? 'Friend',
+      snoovatarUrl: params.opponentSnoovatarUrl ?? null,
+    }).catch(() => null);
+    if (oppProf?.sprintPbMs && oppProf.pbOffsetsMs && oppProf.pbOffsetsMs.length > 0) {
+      return {
+        hasRealGhost: true,
+        ghost: {
+          userId: oppProf.userId,
+          username: oppProf.username,
+          snoovatarUrl: oppProf.snoovatarUrl,
+          totalMs: oppProf.sprintPbMs,
+          offsetsMs: oppProf.pbOffsetsMs,
+          isBot: false,
+        },
+      };
+    }
+  }
+
+  const parMs = params.sequenceMode === 'reverse' ? PAR_MS.reverse : params.sequenceMode === 'shuffled' ? PAR_MS.shuffled : PAR_MS.classic;
+  const targetMs = Math.max(parMs, 15_500);
+  return {
+    hasRealGhost: false,
+    ghost: {
+      userId: oppId ?? 'friend:ghost',
+      username: params.opponentUsername ?? 'Friend',
+      snoovatarUrl: params.opponentSnoovatarUrl ?? null,
+      totalMs: targetMs,
+      offsetsMs: buildBotGhostOffsets(targetMs, GAME_CONFIG.alphabetLength),
+      isBot: false,
+    },
+  };
 }

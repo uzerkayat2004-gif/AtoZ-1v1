@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { connectRealtime, showShareSheet, showToast } from '@devvit/web/client';
-import { Check, Copy, Link2, Loader2, Swords, Users, X } from 'lucide-react';
+import { Check, Copy, Link2, Loader2, Play, Swords, Users, X } from 'lucide-react';
+import { formatLocalAndUtcTime } from '../../shared/calendar';
 import {
   FRIEND_ROOM_CONFIG,
   MATCHMAKING_CONFIG,
@@ -15,6 +16,7 @@ import type {
   SequenceMode,
 } from '../../shared/types';
 import { apiClient } from '../engine/apiClient';
+import { copyTextToClipboard } from '../engine/shareCard';
 import { soundEngine } from '../engine/soundEngine';
 
 type QueueOverlayProps = {
@@ -218,19 +220,25 @@ type FriendDuelModalProps = {
   open: boolean;
   userId: string;
   initialJoinCode?: string | undefined;
+  todayPostUrl?: string | null | undefined;
   onMatched: (match: MatchState) => void;
+  onRecordGhostForRoom?: ((room: FriendRoom) => void) | undefined;
   onClose: () => void;
 };
 
 function FriendDuelDialogBody({
   userId,
   initialJoinCode,
+  todayPostUrl,
   onMatched,
+  onRecordGhostForRoom,
   onClose,
 }: {
   userId: string;
   initialJoinCode?: string | undefined;
+  todayPostUrl?: string | null | undefined;
   onMatched: (match: MatchState) => void;
+  onRecordGhostForRoom?: ((room: FriendRoom) => void) | undefined;
   onClose: () => void;
 }) {
   const [tab, setTab] = useState<'create' | 'join'>(initialJoinCode ? 'join' : 'create');
@@ -322,7 +330,7 @@ function FriendDuelDialogBody({
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Users className="h-4 w-4 text-accent" />
-              <h2 className="text-lg font-extrabold text-ink">Friend Duel</h2>
+              <h2 className="text-lg font-extrabold text-ink">Invite a Friend</h2>
             </div>
             <button
               type="button"
@@ -346,7 +354,7 @@ function FriendDuelDialogBody({
                   : 'text-ink-2 hover:text-ink'
               }`}
             >
-              Create Room
+              Invite Link
             </button>
             <button
               type="button"
@@ -368,24 +376,35 @@ function FriendDuelDialogBody({
             room ? (
               <div className="space-y-3 text-center">
                 <p className="text-xs font-medium text-ink-2">
-                  Share this 5-character code. Expires in 15 minutes.
+                  Send this invite link to jump straight into the 1v1 lobby. Expires{' '}
+                  {formatLocalAndUtcTime(room.expiresAt ?? room.createdAt + FRIEND_ROOM_CONFIG.ttlSec * 1000)}.
                 </p>
-                <div className="subtile rounded-2xl py-4 font-mono text-3xl font-extrabold tracking-[0.25em] text-accent">
+                <div className="subtile rounded-2xl py-3 font-mono text-3xl font-extrabold tracking-[0.25em] text-accent">
                   {room.code}
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
                     onClick={() => {
-                      void navigator.clipboard?.writeText(room.code);
+                      const baseUrl =
+                        todayPostUrl && todayPostUrl.startsWith('http')
+                          ? todayPostUrl
+                          : typeof window !== 'undefined'
+                            ? `${window.location.origin}${window.location.pathname}`
+                            : '';
+                      const directLink = baseUrl
+                        ? `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}room=${room.code}`
+                        : room.code;
+                      void copyTextToClipboard(directLink);
                       setCopied(true);
-                      showToast('Room code copied');
+                      showToast('Invite link copied!');
                       setTimeout(() => setCopied(false), 1800);
                     }}
                     className="btn btn-secondary"
+                    data-testid="copy-friend-invite-link"
                   >
                     {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
-                    {copied ? 'Copied' : 'Copy Code'}
+                    {copied ? 'Copied' : 'Copy Invite Link'}
                   </button>
                   <button
                     type="button"
@@ -393,19 +412,29 @@ function FriendDuelDialogBody({
                       void showShareSheet({
                         data: room.code,
                         title: `AtoZ 1v1 Friend Duel (${room.code})`,
-                        text: `Join my AtoZ 1v1 room with code ${room.code}!`,
+                        text: `Click to join my AtoZ 1v1 lobby (${room.code})!`,
                       }).catch(() => undefined);
                     }}
                     className="btn btn-primary"
                   >
                     <Link2 className="h-4 w-4" />
-                    Invite Link
+                    Share Link
                   </button>
                 </div>
                 <div className="flex items-center justify-center gap-2 pt-1 text-xs font-semibold text-ink-2">
                   <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
-                  Waiting for your friend to enter code...
+                  Waiting for friend to open link (60s ready lobby)...
                 </div>
+                {onRecordGhostForRoom && (
+                  <button
+                    type="button"
+                    onClick={() => onRecordGhostForRoom(room)}
+                    className="btn btn-ghost btn-sm w-full text-xs text-accent"
+                  >
+                    <Play className="h-3.5 w-3.5" />
+                    Friend offline? Set ghost to race later
+                  </button>
+                )}
               </div>
             ) : (
               <div className="space-y-3">
@@ -462,7 +491,7 @@ function FriendDuelDialogBody({
                   className="btn btn-primary w-full"
                 >
                   <Swords className="h-4 w-4" />
-                  {busy ? 'Creating Room...' : 'Create Private Room'}
+                  {busy ? 'Creating Link...' : 'Create Invite Link'}
                 </button>
               </div>
             )
@@ -503,7 +532,9 @@ export function FriendDuelModal({
   open,
   userId,
   initialJoinCode,
+  todayPostUrl,
   onMatched,
+  onRecordGhostForRoom,
   onClose,
 }: FriendDuelModalProps) {
   if (!open) return null;
@@ -512,7 +543,9 @@ export function FriendDuelModal({
       key={initialJoinCode ?? 'friend-dialog'}
       userId={userId}
       initialJoinCode={initialJoinCode}
+      todayPostUrl={todayPostUrl}
       onMatched={onMatched}
+      onRecordGhostForRoom={onRecordGhostForRoom}
       onClose={onClose}
     />
   );

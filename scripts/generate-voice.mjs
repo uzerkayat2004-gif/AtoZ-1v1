@@ -94,6 +94,18 @@ export const VOICE_BANK = {
     'Down you go. Climb back up, soldier.',
     'Rank down. The ladder is slippery, huh?',
   ],
+  gremlin_intro: [
+    'Welcome to Gremlin Territory. Try not to blink!',
+    "Hope you brought spare thumbs. Let's chaos-type!",
+  ],
+  gremlin_fake_go: ['Psych! Lol no, hold your horses!'],
+  gremlin_rewind: ['Nope! Rewind two steps, butterfingers!'],
+  gremlin_detour: ['Scenic detour! Hit that surprise key first!'],
+  gremlin_freeze: ['Ice age! Freeze right there for one second!'],
+  gremlin_shuffle: ['Earthquake! Good luck finding your keys now!'],
+  gremlin_upside_down: ['World flipped! Read upside down, nerd!'],
+  gremlin_win: ['Whoa, you actually beat the Gremlin! Respect.'],
+  gremlin_lose: ['Gotcha! The Gremlin wins again, better luck tomorrow!'],
 };
 
 export const COUNTDOWN_VOICE_BANK = {
@@ -190,6 +202,12 @@ async function resolveDeepgramTtsCatalog(apiKey) {
 }
 
 function pickVoiceForLine(category, idx, availableModels) {
+  if (category.startsWith('gremlin_')) {
+    const gremlinPick = { model: 'flux-wade-en', gender: 'male' };
+    if (!availableModels || availableModels.has(gremlinPick.model)) {
+      return gremlinPick;
+    }
+  }
   const catOffset = Object.keys(VOICE_BANK).indexOf(category);
   // Epic categories lean slightly toward announcer voices while keeping male + female mix
   const useFemale = (catOffset + idx) % 2 === 1;

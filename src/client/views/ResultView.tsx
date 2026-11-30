@@ -27,6 +27,8 @@ import { ALPHABET } from '../../shared/sequences';
 import type {
   AudioProfile,
   CupFinishMatchResponse,
+  CustomChallengeView,
+  GhostRun,
   KeyLogEntry,
   MatchEmote,
   MatchState,
@@ -35,9 +37,15 @@ import type {
   ShareRequest,
   SoloFinishResponse,
   ThemeMode,
+  TrollFinishResponse,
+  TrollStartResponse,
   TwistFinishResponse,
   TwistStartResponse,
 } from '../../shared/types';
+import type {
+  CustomChallengeFinishPayload,
+  CustomChallengeStartPayload,
+} from './ArenaView';
 import { AvatarBadge } from '../components/AvatarBadge';
 import { ShareCardModal } from '../components/ShareCardModal';
 import { SuggestChallengeModal } from '../components/SuggestChallengeModal';
@@ -111,12 +119,45 @@ export type TwistResultPayload = {
   viewer?: PlayerProfile | null | undefined;
 };
 
+export type TrollResultPayload = {
+  kind: 'troll';
+  data: TrollFinishResponse;
+  trollSession: TrollStartResponse;
+  dayKey: string;
+  postNumber: number;
+  subredditName?: string | null | undefined;
+  sequence?: string[] | undefined;
+  keyLog?: KeyLogEntry[] | undefined;
+  viewer?: PlayerProfile | null | undefined;
+};
+
+export type CustomChallengeResultPayload = {
+  kind: 'custom-challenge';
+  data: CustomChallengeFinishPayload;
+  customSession: CustomChallengeStartPayload;
+};
+
+export type FriendGhostResultPayload = {
+  kind: 'friend-ghost';
+  code: string;
+  mode: 'race' | 'record';
+  friendName: string;
+  friendGhost: GhostRun | null;
+  timeMs: number | null;
+  won: boolean | null;
+  accuracyPct: number;
+  completed: boolean;
+};
+
 export type AnyResultPayload =
   | SoloResultPayload
   | MatchResultPayload
   | DojoResultPayload
   | CupResultPayload
-  | TwistResultPayload;
+  | TwistResultPayload
+  | TrollResultPayload
+  | CustomChallengeResultPayload
+  | FriendGhostResultPayload;
 
 type ResultViewProps = {
   result: AnyResultPayload;
@@ -125,6 +166,7 @@ type ResultViewProps = {
   postedResultToday?: boolean | undefined;
   onResultPostedToday?: (() => void) | undefined;
   onRematchReady?: ((newMatch: MatchState) => void) | undefined;
+  onOpenCustomChallenge?: ((view: CustomChallengeView) => void) | undefined;
   onPlayAgain: () => void;
   onNextOpponent?: (() => void) | undefined;
   onOpenBoards: () => void;
@@ -159,6 +201,7 @@ export function ResultView({
   postedResultToday = false,
   onResultPostedToday,
   onRematchReady,
+  onOpenCustomChallenge,
   onPlayAgain,
   onNextOpponent,
   onOpenBoards,
@@ -303,6 +346,35 @@ export function ResultView({
         voice: data.beatBoss
           ? { wonDuel: true, captionOverride: bossLine }
           : { lostToBot: true, captionOverride: bossLine },
+        gapMs: 300,
+        resumeLobbyAfter: true,
+      });
+    } else if (result.kind === 'troll') {
+      const { data } = result;
+      const gremlinCaption = `The Gremlin: "${data.gremlinLine}"`;
+      const sting =
+        audioProfile === 'mute' ? null : data.beatGremlin ? 'pb' : data.passed ? 'win' : 'lose';
+      void soundEngine.playResultAudioSequence({
+        sting,
+        voice: data.beatGremlin
+          ? { beatGremlin: true, captionOverride: gremlinCaption }
+          : { lostToGremlin: true, captionOverride: gremlinCaption },
+        gapMs: 300,
+        resumeLobbyAfter: true,
+      });
+    } else if (result.kind === 'custom-challenge') {
+      const won = result.data.isHostSetup ? result.data.passed : result.data.beatHost;
+      void soundEngine.playResultAudioSequence({
+        sting: audioProfile === 'mute' ? null : won ? 'win' : 'lose',
+        voice: won ? { wonDuel: true } : { lostToHuman: true },
+        gapMs: 300,
+        resumeLobbyAfter: true,
+      });
+    } else if (result.kind === 'friend-ghost') {
+      const won = result.mode === 'record' ? result.completed : Boolean(result.won);
+      void soundEngine.playResultAudioSequence({
+        sting: audioProfile === 'mute' ? null : won ? 'win' : 'lose',
+        voice: won ? { wonDuel: true } : { lostToHuman: true },
         gapMs: 300,
         resumeLobbyAfter: true,
       });
@@ -1303,6 +1375,279 @@ export function ResultView({
           onCopyAgain={() => void handleShareTwistCard()}
           onClose={() => setShareModalOpen(false)}
         />
+      </div>
+    );
+  }
+
+  if (result.kind === 'troll') {
+    const { data, trollSession, dayKey, postNumber, viewer } = result;
+    const activeProfile = viewer ?? data.profile;
+
+    return (
+      <div className="mx-auto flex min-h-dvh w-full max-w-md items-center justify-center p-3 sm:p-5">
+        <div className="glass-bezel w-full">
+          <div className="glass-chamber dot-matrix space-y-4 p-5 text-center sm:p-6">
+            <div className="space-y-1">
+              <div className="font-mono text-xs font-extrabold uppercase tracking-wider text-lime-600 dark:text-lime-300">
+                👹 Daily Troll · The Gremlin
+                {data.isPractice ? ' · Practice' : ''}
+              </div>
+
+              <div
+                className={`font-mono text-4xl font-extrabold tracking-tight ${
+                  data.passed && data.completed ? 'text-ink' : 'text-danger'
+                }`}
+                data-testid="troll-result-headline"
+              >
+                {data.completed && data.timeMs !== null ? formatMs(data.timeMs) : 'TIME UP'}
+              </div>
+
+              <div className="text-xs font-semibold text-ink-2">
+                {data.completed
+                  ? `${data.accuracyPct}% accuracy${
+                      data.penaltyMs > 0
+                        ? ` · includes +${(data.penaltyMs / 1000).toFixed(1)}s Fake GO penalty`
+                        : ''
+                    }`
+                  : `${data.reachedIndex} / ${data.totalLetters} letters reached`}
+              </div>
+            </div>
+
+            <div
+              className={`rounded-2xl border p-3.5 text-left ${
+                data.beatGremlin
+                  ? 'border-win/40 bg-win/10'
+                  : 'border-rose-400/35 bg-rose-500/8'
+              }`}
+              data-testid="troll-gremlin-outcome"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono text-xs font-extrabold uppercase tracking-wider text-ink">
+                  The Gremlin
+                </span>
+                <span
+                  className={`rounded-full px-2.5 py-0.5 font-mono text-[11px] font-extrabold ${
+                    data.beatGremlin ? 'bg-win text-white' : 'bg-rose-500/20 text-danger'
+                  }`}
+                >
+                  {data.beatGremlin ? 'GREMLIN SLAYER 👹' : `Target ${formatMs(data.gremlinTargetMs)}`}
+                </span>
+              </div>
+              <p className="mt-1.5 text-xs italic text-ink-2">“{data.gremlinLine}”</p>
+            </div>
+
+            {/* Today's 3 Pranks Summary */}
+            <div className="flex flex-wrap justify-center gap-1.5">
+              {trollSession.pranks.map((p) => (
+                <span
+                  key={p.kind}
+                  className="subtile rounded-full px-2.5 py-0.5 font-mono text-[10px] font-bold text-ink-2"
+                >
+                  {p.label} ({p.triggerLetter})
+                </span>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 text-left">
+              <div className="subtile rounded-xl px-3 py-2.5">
+                <div className="text-[11px] font-bold uppercase text-ink-3">Troll Rank</div>
+                <div className="mt-0.5 font-mono text-sm font-extrabold text-ink">
+                  {data.rank !== null ? `#${data.rank} of ${data.totalPlayers}` : 'Unranked'}
+                </div>
+              </div>
+
+              <div className="subtile rounded-xl px-3 py-2.5">
+                <div className="text-[11px] font-bold uppercase text-ink-3">Troll Streak</div>
+                <div className="mt-0.5 flex items-center gap-1 font-mono text-sm font-extrabold text-ink">
+                  <Flame className="h-4 w-4 text-amber-500" />
+                  {data.trollStreak}d
+                </div>
+                <div className="text-[11px] font-semibold text-ink-2">
+                  Best: {data.bestTrollStreak}d
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                disabled={sharing || postedTodayState}
+                onClick={() =>
+                  openPostResultPreview(
+                    {
+                      challengeKind: 'troll-daily',
+                      dayKey,
+                      sequence: result.sequence,
+                      keyLog: result.keyLog,
+                      timeMs: data.timeMs,
+                      challengeName: 'Daily Troll (Gremlin)',
+                      rank: data.rank,
+                    },
+                    {
+                      postNumber,
+                      streak: data.trollStreak,
+                      username: activeProfile.username,
+                    }
+                  )
+                }
+                className="btn btn-secondary w-full"
+              >
+                {postedTodayState ? (
+                  <>
+                    <Check className="h-4 w-4 text-win" />
+                    Posted ✓
+                  </>
+                ) : (
+                  <>
+                    <MessageSquare className="h-4 w-4" />
+                    {sharing ? 'Posting...' : 'Post my result'}
+                  </>
+                )}
+              </button>
+
+              <button type="button" onClick={onPlayAgain} className="btn btn-primary w-full">
+                <RotateCcw className="h-4 w-4" />
+                Play Troll Again
+              </button>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button type="button" onClick={onOpenBoards} className="btn btn-secondary">
+                  <Trophy className="h-4 w-4" />
+                  Boards
+                </button>
+                <button type="button" onClick={onBackHome} className="btn btn-secondary">
+                  <ArrowLeft className="h-4 w-4" />
+                  Home
+                </button>
+              </div>
+            </div>
+
+            {sharedComment && (
+              <div className="rounded-xl bg-win/12 px-3 py-2 text-xs font-semibold text-win">
+                Posted: {sharedComment}
+              </div>
+            )}
+            {clipboardFallbackText && (
+              <div className="subtile space-y-1.5 rounded-xl p-2.5 text-left text-xs">
+                <div className="font-bold text-accent">
+                  Copied, paste it as a reply under the pinned results comment
+                </div>
+                <pre className="whitespace-pre-wrap break-words font-mono text-[11px] text-ink">
+                  {clipboardFallbackText}
+                </pre>
+              </div>
+            )}
+            {shareError && <div className="text-xs font-semibold text-danger">{shareError}</div>}
+          </div>
+        </div>
+
+        {postPreviewModal}
+      </div>
+    );
+  }
+
+  if (result.kind === 'custom-challenge') {
+    const { data, customSession } = result;
+    const hostTime = data.view.challenge.hostTimeMs;
+    return (
+      <div className="mx-auto flex min-h-dvh w-full max-w-md items-center justify-center p-3 sm:p-5">
+        <div className="glass-bezel w-full">
+          <div className="glass-chamber dot-matrix space-y-4 p-5 text-center sm:p-6">
+            <div className="space-y-1">
+              <div className="font-mono text-xs font-extrabold uppercase tracking-wider text-accent">
+                ⚔️ {customSession.ruleLabel} · Custom Challenge
+              </div>
+              <div
+                className={`font-mono text-4xl font-extrabold tracking-tight ${
+                  data.passed ? 'text-ink' : 'text-danger'
+                }`}
+              >
+                {data.deadAtLetter
+                  ? `DEAD at ${data.deadAtLetter}`
+                  : data.completed && data.timeMs !== null
+                    ? formatMs(data.timeMs)
+                    : 'TIME UP'}
+              </div>
+              <div className="text-xs font-semibold text-ink-2">
+                {data.isHostSetup
+                  ? data.passed
+                    ? 'Time locked! Publish & share your challenge below.'
+                    : 'You must complete within the limit to open the challenge.'
+                  : data.beatHost
+                    ? `Beat u/${customSession.hostUsername} (${
+                        hostTime !== null ? formatMs(hostTime) : '—'
+                      })!`
+                    : `Target to beat: ${hostTime !== null ? formatMs(hostTime) : '—'}`}
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-2">
+              {onOpenCustomChallenge && (
+                <button
+                  type="button"
+                  onClick={() => onOpenCustomChallenge(data.view)}
+                  className="btn btn-primary w-full"
+                >
+                  <Trophy className="h-4 w-4" />
+                  {data.isHostSetup && data.passed
+                    ? 'Open Challenge & Share'
+                    : 'View Challenge Standings'}
+                </button>
+              )}
+              <button type="button" onClick={onPlayAgain} className="btn btn-secondary w-full">
+                <RotateCcw className="h-4 w-4" />
+                {data.isHostSetup && !data.passed ? 'Retry Setting Time' : 'Race Again'}
+              </button>
+              <button type="button" onClick={onBackHome} className="btn btn-ghost w-full">
+                <ArrowLeft className="h-4 w-4" />
+                Home
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (result.kind === 'friend-ghost') {
+    return (
+      <div className="mx-auto flex min-h-dvh w-full max-w-md items-center justify-center p-3 sm:p-5">
+        <div className="glass-bezel w-full">
+          <div className="glass-chamber dot-matrix space-y-4 p-5 text-center sm:p-6">
+            <div className="space-y-1">
+              <div className="font-mono text-xs font-extrabold uppercase tracking-wider text-accent">
+                🤝 {result.mode === 'record' ? 'Friend Ghost Saved' : `Ghost 1v1 vs ${result.friendName}`}
+              </div>
+              <div className="font-mono text-4xl font-extrabold tracking-tight text-ink">
+                {result.completed && result.timeMs !== null ? formatMs(result.timeMs) : 'TIME UP'}
+              </div>
+              <div className="text-xs font-semibold text-ink-2">
+                {result.mode === 'record'
+                  ? result.completed
+                    ? `Saved on Room ${result.code}! Share the room link so u/${result.friendName === 'Friend' ? 'your friend' : result.friendName} can race it anytime.`
+                    : 'Finish A–Z within 30s to save your ghost for your friend.'
+                  : result.won
+                    ? `You beat u/${result.friendName}'s ghost (${
+                        result.friendGhost ? formatMs(result.friendGhost.totalMs) : '—'
+                      })!`
+                    : `u/${result.friendName}'s ghost ran ${
+                        result.friendGhost ? formatMs(result.friendGhost.totalMs) : '—'
+                      }.`}
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-2">
+              <button type="button" onClick={onPlayAgain} className="btn btn-primary w-full">
+                <RotateCcw className="h-4 w-4" />
+                Race Ghost Again
+              </button>
+              <button type="button" onClick={onBackHome} className="btn btn-secondary w-full">
+                <ArrowLeft className="h-4 w-4" />
+                Back Home
+              </button>
+            </div>
+          </div>
+        </div>
       </div>
     );
   }

@@ -10,12 +10,19 @@ import {
   showToast,
 } from '@devvit/web/client';
 import { isT3 } from '@devvit/shared-types/tid.js';
-import { Loader2, MessageSquareQuote, RefreshCw } from 'lucide-react';
+import { Loader2, MessageSquareQuote, Play, RefreshCw, Swords } from 'lucide-react';
+import { generateSequence } from '../shared/sequences';
 import type {
   BotPreset,
   CupFinishMatchResponse,
   CupMatch,
   CupTournamentView,
+  CustomChallengeDurationHours,
+  CustomChallengeLimit,
+  CustomChallengeRuleId,
+  CustomChallengeView,
+  FriendRoom,
+  GhostRun,
   InitPayload,
   KeyLogEntry,
   MatchState,
@@ -25,32 +32,82 @@ import type {
   SequenceMode,
   SeriesFormat,
   SoloFinishResponse,
+  TrollFinishResponse,
+  TrollStartResponse,
   TwistFinishResponse,
   TwistStartResponse,
 } from '../shared/types';
 import { AmbientAlphabetBg } from './components/AmbientAlphabetBg';
 import { BoardsView } from './components/BoardsView';
 import { CountryPickerModal } from './components/CountryPickerModal';
+import { CreateCustomChallengeModal } from './components/CreateCustomChallengeModal';
+import { CustomChallengeViewPanel } from './components/CustomChallengeView';
 import { FriendDuelModal, QueueOverlay } from './components/QueueAndFriendModal';
 import { SettingsModal } from './components/SettingsModal';
 import { apiClient, syncServerClock } from './engine/apiClient';
 import { soundEngine, type ActiveVoiceCaption } from './engine/soundEngine';
 import { useUiPrefs } from './hooks/useUiPrefs';
-import { ArenaView, type ArenaSession } from './views/ArenaView';
+import {
+  ArenaView,
+  type ArenaSession,
+  type CustomChallengeFinishPayload,
+  type CustomChallengeStartPayload,
+} from './views/ArenaView';
 import { HomeView, type ShellNavTab } from './views/HomeView';
 import { ResultView, type AnyResultPayload } from './views/ResultView';
 
 type ScreenState =
   | { kind: 'home' }
   | { kind: 'arena'; session: ArenaSession }
-  | { kind: 'result'; payload: AnyResultPayload };
+  | { kind: 'result'; payload: AnyResultPayload }
+  | { kind: 'custom-challenge'; view: CustomChallengeView };
 
 type LaunchIntent = {
   tab?: 'today' | '1v1' | 'cup';
   autoStartSolo?: boolean;
   startTwist?: boolean;
   cupAction?: 'join' | 'watch-final';
+  inviteRoomCode?: string;
+  customChallengeId?: string;
 };
+
+type OfflineFriendOffer = {
+  code?: string | undefined;
+  friendUserId?: string | undefined;
+  friendName: string;
+  friendSnoovatarUrl?: string | null | undefined;
+  sequenceMode: SequenceMode;
+};
+
+function readInitialUrlAndShareTokens(): {
+  roomCode: string | undefined;
+  challengeId: string | undefined;
+} {
+  let roomCode: string | undefined;
+  let challengeId: string | undefined;
+  try {
+    const share = getShareData()?.trim() ?? '';
+    if (share.startsWith('challenge:')) {
+      challengeId = share.slice('challenge:'.length).trim() || undefined;
+    } else if (share.length === 5 && /^[A-Z0-9]{5}$/i.test(share)) {
+      roomCode = share.toUpperCase();
+    }
+  } catch {
+    // ignore
+  }
+  try {
+    if (typeof window !== 'undefined' && window.location?.search) {
+      const sp = new URLSearchParams(window.location.search);
+      const qRoom = sp.get('room')?.trim().toUpperCase();
+      if (!roomCode && qRoom && qRoom.length === 5) roomCode = qRoom;
+      const qChal = sp.get('challenge')?.trim();
+      if (!challengeId && qChal) challengeId = qChal;
+    }
+  } catch {
+    // ignore
+  }
+  return { roomCode, challengeId };
+}
 
 function consumeLaunchIntent(): LaunchIntent | null {
   try {
@@ -127,28 +184,23 @@ export function App() {
   const [pendingRankedQueue, setPendingRankedQueue] = useState(false);
   const [activeQueue, setActiveQueue] = useState<QueueType | null>(null);
   const [voiceCaption, setVoiceCaption] = useState<ActiveVoiceCaption | null>(null);
-  const [friendOpen, setFriendOpen] = useState(() => {
-    try {
-      const data = getShareData()?.trim().toUpperCase();
-      return Boolean(data && data.length === 5);
-    } catch {
-      return false;
-    }
-  });
+  const [initialUrlTokens] = useState(() => readInitialUrlAndShareTokens());
+  const [friendOpen, setFriendOpen] = useState(false);
   const [refreshingBoards, setRefreshingBoards] = useState(false);
   const [lastDojo, setLastDojo] = useState<{
     bot: BotPreset;
     sequenceMode: SequenceMode;
     seriesFormat: SeriesFormat;
   } | null>(null);
-  const [sharedRoomCode, setSharedRoomCode] = useState<string | undefined>(() => {
-    try {
-      const data = getShareData()?.trim().toUpperCase();
-      return data && data.length === 5 ? data : undefined;
-    } catch {
-      return undefined;
-    }
-  });
+  const [sharedRoomCode, setSharedRoomCode] = useState<string | undefined>(
+    initialLaunchIntent?.inviteRoomCode ?? initialUrlTokens.roomCode
+  );
+  const [customModalOpen, setCustomModalOpen] = useState(false);
+  const [customQuota, setCustomQuota] = useState(3);
+  const [customCreating, setCustomCreating] = useState(false);
+  const [customCreateError, setCustomCreateError] = useState<string | null>(null);
+  const [offlineFriendOffer, setOfflineFriendOffer] = useState<OfflineFriendOffer | null>(null);
+  const [ghostLoading, setGhostLoading] = useState(false);
   const [resultSeq, setResultSeq] = useState(0);
 
   const autoLaunchRanRef = useRef(false);
@@ -230,6 +282,100 @@ export function App() {
             }).catch(() => undefined);
           }
         });
+
+        // 1. Direct Custom Challenge link / post landing
+        const targetChallengeId =
+          data.customChallenge?.challenge.id ??
+          initialLaunchIntent?.customChallengeId ??
+          initialUrlTokens.challengeId;
+        if (targetChallengeId && !autoLaunchRanRef.current) {
+          autoLaunchRanRef.current = true;
+          if (data.customChallenge) {
+            setScreen({ kind: 'custom-challenge', view: data.customChallenge });
+          } else {
+            void apiClient
+              .getCustomChallenge(targetChallengeId)
+              .then((res) => {
+                if (active) setScreen({ kind: 'custom-challenge', view: res.view });
+              })
+              .catch(() => {
+                showToast('Custom challenge not found or expired.');
+              });
+          }
+          return;
+        }
+
+        // 2. Direct 1v1 Invite Link landing -> open straight into match lobby (no menus)
+        const inviteCode =
+          initialLaunchIntent?.inviteRoomCode ??
+          data.inviteRoomCode ??
+          initialUrlTokens.roomCode;
+        if (inviteCode && !autoLaunchRanRef.current) {
+          autoLaunchRanRef.current = true;
+          if (!data.profile) {
+            setSharedRoomCode(inviteCode);
+            handleRequireLogin();
+            return;
+          }
+          const viewerProf = data.profile;
+          void apiClient
+            .getRoomStatus(inviteCode)
+            .then(async (statusRes) => {
+              if (!active) return;
+              if (
+                statusRes.match &&
+                statusRes.match.playerIds.includes(viewerProf.userId) &&
+                statusRes.match.status !== 'cancelled' &&
+                statusRes.match.status !== 'finished'
+              ) {
+                setScreen({
+                  kind: 'arena',
+                  session: { kind: 'live-match', match: statusRes.match, viewer: viewerProf },
+                });
+                return;
+              }
+              if (
+                statusRes.room &&
+                statusRes.room.host.userId !== viewerProf.userId &&
+                !statusRes.room.matchId
+              ) {
+                try {
+                  const joined = await apiClient.joinRoom(inviteCode);
+                  if (!active) return;
+                  setScreen({
+                    kind: 'arena',
+                    session: { kind: 'live-match', match: joined.match, viewer: viewerProf },
+                  });
+                  return;
+                } catch {
+                  // Fall through to ghost offer if join raced or host closed
+                }
+              }
+              if (statusRes.room && statusRes.room.host.userId === viewerProf.userId && !statusRes.room.matchId) {
+                setSharedRoomCode(inviteCode);
+                setFriendOpen(true);
+                return;
+              }
+              setOfflineFriendOffer({
+                code: inviteCode,
+                friendUserId: statusRes.room?.host.userId,
+                friendName: statusRes.room?.host.username ?? 'Friend',
+                friendSnoovatarUrl: statusRes.room?.host.snoovatarUrl ?? null,
+                sequenceMode: statusRes.room?.sequenceMode ?? 'classic',
+              });
+            })
+            .catch(() => {
+              if (active) {
+                setOfflineFriendOffer({
+                  code: inviteCode,
+                  friendName: 'Friend',
+                  sequenceMode: 'classic',
+                });
+              }
+            });
+          return;
+        }
+
         if (
           initialLaunchIntent?.autoStartSolo &&
           !data.isPastDayPost &&
@@ -290,7 +436,11 @@ export function App() {
     handleRequireLogin,
     initialLaunchIntent?.autoStartSolo,
     initialLaunchIntent?.cupAction,
+    initialLaunchIntent?.customChallengeId,
+    initialLaunchIntent?.inviteRoomCode,
     initialLaunchIntent?.startTwist,
+    initialUrlTokens.challengeId,
+    initialUrlTokens.roomCode,
     refreshCup,
   ]);
 
@@ -357,6 +507,192 @@ export function App() {
     [init?.postNumber, init?.profile, init?.subredditName, refreshInit]
   );
 
+  const launchTrollRace = useCallback(async () => {
+    try {
+      await syncServerClock();
+      const trollSession = await apiClient.startTroll(init?.postDayKey);
+      setScreen({
+        kind: 'arena',
+        session: { kind: 'troll', trollSession, viewer: init?.profile ?? null },
+      });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to start Daily Troll');
+    }
+  }, [init]);
+
+  const handleTrollComplete = useCallback(
+    (data: TrollFinishResponse, trollSession: TrollStartResponse, keyLog: KeyLogEntry[]) => {
+      setResultSeq((s) => s + 1);
+      setScreen({
+        kind: 'result',
+        payload: {
+          kind: 'troll',
+          data,
+          trollSession,
+          dayKey: trollSession.dayKey,
+          postNumber: trollSession.postNumber ?? init?.postNumber ?? 1,
+          subredditName: init?.subredditName ?? null,
+          sequence: trollSession.sequence,
+          keyLog,
+          viewer: data.profile ?? init?.profile ?? null,
+        },
+      });
+      void refreshInit();
+    },
+    [init?.postNumber, init?.profile, init?.subredditName, refreshInit]
+  );
+
+  const launchCustomChallengeRun = useCallback(
+    async (challengeId: string, isHostSetup: boolean) => {
+      if (!init?.profile) {
+        handleRequireLogin();
+        return;
+      }
+      try {
+        await syncServerClock();
+        const customSession = await apiClient.startCustomChallenge(challengeId, isHostSetup);
+        setScreen({
+          kind: 'arena',
+          session: {
+            kind: 'custom-challenge',
+            customSession,
+            viewer: init.profile,
+          },
+        });
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Unable to start challenge');
+      }
+    },
+    [handleRequireLogin, init]
+  );
+
+  const handleCustomComplete = useCallback(
+    (
+      data: CustomChallengeFinishPayload,
+      customSession: CustomChallengeStartPayload,
+      _keyLog: KeyLogEntry[]
+    ) => {
+      if (data.isHostSetup && data.passed) {
+        showToast({
+          appearance: 'success',
+          text: 'Time locked! Now publish or share your challenge.',
+        });
+        setScreen({ kind: 'custom-challenge', view: data.view });
+        return;
+      }
+      setResultSeq((s) => s + 1);
+      setScreen({
+        kind: 'result',
+        payload: {
+          kind: 'custom-challenge',
+          data,
+          customSession,
+        },
+      });
+    },
+    []
+  );
+
+  const openCustomChallengeCreator = useCallback(() => {
+    setCustomCreateError(null);
+    setCustomModalOpen(true);
+    void apiClient
+      .getCustomQuota()
+      .then((res) => setCustomQuota(res.remainingDailyQuota))
+      .catch(() => undefined);
+  }, []);
+
+  const handleCreateCustomChallenge = useCallback(
+    async (params: {
+      ruleId: CustomChallengeRuleId;
+      playerLimit: CustomChallengeLimit;
+      durationHours: CustomChallengeDurationHours;
+      approveJoiners: boolean;
+    }) => {
+      setCustomCreating(true);
+      setCustomCreateError(null);
+      try {
+        const res = await apiClient.createCustomChallenge(params);
+        setCustomQuota(res.view.remainingDailyQuota);
+        setCustomModalOpen(false);
+        await launchCustomChallengeRun(res.challengeId, true);
+      } catch (err) {
+        setCustomCreateError(err instanceof Error ? err.message : 'Unable to create challenge.');
+      } finally {
+        setCustomCreating(false);
+      }
+    },
+    [launchCustomChallengeRun]
+  );
+
+  const startFriendGhostRace = useCallback(
+    async (offer: OfflineFriendOffer, mode: 'race' | 'record') => {
+      if (!init?.profile) {
+        handleRequireLogin();
+        return;
+      }
+      setGhostLoading(true);
+      try {
+        let friendGhost: GhostRun | null = null;
+        if (mode === 'race') {
+          const res = await apiClient.getRoomGhostMatch({
+            code: offer.code,
+            opponentUserId: offer.friendUserId,
+            opponentUsername: offer.friendName,
+            opponentSnoovatarUrl: offer.friendSnoovatarUrl,
+            sequenceMode: offer.sequenceMode,
+          });
+          friendGhost = res.ghost;
+        }
+        const seq = generateSequence(offer.sequenceMode);
+        setOfflineFriendOffer(null);
+        setFriendOpen(false);
+        setScreen({
+          kind: 'arena',
+          session: {
+            kind: 'friend-ghost',
+            raceKey: `fg_${Date.now()}`,
+            code: offer.code ?? 'GHOST',
+            friendName: offer.friendName,
+            friendGhost,
+            mode,
+            sequenceMode: offer.sequenceMode,
+            sequence: seq,
+            viewer: init.profile,
+          },
+        });
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Unable to launch friend ghost');
+      } finally {
+        setGhostLoading(false);
+      }
+    },
+    [handleRequireLogin, init]
+  );
+
+  const handleFriendGhostComplete = useCallback(
+    (summary: {
+      code: string;
+      mode: 'race' | 'record';
+      friendName: string;
+      friendGhost: GhostRun | null;
+      timeMs: number | null;
+      won: boolean | null;
+      accuracyPct: number;
+      completed: boolean;
+    }) => {
+      setResultSeq((s) => s + 1);
+      setScreen({
+        kind: 'result',
+        payload: {
+          kind: 'friend-ghost',
+          ...summary,
+        },
+      });
+    },
+    []
+  );
+
   const handleSoloComplete = useCallback(
     (data: SoloFinishResponse, race: RaceStartResponse, keyLog: KeyLogEntry[]) => {
       setResultSeq((s) => s + 1);
@@ -414,6 +750,17 @@ export function App() {
       if (reason === 'cancelled' || finalMatch.status === 'cancelled') {
         setScreen({ kind: 'home' });
         setHomeTab('1v1');
+        if (finalMatch.mode === 'friend') {
+          const viewerId = init?.profile?.userId;
+          const opp = finalMatch.players.find((p) => p.userId !== viewerId) ?? finalMatch.players[1];
+          setOfflineFriendOffer({
+            friendUserId: opp?.userId,
+            friendName: opp?.username ?? 'Friend',
+            friendSnoovatarUrl: opp?.snoovatarUrl ?? null,
+            sequenceMode: finalMatch.sequenceMode,
+          });
+          return;
+        }
         showToast({ appearance: 'neutral', text: "Opponent didn't show up" });
         if (finalMatch.queueOrigin === 'ranked' || finalMatch.queueOrigin === 'duel-daily') {
           setActiveQueue(finalMatch.queueOrigin);
@@ -634,8 +981,7 @@ export function App() {
     );
   }
 
-  const showFriendDialog =
-    Boolean(init.profile) && (friendOpen || Boolean(sharedRoomCode && screen.kind === 'home'));
+  const showFriendDialog = Boolean(init.profile) && friendOpen;
 
   return (
     <div className="dot-matrix relative min-h-dvh bg-[var(--color-bg)] text-ink">
@@ -682,10 +1028,36 @@ export function App() {
             onStartSoloDaily={() => void launchSoloRace('solo-daily')}
             onStartDuelDaily={() => setActiveQueue('duel-daily')}
             onStartTwistDaily={() => void launchTwistRace()}
+            onStartTrollDaily={() => void launchTrollRace()}
             onStartRanked={handleStartRanked}
-            onOpenFriendDuel={() => setFriendOpen(true)}
+            onOpenFriendDuel={() => {
+              setSharedRoomCode(undefined);
+              setFriendOpen(true);
+            }}
+            onOpenCustomChallengeModal={openCustomChallengeCreator}
             onStartSprint={() => void launchSoloRace('sprint')}
             onStartBotDojo={handleStartBotDojo}
+            onRequireLogin={handleRequireLogin}
+          />
+        )}
+
+        {screen.kind === 'custom-challenge' && (
+          <CustomChallengeViewPanel
+            view={screen.view}
+            profile={init.profile}
+            loggedIn={Boolean(init.profile)}
+            onUpdateView={(nextView) => setScreen({ kind: 'custom-challenge', view: nextView })}
+            onPlayRun={(challengeId, isHostSetup) =>
+              void launchCustomChallengeRun(challengeId, isHostSetup)
+            }
+            onJoinedLiveRoom={(roomCode) => {
+              setSharedRoomCode(roomCode);
+              setFriendOpen(true);
+            }}
+            onBack={() => {
+              setScreen({ kind: 'home' });
+              void refreshInit();
+            }}
             onRequireLogin={handleRequireLogin}
           />
         )}
@@ -717,6 +1089,9 @@ export function App() {
             }}
             onCupComplete={handleCupComplete}
             onTwistComplete={handleTwistComplete}
+            onTrollComplete={handleTrollComplete}
+            onCustomComplete={handleCustomComplete}
+            onFriendGhostComplete={handleFriendGhostComplete}
             onExitArena={() => {
               setScreen({ kind: 'home' });
               void refreshInit();
@@ -735,6 +1110,9 @@ export function App() {
               setInit((prev) => (prev ? { ...prev, postedResultToday: true } : prev))
             }
             onRematchReady={(newMatch) => void handleLiveMatchFound(newMatch)}
+            onOpenCustomChallenge={(nextView) =>
+              setScreen({ kind: 'custom-challenge', view: nextView })
+            }
             onPlayAgain={() => {
               if (screen.payload.kind === 'solo') {
                 void launchSoloRace(screen.payload.mode);
@@ -749,6 +1127,23 @@ export function App() {
                 setScreen({ kind: 'home' });
               } else if (screen.payload.kind === 'twist') {
                 void launchTwistRace();
+              } else if (screen.payload.kind === 'troll') {
+                void launchTrollRace();
+              } else if (screen.payload.kind === 'custom-challenge') {
+                void launchCustomChallengeRun(
+                  screen.payload.customSession.challengeId,
+                  screen.payload.customSession.isHostSetup
+                );
+              } else if (screen.payload.kind === 'friend-ghost') {
+                const payload = screen.payload;
+                void startFriendGhostRace(
+                  {
+                    code: payload.code,
+                    friendName: payload.friendName,
+                    sequenceMode: 'classic',
+                  },
+                  payload.mode
+                );
               } else {
                 const mode = screen.payload.match.mode;
                 if (mode === 'duel-daily') setActiveQueue('duel-daily');
@@ -801,12 +1196,90 @@ export function App() {
             open={showFriendDialog}
             userId={init.profile.userId}
             initialJoinCode={sharedRoomCode}
+            todayPostUrl={init.todayPostUrl}
             onMatched={(m) => void handleLiveMatchFound(m)}
+            onRecordGhostForRoom={(room: FriendRoom) => {
+              void startFriendGhostRace(
+                {
+                  code: room.code,
+                  friendName: 'Friend',
+                  sequenceMode: room.sequenceMode,
+                },
+                'record'
+              );
+            }}
             onClose={() => {
               setFriendOpen(false);
               setSharedRoomCode(undefined);
             }}
           />
+
+          <CreateCustomChallengeModal
+            open={customModalOpen}
+            remainingQuota={customQuota}
+            creating={customCreating}
+            error={customCreateError}
+            onCreateAndPlay={(params) => void handleCreateCustomChallenge(params)}
+            onClose={() => setCustomModalOpen(false)}
+          />
+
+          {offlineFriendOffer && (
+            <div
+              className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-3 backdrop-blur-xs"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Race friend's ghost later"
+              data-testid="friend-offline-ghost-modal"
+            >
+              <div className="glass-bezel w-full max-w-sm">
+                <div className="glass-chamber space-y-4 p-5 text-center">
+                  <div className="space-y-1">
+                    <div className="inline-flex items-center gap-1.5 font-mono text-xs font-extrabold uppercase tracking-wider text-accent">
+                      <Swords className="h-3.5 w-3.5" />
+                      Friend Not Online
+                    </div>
+                    <h2 className="text-lg font-extrabold text-ink">
+                      Race {offlineFriendOffer.friendName}&apos;s ghost later?
+                    </h2>
+                    <p className="text-xs text-ink-2">
+                      The 60s ready lobby ended — race their ghost right now or record yours for when they open the invite.
+                    </p>
+                  </div>
+
+                  <div className="flex flex-col gap-2">
+                    <button
+                      type="button"
+                      disabled={ghostLoading}
+                      onClick={() => void startFriendGhostRace(offlineFriendOffer, 'race')}
+                      className="btn btn-primary w-full"
+                    >
+                      <Play className="h-4 w-4 fill-current" />
+                      {ghostLoading
+                        ? 'Loading Ghost...'
+                        : `Race u/${offlineFriendOffer.friendName}'s Ghost`}
+                    </button>
+                    {offlineFriendOffer.code && (
+                      <button
+                        type="button"
+                        disabled={ghostLoading}
+                        onClick={() => void startFriendGhostRace(offlineFriendOffer, 'record')}
+                        className="btn btn-secondary w-full"
+                      >
+                        Set My Ghost for Friend
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setOfflineFriendOffer(null)}
+                      className="btn btn-ghost btn-sm w-full"
+                    >
+                      Back
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
 
           <CountryPickerModal
             open={countryPickerOpen}

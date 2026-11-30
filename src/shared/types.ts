@@ -5,6 +5,8 @@ export type SeriesFormat = 1 | 3 | 5;
 export type ChallengeMode =
   | 'solo-daily'
   | 'duel-daily'
+  | 'troll-daily'
+  | 'custom-challenge'
   | 'ranked'
   | 'friend'
   | 'bot-dojo'
@@ -138,6 +140,11 @@ export type PlayerProfile = {
   twistStreak?: number | undefined;
   bestTwistStreak?: number | undefined;
   lastTwistStreakDay?: string | null | undefined;
+  trollStreak?: number | undefined;
+  bestTrollStreak?: number | undefined;
+  lastTrollStreakDay?: string | null | undefined;
+  gremlinsSlain?: number | undefined;
+  gremlinBadgeUnlocked?: boolean | undefined;
   bossesBeaten?: number | undefined;
   bossBadges?: string[] | undefined;
   showRankFlair?: boolean | undefined;
@@ -161,6 +168,7 @@ export type BoardTabId =
   | 'today-solo'
   | 'today-1v1'
   | 'today-twist'
+  | 'today-troll'
   | 'wins-today'
   | 'wins-month'
   | 'cup-wins'
@@ -530,6 +538,195 @@ export type TwistFinishResponse = {
   profile: PlayerProfile;
 };
 
+export type TrollPrankKind =
+  | 'fake-go'
+  | 'rewind'
+  | 'detour'
+  | 'freeze'
+  | 'shuffle'
+  | 'upside-down';
+
+export type TrollVoiceCategory =
+  | 'gremlin_intro'
+  | 'gremlin_fake_go'
+  | 'gremlin_rewind'
+  | 'gremlin_detour'
+  | 'gremlin_freeze'
+  | 'gremlin_shuffle'
+  | 'gremlin_upside_down'
+  | 'gremlin_win'
+  | 'gremlin_lose';
+
+export type TrollPrankSpec = {
+  kind: TrollPrankKind;
+  triggerIndex: number;
+  triggerLetter: string;
+  detourLetter?: string | undefined;
+  label: string;
+  taunt: string;
+  voiceCategory: TrollVoiceCategory;
+};
+
+export type TrollStatus = {
+  dayKey: string;
+  isKeyboardDay: boolean;
+  limitMs: number;
+  gremlinTargetMs: number;
+  pranks: TrollPrankSpec[];
+  completed: boolean;
+  officialTimeMs: number | null;
+  rank: number | null;
+  totalPlayers: number;
+  beatGremlin: boolean;
+  beatenByCount: number;
+  trollStreak: number;
+  bestTrollStreak: number;
+};
+
+export type TrollStartResponse = {
+  raceId: string;
+  dayKey: string;
+  postNumber: number;
+  sequence: string[];
+  isKeyboardDay: boolean;
+  limitMs: number;
+  gremlinTargetMs: number;
+  gremlinGhost: GhostRun;
+  pranks: TrollPrankSpec[];
+  isPractice: boolean;
+};
+
+export type TrollFinishRequest = {
+  raceId: string;
+  keyLog: KeyLogEntry[];
+  mistakes: number;
+  falseStarted: boolean;
+  timedOut?: boolean | undefined;
+  fakeGoPenaltyMs?: number | undefined;
+};
+
+export type TrollFinishResponse = {
+  accepted: boolean;
+  timeMs: number | null;
+  rawTypingMs: number | null;
+  penaltyMs: number;
+  completed: boolean;
+  passed: boolean;
+  beatGremlin: boolean;
+  badgeNewlyUnlocked: boolean;
+  gremlinTargetMs: number;
+  limitMs: number;
+  reachedIndex: number;
+  totalLetters: number;
+  accuracyPct: number;
+  isOfficialFirstFinish: boolean;
+  isPractice: boolean;
+  rank: number | null;
+  totalPlayers: number;
+  trollStreak: number;
+  bestTrollStreak: number;
+  beatenByCount: number;
+  gremlinLine: string;
+  profile: PlayerProfile;
+};
+
+export type CustomChallengeRuleId =
+  | 'classic'
+  | 'reverse'
+  | 'skip'
+  | 'vowel-free'
+  | 'blackout'
+  | 'mirror'
+  | 'sudden-death';
+
+export type CustomChallengeLimit = 5 | 10 | 25 | null;
+export type CustomChallengeDurationHours = 1 | 6 | 24;
+export type CustomChallengeJoinStatus = 'none' | 'pending' | 'approved' | 'declined';
+
+export type CustomChallengeRuleSpec = {
+  id: CustomChallengeRuleId;
+  label: string;
+  description: string;
+  clickOnly: boolean;
+  suddenDeath: boolean;
+  blackoutImmediate: boolean;
+  mirrored: boolean;
+  limitMs: number;
+  parMs: number;
+};
+
+export type CustomChallengeEntry = {
+  userId: string;
+  username: string;
+  snoovatarUrl: string | null;
+  countryCode: string;
+  bestTimeMs: number | null;
+  completed: boolean;
+  beatHost: boolean;
+  accuracyPct: number;
+  updatedAt: number;
+  keyLog?: KeyLogEntry[] | undefined;
+};
+
+export type CustomChallengeParticipant = {
+  userId: string;
+  username: string;
+  snoovatarUrl: string | null;
+  countryCode: string;
+  status: 'approved' | 'pending' | 'declined';
+  requestedAt: number;
+};
+
+export type CustomChallenge = {
+  id: string;
+  postId?: string | null | undefined;
+  postUrl?: string | null | undefined;
+  dayKey: string;
+  hostUserId: string;
+  hostUsername: string;
+  hostSnoovatarUrl: string | null;
+  hostCountryCode: string;
+  ruleId: CustomChallengeRuleId;
+  ruleLabel: string;
+  ruleDescription: string;
+  sequence: string[];
+  limitMs: number;
+  clickOnly: boolean;
+  suddenDeath: boolean;
+  blackoutImmediate: boolean;
+  mirrored: boolean;
+  playerLimit: CustomChallengeLimit;
+  durationHours: CustomChallengeDurationHours;
+  approveJoiners: boolean;
+  createdAt: number;
+  expiresAt: number;
+  status: 'awaiting-host' | 'open' | 'closed';
+  hostTimeMs: number | null;
+  hostGhost: GhostRun | null;
+  hostLastActiveAt: number;
+  participants: Record<string, CustomChallengeParticipant>;
+  entries: CustomChallengeEntry[];
+  liveInviteRoomByUser?: Record<string, string> | undefined;
+};
+
+export type CustomChallengeView = {
+  challenge: Omit<CustomChallenge, 'entries'>;
+  title: string;
+  slotsLabel: string;
+  joinedCount: number;
+  isFull: boolean;
+  isExpired: boolean;
+  isClosed: boolean;
+  hostOnline: boolean;
+  viewerIsHost: boolean;
+  viewerJoinStatus: CustomChallengeJoinStatus;
+  viewerBestTimeMs: number | null;
+  viewerLiveInviteRoomCode: string | null;
+  pendingParticipants: CustomChallengeParticipant[];
+  standings: Array<CustomChallengeEntry & { rank: number }>;
+  remainingDailyQuota: number;
+};
+
 export type InitPayload = {
   loggedIn: boolean;
   serverNow: number;
@@ -551,7 +748,10 @@ export type InitPayload = {
   soloStatus: SoloStatus;
   duelStatus: DuelDailyStatus;
   twistStatus: TwistStatus;
+  trollStatus?: TrollStatus | undefined;
   cupSummary: CupSummary;
+  inviteRoomCode?: string | null | undefined;
+  customChallenge?: CustomChallengeView | null | undefined;
   postedResultToday?: boolean | undefined;
   boards: Record<BoardTabId, LeaderboardResponse>;
 };
@@ -746,6 +946,9 @@ export type FriendRoom = {
   seriesFormat: 3 | 5;
   matchId: string | null;
   createdAt: number;
+  expiresAt?: number | undefined;
+  hostGhost?: GhostRun | undefined;
+  guestGhost?: GhostRun | undefined;
 };
 
 export type RealtimeUserEvent =
@@ -804,7 +1007,7 @@ export type FlaggedRunRecord = {
 };
 
 export type ShareRequest = {
-  challengeKind: 'solo-daily' | 'duel-daily' | 'cup-daily' | 'twist-daily';
+  challengeKind: 'solo-daily' | 'duel-daily' | 'cup-daily' | 'twist-daily' | 'troll-daily';
   dayKey: string;
   allowRunAsUser?: boolean | undefined;
   userNote?: string | undefined;

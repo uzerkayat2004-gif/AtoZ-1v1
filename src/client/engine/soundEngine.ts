@@ -17,7 +17,16 @@ export type VoiceCategory =
   | 'countdown_3'
   | 'countdown_2'
   | 'countdown_1'
-  | 'countdown_go';
+  | 'countdown_go'
+  | 'gremlin_intro'
+  | 'gremlin_fake_go'
+  | 'gremlin_rewind'
+  | 'gremlin_detour'
+  | 'gremlin_freeze'
+  | 'gremlin_shuffle'
+  | 'gremlin_upside_down'
+  | 'gremlin_win'
+  | 'gremlin_lose';
 
 export type VoiceManifestEntry = {
   category: VoiceCategory;
@@ -43,9 +52,11 @@ export type ResultVoiceParams = {
   enteredTop5?: boolean | undefined;
   isNewPb?: boolean | undefined;
   wonDuel?: boolean | undefined;
+  soloFailed?: boolean | undefined;
   lostToBot?: boolean | undefined;
   lostToHuman?: boolean | undefined;
-  soloFailed?: boolean | undefined;
+  beatGremlin?: boolean | undefined;
+  lostToGremlin?: boolean | undefined;
   keptStreak?: number | undefined;
   captionOverride?: string | undefined;
 };
@@ -127,6 +138,8 @@ export function resolveResultVoicePriority(
   if (params.tookRank1) return { category: 'hype_rank1' };
   if (params.enteredTop5) return { category: 'hype_top5' };
   if (params.isNewPb) return { category: 'hype_pb' };
+  if (params.beatGremlin) return { category: 'gremlin_win' };
+  if (params.lostToGremlin) return { category: 'gremlin_lose' };
   if (params.wonDuel) return { category: 'hype_win' };
   if (params.soloFailed) return { category: 'roast_solo_fail' };
   if (params.lostToBot) return { category: 'roast_lost_bot' };

@@ -2,8 +2,8 @@ import './index.css';
 
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { context, requestExpandedMode } from '@devvit/web/client';
-import { Clock, Crown, Flame, Play, Swords, Trophy } from 'lucide-react';
+import { context, getShareData, requestExpandedMode } from '@devvit/web/client';
+import { Clock, Crown, Flame, Play, Swords, Trophy, Users } from 'lucide-react';
 import {
   formatLocalAndUtcTime,
   formatUtcResetCountdown,
@@ -11,6 +11,7 @@ import {
   getNextUtcResetMs,
   getUtcDayKey,
 } from '../shared/calendar';
+import { formatCustomChallengeExpiryLabel } from '../shared/customChallenge';
 import { formatRemainingTimeShort } from '../shared/cup';
 import {
   buildFeedPreviewGhosts,
@@ -59,12 +60,29 @@ function setLaunchIntent(intent: {
   autoStartSolo?: boolean | undefined;
   startTwist?: boolean | undefined;
   cupAction?: 'join' | 'watch-final' | undefined;
+  inviteRoomCode?: string | undefined;
+  customChallengeId?: string | undefined;
 }) {
   try {
     window.localStorage.setItem('atoz:ui:launchIntent', JSON.stringify(intent));
   } catch {
     // ignore storage errors in restricted webviews
   }
+}
+
+function readSharedInviteTokens(): { roomCode: string | null; challengeId: string | null } {
+  try {
+    const share = getShareData()?.trim() ?? '';
+    if (share.startsWith('challenge:')) {
+      return { roomCode: null, challengeId: share.slice('challenge:'.length).trim() || null };
+    }
+    if (share.length === 5 && /^[A-Z0-9]{5}$/i.test(share)) {
+      return { roomCode: share.toUpperCase(), challengeId: null };
+    }
+  } catch {
+    // ignore shareData errors
+  }
+  return { roomCode: null, challengeId: null };
 }
 
 export function Splash() {
@@ -165,6 +183,65 @@ export function Splash() {
   const statsLabel =
     (racedCount < 5 ? 'Be one of the first today' : `${racedCount} raced today`) +
     (duelsCount >= 1 ? ` · ${duelsCount} ${duelsCount === 1 ? 'duel' : 'duels'} live` : '');
+
+  const sharedTokens = readSharedInviteTokens();
+  const customChallenge = init?.customChallenge ?? null;
+  const activeInviteCode = sharedTokens.roomCode ?? init?.inviteRoomCode ?? null;
+
+  if (customChallenge) {
+    return (
+      <div className="dot-matrix flex min-h-dvh w-full flex-col justify-between gap-2 bg-[var(--color-bg)] px-4 py-3 text-ink">
+        <div className="mx-auto flex w-full max-w-lg items-center justify-between gap-2">
+          <Logo compact />
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-line bg-white/80 px-2.5 py-0.5 font-mono text-[11px] font-bold text-ink-2 dark:bg-[#22201D]">
+            <Users className="h-3 w-3 text-accent" />
+            {customChallenge.slotsLabel}
+          </span>
+        </div>
+
+        <div className="mx-auto w-full max-w-lg rounded-2xl border border-line bg-white/90 p-4 shadow-2xs dark:bg-[#1E1D1B]">
+          <div className="font-mono text-[10px] font-extrabold uppercase tracking-wider text-accent">
+            ⚔️ Custom Challenge · {customChallenge.challenge.ruleLabel}
+          </div>
+          <h1 className="mt-1 text-lg font-extrabold text-ink sm:text-xl">
+            {customChallenge.title}
+          </h1>
+          <p className="mt-1 text-xs font-medium text-ink-2">
+            {customChallenge.challenge.ruleDescription} · Time to beat:{' '}
+            <strong className="font-mono text-ink">
+              {customChallenge.challenge.hostTimeMs !== null
+                ? formatMs(customChallenge.challenge.hostTimeMs)
+                : 'Pending'}
+            </strong>
+          </p>
+          <p className="mt-1.5 font-mono text-[11px] font-semibold text-ink-3">
+            Closes: {formatCustomChallengeExpiryLabel(customChallenge.challenge.expiresAt)}
+          </p>
+        </div>
+
+        <div className="mx-auto flex w-full max-w-lg flex-col gap-2">
+          <button
+            type="button"
+            onClick={(e) => {
+              setLaunchIntent({
+                tab: 'today',
+                customChallengeId: customChallenge.challenge.id,
+              });
+              requestExpandedMode(e.nativeEvent, 'game');
+            }}
+            className="btn btn-primary btn-lg w-full"
+          >
+            <Swords className="h-4 w-4" />
+            {customChallenge.isClosed
+              ? 'View Challenge Standings'
+              : customChallenge.challenge.approveJoiners
+                ? 'Request to Join Challenge'
+                : 'Join Challenge & Race Host Ghost'}
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="dot-matrix flex min-h-dvh w-full flex-col justify-between gap-0.5 bg-[var(--color-bg)] px-3 py-1 text-ink sm:px-4 sm:py-1.5">
@@ -401,13 +478,17 @@ export function Splash() {
           <button
             type="button"
             onClick={(e) => {
-              setLaunchIntent({ tab: '1v1' });
+              setLaunchIntent(
+                activeInviteCode
+                  ? { tab: '1v1', inviteRoomCode: activeInviteCode }
+                  : { tab: '1v1' }
+              );
               requestExpandedMode(e.nativeEvent, 'game');
             }}
             className="btn btn-secondary w-full py-2 text-xs sm:text-sm"
           >
             <Swords className="h-4 w-4" />
-            1v1 Me
+            {activeInviteCode ? `Join 1v1 (${activeInviteCode})` : '1v1 Me'}
           </button>
         </div>
       </div>

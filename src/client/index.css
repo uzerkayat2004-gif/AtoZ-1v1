@@ -826,6 +826,21 @@ html.dark {
   animation: combo-flame-pop 0.45s ease-in-out infinite alternate;
 }
 
+@keyframes troll-screen-shake {
+  0%, 100% { transform: translate3d(0, 0, 0) rotate(0deg); }
+  12% { transform: translate3d(-7px, 4px, 0) rotate(-0.9deg); }
+  25% { transform: translate3d(8px, -5px, 0) rotate(0.9deg); }
+  37% { transform: translate3d(-8px, -3px, 0) rotate(-0.7deg); }
+  50% { transform: translate3d(7px, 5px, 0) rotate(0.8deg); }
+  62% { transform: translate3d(-6px, 4px, 0) rotate(-0.6deg); }
+  75% { transform: translate3d(6px, -4px, 0) rotate(0.6deg); }
+  88% { transform: translate3d(-4px, 2px, 0) rotate(-0.4deg); }
+}
+
+.animate-troll-shake {
+  animation: troll-screen-shake 0.34s linear infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-key-shake,
   .animate-key-flash,

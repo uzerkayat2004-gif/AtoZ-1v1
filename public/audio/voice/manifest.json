@@ -578,6 +578,96 @@
       "available": true
     },
     {
+      "category": "gremlin_intro",
+      "file": "audio/voice/gremlin_intro/1.mp3",
+      "caption": "Welcome to Gremlin Territory. Try not to blink!",
+      "model": "flux-wade-en",
+      "gender": "male",
+      "speed": 0.9,
+      "available": true
+    },
+    {
+      "category": "gremlin_intro",
+      "file": "audio/voice/gremlin_intro/2.mp3",
+      "caption": "Hope you brought spare thumbs. Let's chaos-type!",
+      "model": "flux-wade-en",
+      "gender": "male",
+      "speed": 0.9,
+      "available": true
+    },
+    {
+      "category": "gremlin_fake_go",
+      "file": "audio/voice/gremlin_fake_go/1.mp3",
+      "caption": "Psych! Lol no, hold your horses!",
+      "model": "flux-wade-en",
+      "gender": "male",
+      "speed": 0.9,
+      "available": true
+    },
+    {
+      "category": "gremlin_rewind",
+      "file": "audio/voice/gremlin_rewind/1.mp3",
+      "caption": "Nope! Rewind two steps, butterfingers!",
+      "model": "flux-wade-en",
+      "gender": "male",
+      "speed": 0.9,
+      "available": true
+    },
+    {
+      "category": "gremlin_detour",
+      "file": "audio/voice/gremlin_detour/1.mp3",
+      "caption": "Scenic detour! Hit that surprise key first!",
+      "model": "flux-wade-en",
+      "gender": "male",
+      "speed": 0.9,
+      "available": true
+    },
+    {
+      "category": "gremlin_freeze",
+      "file": "audio/voice/gremlin_freeze/1.mp3",
+      "caption": "Ice age! Freeze right there for one second!",
+      "model": "flux-wade-en",
+      "gender": "male",
+      "speed": 0.9,
+      "available": true
+    },
+    {
+      "category": "gremlin_shuffle",
+      "file": "audio/voice/gremlin_shuffle/1.mp3",
+      "caption": "Earthquake! Good luck finding your keys now!",
+      "model": "flux-wade-en",
+      "gender": "male",
+      "speed": 0.9,
+      "available": true
+    },
+    {
+      "category": "gremlin_upside_down",
+      "file": "audio/voice/gremlin_upside_down/1.mp3",
+      "caption": "World flipped! Read upside down, nerd!",
+      "model": "flux-wade-en",
+      "gender": "male",
+      "speed": 0.9,
+      "available": true
+    },
+    {
+      "category": "gremlin_win",
+      "file": "audio/voice/gremlin_win/1.mp3",
+      "caption": "Whoa, you actually beat the Gremlin! Respect.",
+      "model": "flux-wade-en",
+      "gender": "male",
+      "speed": 0.9,
+      "available": true
+    },
+    {
+      "category": "gremlin_lose",
+      "file": "audio/voice/gremlin_lose/1.mp3",
+      "caption": "Gotcha! The Gremlin wins again, better luck tomorrow!",
+      "model": "flux-wade-en",
+      "gender": "male",
+      "speed": 0.9,
+      "available": true
+    },
+    {
       "category": "countdown_5",
       "file": "audio/voice/countdown_5/1.mp3",
       "caption": "Five.",

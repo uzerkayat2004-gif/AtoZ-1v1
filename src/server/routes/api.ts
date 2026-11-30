@@ -98,6 +98,7 @@ import {
   getRankedStanding,
   getSoloGhostPack,
   getSoloStatus,
+  getTrollStatus,
   getTwistBossTargetForDay,
   getTwistStatus,
   issueRaceToken,
@@ -113,13 +114,32 @@ import {
   updatePlayerPreferences,
   updateSprintPbIfFaster,
 } from '../core/redisStore';
+import { getCustomChallengeView } from '../core/customChallengeStore';
+import { v14Routes } from './v14Routes';
 
 export const api = new Hono();
+api.route('/', v14Routes);
 
 function readDayKeyFromPostData(postData: unknown): string | null {
   if (!postData || typeof postData !== 'object') return null;
   if ('dayKey' in postData && typeof postData.dayKey === 'string' && isValidDayKey(postData.dayKey)) {
     return postData.dayKey;
+  }
+  return null;
+}
+
+function readCustomChallengeIdFromPostData(postData: unknown): string | null {
+  if (!postData || typeof postData !== 'object') return null;
+  if ('customChallengeId' in postData && typeof postData.customChallengeId === 'string') {
+    return postData.customChallengeId;
+  }
+  return null;
+}
+
+function readRoomCodeFromPostData(postData: unknown): string | null {
+  if (!postData || typeof postData !== 'object') return null;
+  if ('roomCode' in postData && typeof postData.roomCode === 'string') {
+    return postData.roomCode.trim().toUpperCase();
   }
   return null;
 }
@@ -169,6 +189,15 @@ api.get('/init', async (c) => {
   const isPastDayPost = activePostDayKey !== todayKey;
   const boardMonthKey = getUtcMonthKey(activePostDayKey);
 
+  const queryChallengeId = c.req.query('challenge')?.trim() || null;
+  const queryRoomCode = c.req.query('room')?.trim().toUpperCase() || null;
+  let customChallengeId =
+    queryChallengeId ?? readCustomChallengeIdFromPostData(context.postData);
+  if (!customChallengeId && postId) {
+    customChallengeId = (await redis.get(REDIS_KEYS.postCustomChallenge(postId))) ?? null;
+  }
+  const inviteRoomCode = queryRoomCode ?? readRoomCodeFromPostData(context.postData);
+
   const [
     todayPostNumber,
     postDayNumber,
@@ -176,10 +205,12 @@ api.get('/init', async (c) => {
     soloStatus,
     duelStatus,
     twistStatus,
+    trollStatus,
     cupSummary,
     boards,
     activity,
     rankedStanding,
+    customChallenge,
   ] = await Promise.all([
     getOrAssignPostNumber(todayKey, false),
     activePostDayKey === todayKey
@@ -189,10 +220,19 @@ api.get('/init', async (c) => {
     getSoloStatus(viewerId, activePostDayKey),
     getDuelDailyStatus(viewerId, activePostDayKey),
     getTwistStatus(viewerId, activePostDayKey),
+    getTrollStatus(viewerId, activePostDayKey),
     getCupSummaryForInit(activePostDayKey, viewerId, nowMs),
     fetchAllBoards(viewerId, activePostDayKey, boardMonthKey),
     getFeedActivityStats(activePostDayKey),
     profile ? getRankedStanding(profile) : Promise.resolve(null),
+    customChallengeId
+      ? getCustomChallengeView({
+          id: customChallengeId,
+          viewerUserId: viewerId,
+          dayKey: todayKey,
+          nowMs,
+        })
+      : Promise.resolve(null),
   ]);
 
   const postNumber = readPostNumberFromPostData(context.postData) ?? postDayNumber;
@@ -230,7 +270,10 @@ api.get('/init', async (c) => {
     soloStatus,
     duelStatus,
     twistStatus,
+    trollStatus,
     cupSummary,
+    inviteRoomCode,
+    customChallenge,
     postedResultToday: Boolean(postedCommentLock),
     boards,
   };
@@ -257,6 +300,7 @@ api.get('/boards', async (c) => {
     'today-solo',
     'today-1v1',
     'today-twist',
+    'today-troll',
     'wins-today',
     'wins-month',
     'cup-wins',
@@ -1032,6 +1076,15 @@ api.post('/share', async (c) => {
       rank = status.rank;
     } else if (body.timeMs === undefined) {
       return c.json({ error: 'Play today’s Twist before posting.' }, 400);
+    }
+  } else if (kind === 'troll-daily') {
+    const status = await getTrollStatus(player.userId, dayKey);
+    challengeLabel = 'Daily Troll (Gremlin)';
+    if (status.completed && status.officialTimeMs !== null) {
+      officialTimeMs = status.officialTimeMs;
+      rank = status.rank;
+    } else if (body.timeMs === undefined) {
+      return c.json({ error: 'Play today’s Daily Troll before posting.' }, 400);
     }
   }
 

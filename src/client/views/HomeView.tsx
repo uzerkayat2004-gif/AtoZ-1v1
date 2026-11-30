@@ -69,8 +69,10 @@ type HomeViewProps = {
   onStartSoloDaily: () => void;
   onStartDuelDaily: () => void;
   onStartTwistDaily: () => void;
+  onStartTrollDaily: () => void;
   onStartRanked: () => void;
   onOpenFriendDuel: () => void;
+  onOpenCustomChallengeModal: () => void;
   onStartSprint: () => void;
   onStartBotDojo: (bot: BotPreset, seq: SequenceMode, fmt: SeriesFormat) => void;
   onRequireLogin: () => void;
@@ -105,8 +107,10 @@ export function HomeView({
   onStartSoloDaily,
   onStartDuelDaily,
   onStartTwistDaily,
+  onStartTrollDaily,
   onStartRanked,
   onOpenFriendDuel,
+  onOpenCustomChallengeModal,
   onStartSprint,
   onStartBotDojo,
   onRequireLogin,
@@ -123,8 +127,17 @@ export function HomeView({
     return () => window.clearInterval(t);
   }, []);
 
-  const { daily, profile, soloStatus, duelStatus, twistStatus, loggedIn, rankedStanding, cupSummary } =
-    init;
+  const {
+    daily,
+    profile,
+    soloStatus,
+    duelStatus,
+    twistStatus,
+    trollStatus,
+    loggedIn,
+    rankedStanding,
+    cupSummary,
+  } = init;
   const resetLabel = formatUtcResetCountdown(nowMs);
   const elo = profile?.rating ?? 1000;
   const rankedPlayed = (profile?.rankedWins ?? 0) + (profile?.rankedLosses ?? 0);
@@ -631,6 +644,70 @@ export function HomeView({
               </div>
             </div>
 
+            {/* 5th Daily Full-Width Card: Daily Troll ("The Gremlin") */}
+            {trollStatus && (
+              <div className="flex flex-col gap-2.5" data-testid="today-troll-card">
+                <div className="glass-bezel">
+                  <div className="glass-chamber dot-matrix flex flex-col justify-between gap-3 p-4">
+                    <div>
+                      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
+                        <span className="inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-lime-700 dark:text-lime-300">
+                          👹 DAILY TROLL
+                        </span>
+                        <span className="shrink-0 whitespace-nowrap rounded-full bg-black/5 px-2.5 py-0.5 font-mono text-[11px] font-bold text-ink-2 dark:bg-white/8">
+                          {formatLimitSeconds(trollStatus.limitMs)} limit · {trollStatus.trollStreak}d streak
+                        </span>
+                      </div>
+
+                      <h2 className="mt-1.5 text-xl font-extrabold text-ink">The Gremlin</h2>
+                      <p className="mt-0.5 text-xs font-semibold italic text-ink-2">
+                        3 secret pranks seeded for everyone today · Beat The Gremlin for Gremlin Slayer
+                      </p>
+                    </div>
+
+                    <div className="subtile flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs">
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-ink-2">
+                        <Bot className="h-3.5 w-3.5 shrink-0 text-lime-600 dark:text-lime-300" />
+                        <span>
+                          Target:{' '}
+                          <strong className="text-ink">
+                            {formatMs(trollStatus.gremlinTargetMs)}
+                          </strong>{' '}
+                          · Own board, no Elo
+                        </span>
+                      </span>
+                      <span className="shrink-0 font-mono font-bold text-ink-2">
+                        {trollStatus.completed && trollStatus.officialTimeMs !== null ? (
+                          <span className="text-win">
+                            ✓ {formatMs(trollStatus.officialTimeMs)}
+                            {trollStatus.rank ? ` #${trollStatus.rank}` : ''}
+                            {trollStatus.beatGremlin ? ' · Slayer' : ''}
+                          </span>
+                        ) : (
+                          'Face the chaos'
+                        )}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={loggedIn ? onStartTrollDaily : onRequireLogin}
+                  className="btn btn-secondary btn-lg w-full"
+                  data-testid="play-troll-btn"
+                >
+                  <Zap className="h-4 w-4 text-lime-600 dark:text-lime-300" />
+                  {!loggedIn
+                    ? 'Log in for Daily Troll'
+                    : trollStatus.completed
+                      ? 'Replay Daily Troll'
+                      : 'Play Daily Troll'}
+                  <ArrowRight className="h-4 w-4" />
+                </button>
+              </div>
+            )}
+
             {/* 4 Top-3 Boxes in a 2x2 Grid (Solo, 1v1, Twist, Cup), 1 per row on mobile */}
             <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2" data-testid="today-top3-grid">
               {/* Top 3 Solo */}
@@ -912,9 +989,27 @@ export function HomeView({
                 type="button"
                 onClick={loggedIn ? onOpenFriendDuel : onRequireLogin}
                 className="btn btn-secondary btn-lg w-full"
+                data-testid="invite-friend-btn"
               >
                 <Users className="h-4 w-4" />
-                Friend Duel
+                Invite a friend
+              </button>
+            </div>
+
+            <div className="w-full max-w-md">
+              <button
+                type="button"
+                onClick={loggedIn ? onOpenCustomChallengeModal : onRequireLogin}
+                className="card flex w-full cursor-pointer items-center justify-between gap-3 rounded-2xl px-4 py-3 text-left transition hover:border-accent"
+                data-testid="challenge-anyone-btn"
+              >
+                <div className="min-w-0">
+                  <div className="text-sm font-extrabold text-ink">Challenge anyone</div>
+                  <div className="text-xs text-ink-2">
+                    Pick a rule, set the time to beat, and post to the subreddit (3/day)
+                  </div>
+                </div>
+                <ArrowRight className="h-4 w-4 shrink-0 text-accent" />
               </button>
             </div>
           </div>
@@ -966,11 +1061,30 @@ export function HomeView({
                     </span>
                     <div className="w-full">
                       <div className="flex items-center justify-between">
-                        <span className="text-base font-extrabold text-ink">Friend Duel</span>
+                        <span className="text-base font-extrabold text-ink">Invite a friend</span>
                         <ArrowRight className="h-4 w-4 text-ink-2 transition group-hover:translate-x-1" />
                       </div>
                       <p className="mt-1 text-xs font-medium text-ink-2">
-                        Share a 5-letter room code · Bo3 or Bo5
+                        Share a direct 1v1 lobby invite link · Bo3 or Bo5
+                      </p>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={loggedIn ? onOpenCustomChallengeModal : onRequireLogin}
+                    className="card group flex cursor-pointer flex-col items-start justify-between gap-5 rounded-2xl p-5 text-left transition hover:-translate-y-0.5 hover:border-accent"
+                  >
+                    <span className="subtile flex h-10 w-10 items-center justify-center rounded-xl text-purple-500">
+                      <Swords className="h-5 w-5" />
+                    </span>
+                    <div className="w-full">
+                      <div className="flex items-center justify-between">
+                        <span className="text-base font-extrabold text-ink">Challenge anyone</span>
+                        <ArrowRight className="h-4 w-4 text-ink-2 transition group-hover:translate-x-1" />
+                      </div>
+                      <p className="mt-1 text-xs font-medium text-ink-2">
+                        Custom rules, player limit &amp; approval · 3 posts/day
                       </p>
                     </div>
                   </button>

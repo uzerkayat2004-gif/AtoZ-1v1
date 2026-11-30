@@ -8,8 +8,13 @@ import type {
   CupParticipant,
   CupStartMatchResponse,
   CupTournamentView,
+  CustomChallengeDurationHours,
+  CustomChallengeLimit,
+  CustomChallengeRuleId,
+  CustomChallengeView,
   FriendRoom,
   FriendRoomCreateRequest,
+  GhostRun,
   InitPayload,
   KeyLogEntry,
   LeaderboardResponse,
@@ -22,10 +27,14 @@ import type {
   RaceStartResponse,
   RankedStanding,
   RankingScope,
+  SequenceMode,
   ShareRequest,
   ShareResponse,
   SoloFinishRequest,
   SoloFinishResponse,
+  TrollFinishRequest,
+  TrollFinishResponse,
+  TrollStartResponse,
   TwistFinishRequest,
   TwistFinishResponse,
   TwistStartResponse,
@@ -122,7 +131,20 @@ async function fetchJson<T>(
 
 export const apiClient = {
   getInit(): Promise<InitPayload> {
-    return fetchJson<InitPayload>('/api/init', { cache: 'no-store' }, 2);
+    const qs = new URLSearchParams();
+    try {
+      if (typeof window !== 'undefined' && window.location?.search) {
+        const sp = new URLSearchParams(window.location.search);
+        const ch = sp.get('challenge')?.trim();
+        const rm = sp.get('room')?.trim();
+        if (ch) qs.set('challenge', ch);
+        if (rm) qs.set('room', rm);
+      }
+    } catch {
+      // ignore query errors
+    }
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return fetchJson<InitPayload>(`/api/init${suffix}`, { cache: 'no-store' }, 2);
   },
   getBoards(dayKey: string): Promise<Record<BoardTabId, LeaderboardResponse>> {
     return fetchJson<Record<BoardTabId, LeaderboardResponse>>(
@@ -376,5 +398,168 @@ export const apiClient = {
       },
       3
     );
+  },
+  saveRoomGhost(body: {
+    code: string;
+    timeMs: number;
+    keyLog: KeyLogEntry[];
+    letterCount?: number;
+  }): Promise<{ ok: true; room: FriendRoom; ghost: GhostRun }> {
+    return fetchJson<{ ok: true; room: FriendRoom; ghost: GhostRun }>('/api/room/ghost', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  },
+  getRoomGhostMatch(body: {
+    code?: string | undefined;
+    opponentUserId?: string | undefined;
+    opponentUsername?: string | undefined;
+    opponentSnoovatarUrl?: string | null | undefined;
+    sequenceMode?: SequenceMode | undefined;
+  }): Promise<{ ghost: GhostRun; hasRealGhost: boolean }> {
+    return fetchJson<{ ghost: GhostRun; hasRealGhost: boolean }>('/api/room/ghost-match', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  },
+  startTroll(dayKey?: string): Promise<TrollStartResponse> {
+    return fetchJson<TrollStartResponse>('/api/troll/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dayKey }),
+    });
+  },
+  finishTroll(body: TrollFinishRequest): Promise<TrollFinishResponse> {
+    return fetchJson<TrollFinishResponse>(
+      '/api/troll/finish',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      },
+      3
+    );
+  },
+  getCustomQuota(): Promise<{ remainingDailyQuota: number }> {
+    return fetchJson<{ remainingDailyQuota: number }>('/api/custom/quota', { cache: 'no-store' });
+  },
+  getCustomChallenge(id: string): Promise<{ view: CustomChallengeView }> {
+    return fetchJson<{ view: CustomChallengeView }>(
+      `/api/custom/get?id=${encodeURIComponent(id)}`,
+      { cache: 'no-store' }
+    );
+  },
+  createCustomChallenge(body: {
+    ruleId: CustomChallengeRuleId;
+    playerLimit: CustomChallengeLimit;
+    durationHours: CustomChallengeDurationHours;
+    approveJoiners: boolean;
+  }): Promise<{ view: CustomChallengeView; challengeId: string }> {
+    return fetchJson<{ view: CustomChallengeView; challengeId: string }>('/api/custom/create', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  },
+  startCustomChallenge(
+    challengeId: string,
+    isHostSetup?: boolean
+  ): Promise<{
+    raceId: string;
+    challengeId: string;
+    isHostSetup: boolean;
+    ruleId: CustomChallengeRuleId;
+    ruleLabel: string;
+    ruleDescription: string;
+    sequence: string[];
+    limitMs: number;
+    clickOnly: boolean;
+    suddenDeath: boolean;
+    blackoutImmediate: boolean;
+    mirrored: boolean;
+    hostUsername: string;
+    hostGhost: GhostRun | null;
+  }> {
+    return fetchJson('/api/custom/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ challengeId, isHostSetup }),
+    });
+  },
+  finishCustomChallenge(body: {
+    raceId: string;
+    keyLog: KeyLogEntry[];
+    mistakes: number;
+    falseStarted: boolean;
+    timedOut?: boolean | undefined;
+  }): Promise<{
+    accepted: boolean;
+    isHostSetup: boolean;
+    timeMs: number | null;
+    completed: boolean;
+    passed: boolean;
+    beatHost: boolean;
+    deadAtLetter: string | null;
+    reachedIndex: number;
+    totalLetters: number;
+    accuracyPct: number;
+    view: CustomChallengeView;
+  }> {
+    return fetchJson(
+      '/api/custom/finish',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      },
+      3
+    );
+  },
+  publishCustomChallengePost(body: {
+    challengeId: string;
+    allowRunAsUser?: boolean | undefined;
+  }): Promise<{
+    postedAs: 'USER' | 'LINK_FALLBACK';
+    postId: string | null;
+    postUrl: string | null;
+    view: CustomChallengeView;
+  }> {
+    return fetchJson('/api/custom/publish-post', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  },
+  joinCustomChallenge(challengeId: string): Promise<{
+    joinStatus: 'approved' | 'pending';
+    view: CustomChallengeView;
+  }> {
+    return fetchJson('/api/custom/join', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ challengeId }),
+    });
+  },
+  decideCustomChallenge(body: {
+    challengeId: string;
+    targetUserId: string;
+    decision: 'approve' | 'decline';
+  }): Promise<{ view: CustomChallengeView }> {
+    return fetchJson('/api/custom/decide', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  },
+  requestLiveCustomChallenge(
+    challengeId: string
+  ): Promise<{ roomCode: string; view: CustomChallengeView }> {
+    return fetchJson('/api/custom/request-live', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ challengeId }),
+    });
   },
 };

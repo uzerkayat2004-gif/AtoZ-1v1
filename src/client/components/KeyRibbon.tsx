@@ -22,6 +22,7 @@ type KeyRibbonProps = {
   stunRemainingRatio?: number | undefined;
   mirrored?: boolean | undefined;
   blackout?: boolean | undefined;
+  customRows?: string[][] | undefined;
   onLetterPress?: ((letter: string) => void) | undefined;
 };
 
@@ -37,6 +38,7 @@ function PhoneQwertyKeyboard({
   shakeKey,
   mirrored = false,
   blackout = false,
+  customRows,
   onLetterPress,
 }: {
   sequence: string[];
@@ -50,9 +52,10 @@ function PhoneQwertyKeyboard({
   shakeKey: number;
   mirrored?: boolean | undefined;
   blackout?: boolean | undefined;
+  customRows?: string[][] | undefined;
   onLetterPress?: ((letter: string) => void) | undefined;
 }) {
-  const rows = getQwertyRowsForDisplay(mirrored);
+  const rows = customRows ?? getQwertyRowsForDisplay(mirrored);
   const keyStates = computeQwertyKeyStates({
     sequence,
     cursor,
@@ -150,6 +153,7 @@ export function KeyRibbon({
   stunRemainingRatio = 1,
   mirrored = false,
   blackout = false,
+  customRows,
   onLetterPress,
 }: KeyRibbonProps) {
   const slice = getRunSliceInfo(sequence, cursor);
@@ -202,6 +206,7 @@ export function KeyRibbon({
           shakeKey={shakeKey}
           mirrored={mirrored}
           blackout={blackout}
+          customRows={customRows}
           onLetterPress={onLetterPress}
         />
       </div>
@@ -221,6 +226,7 @@ export function KeyRibbon({
           shakeKey={shakeKey}
           mirrored={mirrored}
           blackout={blackout}
+          customRows={customRows}
           spaceLabel={spaceLabel}
           onLetterPress={onLetterPress}
         />

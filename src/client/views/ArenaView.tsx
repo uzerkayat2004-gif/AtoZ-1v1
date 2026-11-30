@@ -17,13 +17,25 @@ import { LIVE_MATCH_CONFIG, MATCH_EMOTES, getMatchRealtimeChannel } from '../../
 import { computeGhostCursorAtElapsed } from '../../shared/ghosts';
 import { getCountdownNumber } from '../../shared/readyStateMachine';
 import { generateSequence } from '../../shared/sequences';
+import {
+  pickGremlinIntroLine,
+  scrambleQwertyRows,
+  TROLL_FAKE_GO_HOLD_MS,
+  TROLL_FAKE_GO_PENALTY_MS,
+  TROLL_FREEZE_MS,
+  TROLL_SHUFFLE_MS,
+  TROLL_UPSIDE_DOWN_MS,
+} from '../../shared/troll';
 import { isTwistDesktopKeyboardDisabled } from '../../shared/twists';
 import type {
   AudioProfile,
   BotPreset,
   CupFinishMatchResponse,
   CupStartMatchResponse,
+  CustomChallengeRuleId,
+  CustomChallengeView,
   GameSettings,
+  GhostRun,
   KeyLogEntry,
   MatchEmote,
   MatchState,
@@ -34,6 +46,9 @@ import type {
   SeriesFormat,
   SoloFinishResponse,
   ThemeMode,
+  TrollFinishResponse,
+  TrollPrankSpec,
+  TrollStartResponse,
   TwistFinishResponse,
   TwistStartResponse,
 } from '../../shared/types';
@@ -53,6 +68,37 @@ import {
   processTypingKey,
   type TypingState,
 } from '../engine/typingEngine';
+
+export type CustomChallengeStartPayload = {
+  raceId: string;
+  challengeId: string;
+  isHostSetup: boolean;
+  ruleId: CustomChallengeRuleId;
+  ruleLabel: string;
+  ruleDescription: string;
+  sequence: string[];
+  limitMs: number;
+  clickOnly: boolean;
+  suddenDeath: boolean;
+  blackoutImmediate: boolean;
+  mirrored: boolean;
+  hostUsername: string;
+  hostGhost: GhostRun | null;
+};
+
+export type CustomChallengeFinishPayload = {
+  accepted: boolean;
+  isHostSetup: boolean;
+  timeMs: number | null;
+  completed: boolean;
+  passed: boolean;
+  beatHost: boolean;
+  deadAtLetter: string | null;
+  reachedIndex: number;
+  totalLetters: number;
+  accuracyPct: number;
+  view: CustomChallengeView;
+};
 
 export type ArenaSession =
   | {
@@ -81,6 +127,27 @@ export type ArenaSession =
       kind: 'twist';
       twistSession: TwistStartResponse;
       viewer?: PlayerProfile | null | undefined;
+    }
+  | {
+      kind: 'troll';
+      trollSession: TrollStartResponse;
+      viewer?: PlayerProfile | null | undefined;
+    }
+  | {
+      kind: 'custom-challenge';
+      customSession: CustomChallengeStartPayload;
+      viewer: PlayerProfile;
+    }
+  | {
+      kind: 'friend-ghost';
+      raceKey: string;
+      code: string;
+      friendName: string;
+      friendGhost: GhostRun | null;
+      mode: 'race' | 'record';
+      sequenceMode: SequenceMode;
+      sequence: string[];
+      viewer: PlayerProfile;
     };
 
 type CupSubmittedRound = {
@@ -131,6 +198,26 @@ type ArenaViewProps = {
     twistSession: TwistStartResponse,
     keyLog: KeyLogEntry[]
   ) => void;
+  onTrollComplete?: (
+    res: TrollFinishResponse,
+    trollSession: TrollStartResponse,
+    keyLog: KeyLogEntry[]
+  ) => void;
+  onCustomComplete?: (
+    res: CustomChallengeFinishPayload,
+    customSession: CustomChallengeStartPayload,
+    keyLog: KeyLogEntry[]
+  ) => void;
+  onFriendGhostComplete?: (summary: {
+    code: string;
+    mode: 'race' | 'record';
+    friendName: string;
+    friendGhost: GhostRun | null;
+    timeMs: number | null;
+    won: boolean | null;
+    accuracyPct: number;
+    completed: boolean;
+  }) => void;
   onExitArena: () => void;
 };
 
@@ -186,6 +273,9 @@ function ArenaRoundRunner({
   onSoloComplete,
   onLiveMatchComplete,
   onTwistComplete,
+  onTrollComplete,
+  onCustomComplete,
+  onFriendGhostComplete,
   onExitArena,
 }: RoundRunnerProps) {
   const cupRoundSpec = useMemo(() => {
@@ -202,6 +292,9 @@ function ArenaRoundRunner({
     if (session.kind === 'live-match') return liveMatch?.sequence ?? session.match.sequence;
     if (session.kind === 'cup-match') return cupRoundSpec?.sequence ?? generateSequence('classic');
     if (session.kind === 'twist') return session.twistSession.sequence;
+    if (session.kind === 'troll') return session.trollSession.sequence;
+    if (session.kind === 'custom-challenge') return session.customSession.sequence;
+    if (session.kind === 'friend-ghost') return session.sequence;
     return generateSequence(session.sequenceMode);
   }, [cupRoundSpec?.sequence, liveMatch?.sequence, session]);
 
@@ -225,7 +318,9 @@ function ArenaRoundRunner({
   );
   const [startingGo, setStartingGo] = useState(false);
   const [readyActionPending, setReadyActionPending] = useState(false);
-  const [readyLeftSec, setReadyLeftSec] = useState(30);
+  const [readyLeftSec, setReadyLeftSec] = useState(() =>
+    session.kind === 'live-match' && session.match.mode === 'friend' ? 60 : 30
+  );
 
   const [countdownNum, setCountdownNum] = useState<number>(3);
   const [elapsedMs, setElapsedMs] = useState(0);
@@ -245,6 +340,19 @@ function ArenaRoundRunner({
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [waitingOpponentBanner, setWaitingOpponentBanner] = useState<string | null>(null);
+
+  // Daily Troll ("The Gremlin") visual/input prank state
+  const [fakeGoLabel, setFakeGoLabel] = useState<string | null>(null);
+  const [fakeGoPenaltyMs, setFakeGoPenaltyMs] = useState(0);
+  const [trollBanner, setTrollBanner] = useState<string | null>(null);
+  const [trollFrozen, setTrollFrozen] = useState(false);
+  const [trollShuffleActive, setTrollShuffleActive] = useState(false);
+  const [trollUpsideDown, setTrollUpsideDown] = useState(false);
+
+  const trollShuffledRows = useMemo(() => {
+    if (session.kind !== 'troll') return undefined;
+    return scrambleQwertyRows(`troll-shuffle:${session.trollSession.dayKey}`);
+  }, [session]);
 
   const dojoBotSchedule = useMemo(() => {
     if (session.kind !== 'bot-dojo') return null;
@@ -270,6 +378,18 @@ function ArenaRoundRunner({
   const tauntPlayedRef = useRef(false);
   const lastRoundKeyLogRef = useRef<KeyLogEntry[]>([]);
   const hitFlashSeqRef = useRef(0);
+
+  // Daily Troll runtime refs
+  const fakeGoStartedPerfRef = useRef<number | null>(null);
+  const fakeGoUntilPerfRef = useRef<number | null>(null);
+  const fakeGoResolvedRef = useRef(false);
+  const fakeGoPenaltyRef = useRef(0);
+  const triggeredPranksRef = useRef(new Set<string>());
+  const detourInsertedRef = useRef(false);
+  const detourKeyIdxRef = useRef<number | null>(null);
+  const trollFreezeUntilPerfRef = useRef(0);
+  const trollShuffleUntilPerfRef = useRef(0);
+  const trollUpsideDownUntilPerfRef = useRef(0);
 
   useEffect(() => {
     typingRef.current = typingState;
@@ -306,6 +426,14 @@ function ArenaRoundRunner({
       void soundEngine.playVoiceLine('taunt_start', {
         captionOverride: `${boss.name}: "${boss.introLine}"`,
       });
+      return;
+    }
+    if (session.kind === 'troll' && !tauntPlayedRef.current) {
+      tauntPlayedRef.current = true;
+      const introLine = pickGremlinIntroLine(session.trollSession.dayKey);
+      void soundEngine.playVoiceLine('gremlin_intro', {
+        captionOverride: `The Gremlin: "${introLine}"`,
+      });
     }
   }, [initialMatchStatus, session]);
 
@@ -318,10 +446,14 @@ function ArenaRoundRunner({
   }, [dojoStartAtMs]);
 
   const viewerUserId =
-    session.kind === 'live-match' || session.kind === 'bot-dojo' || session.kind === 'cup-match'
+    session.kind === 'live-match' ||
+    session.kind === 'bot-dojo' ||
+    session.kind === 'cup-match' ||
+    session.kind === 'custom-challenge' ||
+    session.kind === 'friend-ghost'
       ? session.viewer.userId
-      : session.kind === 'twist'
-        ? (session.viewer?.userId ?? 'twist')
+      : session.kind === 'twist' || session.kind === 'troll'
+        ? (session.viewer?.userId ?? 'player')
         : 'solo';
 
   const limitMs =
@@ -333,7 +465,11 @@ function ArenaRoundRunner({
           ? session.cupSession.limitMs
           : session.kind === 'twist'
             ? session.twistSession.limitMs
-            : null;
+            : session.kind === 'troll'
+              ? session.trollSession.limitMs
+              : session.kind === 'custom-challenge'
+                ? session.customSession.limitMs
+                : 30_000;
 
   const showEmoteBubble = useCallback((userId: string, emote: MatchEmote) => {
     const seq = ++emoteSeqRef.current;
@@ -482,6 +618,136 @@ function ArenaRoundRunner({
     [handleTerminalLiveMatch, liveMatch, session.kind, setLiveMatch]
   );
 
+  const submitTrollAttempt = useCallback(
+    async (stateSnapshot: TypingState, timedOut: boolean) => {
+      if (session.kind !== 'troll' || submittedRef.current) return;
+      submittedRef.current = true;
+
+      const exec = async () => {
+        setSubmitting(true);
+        setSubmitError(null);
+        try {
+          const res = await apiClient.finishTroll({
+            raceId: session.trollSession.raceId,
+            keyLog: stateSnapshot.keyLog,
+            mistakes: stateSnapshot.mistakes,
+            falseStarted: stateSnapshot.falseStarted,
+            timedOut,
+            fakeGoPenaltyMs: fakeGoPenaltyRef.current,
+          });
+          soundEngine.playFinish(audioProfile);
+          onDismissHint();
+          onTrollComplete?.(res, session.trollSession, stateSnapshot.keyLog);
+        } catch (err) {
+          setSubmitError(
+            err instanceof Error
+              ? err.message
+              : 'Network error while saving Daily Troll run. Tap Retry.'
+          );
+        } finally {
+          setSubmitting(false);
+        }
+      };
+
+      pendingRetryRef.current = exec;
+      await exec();
+    },
+    [audioProfile, onDismissHint, onTrollComplete, session]
+  );
+
+  const submitCustomAttempt = useCallback(
+    async (stateSnapshot: TypingState, timedOut: boolean) => {
+      if (session.kind !== 'custom-challenge' || submittedRef.current) return;
+      submittedRef.current = true;
+
+      const exec = async () => {
+        setSubmitting(true);
+        setSubmitError(null);
+        try {
+          const res = await apiClient.finishCustomChallenge({
+            raceId: session.customSession.raceId,
+            keyLog: stateSnapshot.keyLog,
+            mistakes: stateSnapshot.mistakes,
+            falseStarted: stateSnapshot.falseStarted,
+            timedOut,
+          });
+          soundEngine.playFinish(audioProfile);
+          onDismissHint();
+          onCustomComplete?.(res, session.customSession, stateSnapshot.keyLog);
+        } catch (err) {
+          setSubmitError(
+            err instanceof Error
+              ? err.message
+              : 'Network error while submitting challenge run. Tap Retry.'
+          );
+        } finally {
+          setSubmitting(false);
+        }
+      };
+
+      pendingRetryRef.current = exec;
+      await exec();
+    },
+    [audioProfile, onCustomComplete, onDismissHint, session]
+  );
+
+  const submitFriendGhostAttempt = useCallback(
+    async (stateSnapshot: TypingState, timedOut: boolean) => {
+      if (session.kind !== 'friend-ghost' || submittedRef.current) return;
+      submittedRef.current = true;
+
+      const completed = !timedOut && stateSnapshot.cursor >= stateSnapshot.sequence.length;
+      const elapsed =
+        stateSnapshot.startTimeMs !== null && stateSnapshot.finishTimeMs !== null
+          ? Math.max(100, Math.round(stateSnapshot.finishTimeMs - stateSnapshot.startTimeMs))
+          : null;
+      const acc = computeAccuracy(stateSnapshot.sequence.length, stateSnapshot.mistakes);
+
+      const exec = async () => {
+        setSubmitting(true);
+        setSubmitError(null);
+        try {
+          if (session.mode === 'record' && completed && elapsed !== null) {
+            await apiClient.saveRoomGhost({
+              code: session.code,
+              timeMs: elapsed,
+              keyLog: stateSnapshot.keyLog,
+              letterCount: stateSnapshot.sequence.length,
+            });
+          }
+          soundEngine.playFinish(audioProfile);
+          onDismissHint();
+          const won =
+            session.mode === 'race' && completed && elapsed !== null && session.friendGhost
+              ? elapsed <= session.friendGhost.totalMs
+              : session.mode === 'race'
+                ? false
+                : null;
+          onFriendGhostComplete?.({
+            code: session.code,
+            mode: session.mode,
+            friendName: session.friendName,
+            friendGhost: session.friendGhost,
+            timeMs: completed ? elapsed : null,
+            won,
+            accuracyPct: acc,
+            completed,
+          });
+        } catch (err) {
+          setSubmitError(
+            err instanceof Error ? err.message : 'Unable to save friend ghost run. Tap Retry.'
+          );
+        } finally {
+          setSubmitting(false);
+        }
+      };
+
+      pendingRetryRef.current = exec;
+      await exec();
+    },
+    [audioProfile, onDismissHint, onFriendGhostComplete, session]
+  );
+
   const triggerStartGo = useCallback(async () => {
     soundEngine.unlockFromGesture();
     if (typingRef.current.phase !== 'ready' || startingGoRef.current) return;
@@ -509,7 +775,10 @@ function ArenaRoundRunner({
     if (
       session.kind === 'bot-dojo' ||
       session.kind === 'cup-match' ||
-      session.kind === 'twist'
+      session.kind === 'twist' ||
+      session.kind === 'troll' ||
+      session.kind === 'custom-challenge' ||
+      session.kind === 'friend-ghost'
     ) {
       startingGoRef.current = true;
       const startAt = Date.now() + 3000;
@@ -736,7 +1005,10 @@ function ArenaRoundRunner({
       const refNow =
         session.kind === 'bot-dojo' ||
         session.kind === 'cup-match' ||
-        session.kind === 'twist'
+        session.kind === 'twist' ||
+        session.kind === 'troll' ||
+        session.kind === 'custom-challenge' ||
+        session.kind === 'friend-ghost'
           ? Date.now()
           : nowServer;
 
@@ -750,20 +1022,74 @@ function ArenaRoundRunner({
             soundEngine.playCountdownTick(ceilSec, audioProfile);
           }
         } else {
-          setCountdownNum(0);
-          if (countdownBeepRef.current !== 0) {
-            countdownBeepRef.current = 0;
-            soundEngine.playCountdownTick(0, audioProfile);
+          const perfNow = performance.now();
+          const fakeGoPrank =
+            session.kind === 'troll'
+              ? session.trollSession.pranks.find((p) => p.kind === 'fake-go')
+              : undefined;
+
+          if (fakeGoPrank && !fakeGoResolvedRef.current) {
+            if (fakeGoStartedPerfRef.current === null) {
+              fakeGoStartedPerfRef.current = perfNow;
+              fakeGoUntilPerfRef.current = perfNow + TROLL_FAKE_GO_HOLD_MS;
+              setCountdownNum(0);
+              setFakeGoLabel('GO!');
+              if (countdownBeepRef.current !== 0) {
+                countdownBeepRef.current = 0;
+                soundEngine.playCountdownTick(0, audioProfile);
+              }
+            } else if (
+              perfNow - fakeGoStartedPerfRef.current >= 360 &&
+              fakeGoUntilPerfRef.current !== null &&
+              perfNow < fakeGoUntilPerfRef.current
+            ) {
+              if (!triggeredPranksRef.current.has('fake-go')) {
+                triggeredPranksRef.current.add('fake-go');
+                setFakeGoLabel('lol no — HOLD!');
+                setTrollBanner('🃏 Fake GO! lol no — wait for real GO!');
+                soundEngine.playFalseStart(audioProfile);
+                void soundEngine.playVoiceLine('gremlin_fake_go', {
+                  captionOverride: `The Gremlin: "${fakeGoPrank.taunt}"`,
+                });
+              }
+            } else if (
+              fakeGoUntilPerfRef.current !== null &&
+              perfNow >= fakeGoUntilPerfRef.current
+            ) {
+              fakeGoResolvedRef.current = true;
+              setFakeGoLabel(null);
+              setTrollBanner(null);
+              countdownBeepRef.current = -1;
+              soundEngine.playCountdownTick(0, audioProfile);
+              const started = beginRace(st, perfNow);
+              typingRef.current = started;
+              setTypingState(started);
+            }
+          } else {
+            setCountdownNum(0);
+            if (countdownBeepRef.current !== 0) {
+              countdownBeepRef.current = 0;
+              soundEngine.playCountdownTick(0, audioProfile);
+            }
+            const started = beginRace(st, perfNow);
+            typingRef.current = started;
+            setTypingState(started);
           }
-          const started = beginRace(st, performance.now());
-          typingRef.current = started;
-          setTypingState(started);
         }
       } else if (st.phase === 'racing') {
         const perfNow = performance.now();
         const raceElapsed =
           st.startTimeMs !== null ? Math.max(0, perfNow - st.startTimeMs) : 0;
         setElapsedMs(raceElapsed);
+
+        if (session.kind === 'troll') {
+          const isFrozen = perfNow < trollFreezeUntilPerfRef.current;
+          const isShuffled = perfNow < trollShuffleUntilPerfRef.current;
+          const isUpsideDown = perfNow < trollUpsideDownUntilPerfRef.current;
+          setTrollFrozen((prev) => (prev === isFrozen ? prev : isFrozen));
+          setTrollShuffleActive((prev) => (prev === isShuffled ? prev : isShuffled));
+          setTrollUpsideDown((prev) => (prev === isUpsideDown ? prev : isUpsideDown));
+        }
 
         if (perfNow < st.stunnedUntilMs) {
           const denom =
@@ -803,6 +1129,21 @@ function ArenaRoundRunner({
             raceElapsed
           );
           setBotGhostCursor(bIdx);
+        } else if (session.kind === 'troll') {
+          const gIdx = computeGhostCursorAtElapsed(
+            session.trollSession.gremlinGhost.offsetsMs,
+            raceElapsed
+          );
+          setBotGhostCursor(gIdx);
+        } else if (session.kind === 'custom-challenge' && session.customSession.hostGhost) {
+          const hIdx = computeGhostCursorAtElapsed(
+            session.customSession.hostGhost.offsetsMs,
+            raceElapsed
+          );
+          setBotGhostCursor(hIdx);
+        } else if (session.kind === 'friend-ghost' && session.friendGhost) {
+          const fIdx = computeGhostCursorAtElapsed(session.friendGhost.offsetsMs, raceElapsed);
+          setBotGhostCursor(fIdx);
         }
 
         if (limitMs !== null) {
@@ -828,6 +1169,12 @@ function ArenaRoundRunner({
               void submitSoloAttempt(timedOutState, true);
             } else if (session.kind === 'twist') {
               void submitTwistAttempt(timedOutState, true, null);
+            } else if (session.kind === 'troll') {
+              void submitTrollAttempt(timedOutState, true);
+            } else if (session.kind === 'custom-challenge') {
+              void submitCustomAttempt(timedOutState, true);
+            } else if (session.kind === 'friend-ghost') {
+              void submitFriendGhostAttempt(timedOutState, true);
             } else if (session.kind === 'live-match') {
               void submitLiveMatchRound(timedOutState, true);
             } else if (session.kind === 'cup-match' && cupRoundSpec) {
@@ -867,8 +1214,11 @@ function ArenaRoundRunner({
     liveMatch,
     onAdvanceCupRound,
     session,
+    submitCustomAttempt,
+    submitFriendGhostAttempt,
     submitLiveMatchRound,
     submitSoloAttempt,
+    submitTrollAttempt,
     submitTwistAttempt,
     viewerUserId,
   ]);
@@ -892,6 +1242,31 @@ function ArenaRoundRunner({
         soundEngine.unlockFromGesture();
       }
 
+      // Daily Troll: Freeze lock & Fake GO early-tap trap (+1s penalty)
+      if (session.kind === 'troll') {
+        if (current.phase === 'racing' && keyTs < trollFreezeUntilPerfRef.current) {
+          soundEngine.playFalseStart(audioProfile);
+          setShakeKey((k) => k + 1);
+          return;
+        }
+        if (
+          current.phase === 'countdown' &&
+          fakeGoStartedPerfRef.current !== null &&
+          !fakeGoResolvedRef.current &&
+          cleaned
+        ) {
+          if (fakeGoPenaltyRef.current === 0) {
+            fakeGoPenaltyRef.current = TROLL_FAKE_GO_PENALTY_MS;
+            setFakeGoPenaltyMs(TROLL_FAKE_GO_PENALTY_MS);
+            setTrollBanner('🃏 Gotcha! Typed on Fake GO (+1.000s penalty)');
+          }
+          soundEngine.playFalseStart(audioProfile);
+          setWrongLetter(cleaned);
+          setShakeKey((k) => k + 1);
+          return;
+        }
+      }
+
       const outcome = processTypingKey(current, rawKey, keyTs);
       if (outcome.type === 'ignored' || outcome.type === 'stunned-locked') {
         return;
@@ -907,7 +1282,10 @@ function ArenaRoundRunner({
       }
 
       if (outcome.type === 'miss') {
-        if (session.kind === 'twist' && session.twistSession.twist.suddenDeath) {
+        const isSuddenDeathMode =
+          (session.kind === 'twist' && session.twistSession.twist.suddenDeath) ||
+          (session.kind === 'custom-challenge' && session.customSession.suddenDeath);
+        if (isSuddenDeathMode) {
           const deadLetter = current.sequence[current.cursor] ?? null;
           const diedState: TypingState = {
             ...outcome.state,
@@ -923,7 +1301,11 @@ function ArenaRoundRunner({
           setStunRatio(0);
           setWrongLetter(outcome.pressedKey);
           setShakeKey((k) => k + 1);
-          void submitTwistAttempt(diedState, false, deadLetter);
+          if (session.kind === 'twist') {
+            void submitTwistAttempt(diedState, false, deadLetter);
+          } else {
+            void submitCustomAttempt(diedState, false);
+          }
           return;
         }
         typingRef.current = outcome.state;
@@ -937,9 +1319,72 @@ function ArenaRoundRunner({
         return;
       }
 
-      // Hit!
-      typingRef.current = outcome.state;
-      setTypingState(outcome.state);
+      // Hit! Apply Daily Troll prank trigger (rewind / detour / freeze / shuffle / upside-down)
+      let hitState = outcome.state;
+      let prankEndedFastForward = false;
+      if (session.kind === 'troll' && cleaned) {
+        const hitIdx = hitState.cursor - 1;
+        const hitDetourTile = detourKeyIdxRef.current !== null && hitIdx === detourKeyIdxRef.current;
+        if (hitDetourTile) {
+          detourKeyIdxRef.current = null;
+        }
+        const matchedPrank: TrollPrankSpec | undefined = hitDetourTile
+          ? undefined
+          : session.trollSession.pranks.find(
+              (p) =>
+                p.kind !== 'fake-go' &&
+                p.triggerLetter === cleaned &&
+                !triggeredPranksRef.current.has(p.kind)
+            );
+
+        if (matchedPrank) {
+          triggeredPranksRef.current.add(matchedPrank.kind);
+          void soundEngine.playVoiceLine(matchedPrank.voiceCategory, {
+            captionOverride: `The Gremlin: "${matchedPrank.taunt}"`,
+          });
+
+          if (matchedPrank.kind === 'rewind') {
+            hitState = {
+              ...hitState,
+              cursor: Math.max(0, hitState.cursor - 2),
+            };
+            prankEndedFastForward = true;
+            setTrollBanner('⏪ REWIND! Gremlin rolled you back 2 letters!');
+            soundEngine.playFalseStart(audioProfile);
+          } else if (matchedPrank.kind === 'detour' && !detourInsertedRef.current) {
+            detourInsertedRef.current = true;
+            detourKeyIdxRef.current = hitIdx + 1;
+            const extraKey = matchedPrank.detourLetter ?? 'Q';
+            const nextSeq = [...hitState.sequence];
+            nextSeq.splice(hitIdx + 1, 0, extraKey);
+            hitState = {
+              ...hitState,
+              sequence: nextSeq,
+            };
+            prankEndedFastForward = true;
+            setTrollBanner(`🔀 DETOUR! Hit ${extraKey} next!`);
+          } else if (matchedPrank.kind === 'freeze') {
+            trollFreezeUntilPerfRef.current = keyTs + TROLL_FREEZE_MS;
+            setTrollFrozen(true);
+            setTrollBanner('❄️ ICE FREEZE! Locked for 1s!');
+          } else if (matchedPrank.kind === 'shuffle') {
+            trollShuffleUntilPerfRef.current = keyTs + TROLL_SHUFFLE_MS;
+            setTrollShuffleActive(true);
+            setTrollBanner(
+              session.trollSession.isKeyboardDay
+                ? '💢 QUAKE! Screen shaking for 3s!'
+                : '🎲 SHUFFLED! Keyboard scrambled 3s!'
+            );
+          } else if (matchedPrank.kind === 'upside-down') {
+            trollUpsideDownUntilPerfRef.current = keyTs + TROLL_UPSIDE_DOWN_MS;
+            setTrollUpsideDown(true);
+            setTrollBanner('🙃 UPSIDE DOWN! 180° flip for 2s!');
+          }
+        }
+      }
+
+      typingRef.current = hitState;
+      setTypingState(hitState);
       setStunRatio(0);
       setWrongLetter(null);
       if (cleaned) {
@@ -977,10 +1422,10 @@ function ArenaRoundRunner({
 
       // Live split vs PB (in Solo)
       if (session.kind === 'solo' && session.race.pbOffsetsMs) {
-        const hitIdx = outcome.state.cursor - 1;
+        const hitIdx = hitState.cursor - 1;
         const pbTarget = session.race.pbOffsetsMs[hitIdx];
-        if (pbTarget !== undefined && outcome.state.startTimeMs !== null) {
-          setLiveSplitMs(Math.round(keyTs - outcome.state.startTimeMs - pbTarget));
+        if (pbTarget !== undefined && hitState.startTimeMs !== null) {
+          setLiveSplitMs(Math.round(keyTs - hitState.startTimeMs - pbTarget));
         }
       }
 
@@ -988,33 +1433,41 @@ function ArenaRoundRunner({
         const nowMs = Date.now();
         if (
           outcome.completed ||
-          (outcome.state.cursor > lastProgressIdxRef.current &&
+          (hitState.cursor > lastProgressIdxRef.current &&
             nowMs - lastProgressSentAtRef.current >= LIVE_MATCH_CONFIG.progressThrottleMs)
         ) {
           lastProgressSentAtRef.current = nowMs;
-          lastProgressIdxRef.current = outcome.state.cursor;
-          void apiClient.sendProgress(liveMatch.matchId, outcome.state.cursor).catch(() => undefined);
+          lastProgressIdxRef.current = hitState.cursor;
+          void apiClient.sendProgress(liveMatch.matchId, hitState.cursor).catch(() => undefined);
         }
       }
 
-      if (outcome.completed) {
+      const effectivelyCompleted =
+        outcome.completed && !prankEndedFastForward && hitState.cursor >= hitState.sequence.length;
+      if (effectivelyCompleted) {
         soundEngine.playFinish(audioProfile);
         if (session.kind === 'solo') {
-          void submitSoloAttempt(outcome.state, false);
+          void submitSoloAttempt(hitState, false);
         } else if (session.kind === 'twist') {
-          void submitTwistAttempt(outcome.state, false, null);
+          void submitTwistAttempt(hitState, false, null);
+        } else if (session.kind === 'troll') {
+          void submitTrollAttempt(hitState, false);
+        } else if (session.kind === 'custom-challenge') {
+          void submitCustomAttempt(hitState, false);
+        } else if (session.kind === 'friend-ghost') {
+          void submitFriendGhostAttempt(hitState, false);
         } else if (session.kind === 'live-match') {
-          void submitLiveMatchRound(outcome.state, false);
+          void submitLiveMatchRound(hitState, false);
         } else if (session.kind === 'bot-dojo' && dojoBotSchedule) {
           const playerTime = outcome.elapsedMs;
           const wonRound = playerTime <= dojoBotSchedule.totalMs;
-          const acc = computeAccuracy(outcome.state.sequence.length, outcome.state.mistakes);
+          const acc = computeAccuracy(hitState.sequence.length, hitState.mistakes);
           soundEngine.playRoundEnd(wonRound, audioProfile);
           onAdvanceDojoRound(wonRound, playerTime, acc, dojoBotSchedule.totalMs);
         } else if (session.kind === 'cup-match' && cupRoundSpec) {
           const playerTime = outcome.elapsedMs;
           const wonRound = playerTime <= cupRoundSpec.ghost.totalMs;
-          const acc = computeAccuracy(outcome.state.sequence.length, outcome.state.mistakes);
+          const acc = computeAccuracy(hitState.sequence.length, hitState.mistakes);
           soundEngine.playRoundEnd(wonRound, audioProfile);
           onAdvanceCupRound({
             wonRound,
@@ -1023,11 +1476,11 @@ function ArenaRoundRunner({
             ghostMs: cupRoundSpec.ghost.totalMs,
             roundLog: {
               roundNumber: cupRound,
-              keyLog: outcome.state.keyLog,
-              falseStarted: outcome.state.falseStarted,
+              keyLog: hitState.keyLog,
+              falseStarted: hitState.falseStarted,
               timedOut: false,
             },
-            sequence: outcome.state.sequence,
+            sequence: hitState.sequence,
           });
         }
       }
@@ -1041,14 +1494,18 @@ function ArenaRoundRunner({
       onAdvanceCupRound,
       onAdvanceDojoRound,
       session,
+      submitCustomAttempt,
+      submitFriendGhostAttempt,
       submitLiveMatchRound,
       submitSoloAttempt,
+      submitTrollAttempt,
       submitTwistAttempt,
     ]
   );
 
   const twistDesktopKeyboardDisabled =
-    session.kind === 'twist' && isTwistDesktopKeyboardDisabled(session.twistSession.twist);
+    (session.kind === 'twist' && isTwistDesktopKeyboardDisabled(session.twistSession.twist)) ||
+    (session.kind === 'custom-challenge' && session.customSession.clickOnly);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1186,18 +1643,60 @@ function ArenaRoundRunner({
                 snoovatarUrl: null,
                 isBot: true,
               }
-            : null;
+            : session.kind === 'troll'
+              ? {
+                  userId: session.trollSession.gremlinGhost.userId,
+                  username: `The Gremlin (${formatMs(session.trollSession.gremlinTargetMs)})`,
+                  snoovatarUrl: null,
+                  isBot: true,
+                }
+              : session.kind === 'custom-challenge' && session.customSession.hostGhost
+                ? {
+                    userId: session.customSession.hostGhost.userId,
+                    username: `u/${session.customSession.hostUsername} (${formatMs(session.customSession.hostGhost.totalMs)})`,
+                    snoovatarUrl: session.customSession.hostGhost.snoovatarUrl,
+                    isBot: false,
+                  }
+                : session.kind === 'friend-ghost' && session.friendGhost
+                  ? {
+                      userId: session.friendGhost.userId,
+                      username: `${session.friendName} (${formatMs(session.friendGhost.totalMs)})`,
+                      snoovatarUrl: session.friendGhost.snoovatarUrl,
+                      isBot: false,
+                    }
+                  : null;
 
   const isBotOpp =
-    Boolean(oppPlayer?.isBot) || session.kind === 'cup-match' || session.kind === 'twist';
+    Boolean(oppPlayer?.isBot) ||
+    session.kind === 'cup-match' ||
+    session.kind === 'twist' ||
+    session.kind === 'troll' ||
+    session.kind === 'custom-challenge' ||
+    session.kind === 'friend-ghost';
   const rivalCursor = isBotOpp ? botGhostCursor : realtimeRivalCursor;
   const stunned = typingState.phase === 'racing' && stunRatio > 0;
-  const twistMirrored = session.kind === 'twist' && session.twistSession.twist.mirrored;
+  const twistMirrored =
+    (session.kind === 'twist' && session.twistSession.twist.mirrored) ||
+    (session.kind === 'custom-challenge' && session.customSession.mirrored);
   const twistBlackoutActive =
-    session.kind === 'twist' &&
-    session.twistSession.twist.blackoutAfterMs !== null &&
-    typingState.phase === 'racing' &&
-    elapsedMs >= session.twistSession.twist.blackoutAfterMs;
+    (session.kind === 'twist' &&
+      session.twistSession.twist.blackoutAfterMs !== null &&
+      typingState.phase === 'racing' &&
+      elapsedMs >= session.twistSession.twist.blackoutAfterMs) ||
+    (session.kind === 'custom-challenge' &&
+      session.customSession.blackoutImmediate &&
+      typingState.phase === 'racing');
+
+  const isPhoneViewport = typeof window !== 'undefined' && window.innerWidth < 640;
+  const trollShuffleScrambled =
+    session.kind === 'troll' &&
+    trollShuffleActive &&
+    (!session.trollSession.isKeyboardDay || isPhoneViewport);
+  const trollShuffleShaking =
+    session.kind === 'troll' &&
+    trollShuffleActive &&
+    session.trollSession.isKeyboardDay &&
+    !isPhoneViewport;
 
   const selfScore =
     session.kind === 'live-match' && liveMatch
@@ -1254,10 +1753,22 @@ function ArenaRoundRunner({
           ? `${session.cupSession.match.roundLabel} · R${cupRound}/${session.cupSession.seriesFormat}`
           : session.kind === 'twist'
             ? `Daily Twist · ${session.twistSession.twist.name}`
-            : `Dojo vs ${session.bot.name} · Round ${dojoRound}`;
+            : session.kind === 'troll'
+              ? 'Daily Troll · The Gremlin'
+              : session.kind === 'custom-challenge'
+                ? `Challenge · ${session.customSession.ruleLabel}`
+                : session.kind === 'friend-ghost'
+                  ? session.mode === 'record'
+                    ? `Record Ghost · Room ${session.code}`
+                    : `Ghost 1v1 vs ${session.friendName}`
+                  : `Dojo vs ${session.bot.name} · Round ${dojoRound}`;
 
   return (
-    <div className="dot-matrix flex h-dvh w-full flex-col justify-between overflow-hidden bg-[var(--color-bg)] px-2 py-1.5 sm:px-5 sm:py-4">
+    <div
+      className={`dot-matrix flex h-dvh w-full flex-col justify-between overflow-hidden bg-[var(--color-bg)] px-2 py-1.5 sm:px-5 sm:py-4 ${
+        trollShuffleShaking ? 'animate-troll-shake' : ''
+      }`}
+    >
       <header className="mx-auto flex w-full max-w-5xl items-center justify-between gap-2">
         <button
           type="button"
@@ -1321,11 +1832,18 @@ function ArenaRoundRunner({
               {typingState.phase === 'ready'
                 ? '0.000s'
                 : typingState.phase === 'countdown'
-                  ? countdownNum > 0
-                    ? `${countdownNum}...`
-                    : 'GO!'
+                  ? fakeGoLabel
+                    ? fakeGoLabel
+                    : countdownNum > 0
+                      ? `${countdownNum}...`
+                      : 'GO!'
                   : formatMs(elapsedMs)}
             </span>
+            {fakeGoPenaltyMs > 0 && (
+              <span className="rounded-full bg-rose-500/20 px-2 py-0.5 font-mono text-xs font-extrabold text-danger">
+                +{(fakeGoPenaltyMs / 1000).toFixed(1)}s
+              </span>
+            )}
             {limitMs !== null && (
               <span className="font-mono text-xs font-bold text-ink-3">
                 / {formatLimitSeconds(limitMs)} limit
@@ -1472,8 +1990,58 @@ function ArenaRoundRunner({
                 )}
               </div>
             )}
+            {session.kind === 'troll' && (
+              <div
+                className="w-full max-w-xl space-y-1.5 rounded-2xl border border-lime-400/35 bg-lime-500/10 px-3.5 py-2.5"
+                data-testid="troll-ready-card"
+              >
+                <div className="flex flex-wrap items-center justify-center gap-2 text-xs font-extrabold uppercase tracking-wider text-lime-700 dark:text-lime-300">
+                  <span>👹 The Gremlin · 3 Secret Pranks Today</span>
+                  <span className="text-ink-3">·</span>
+                  <span>Target {formatMs(session.trollSession.gremlinTargetMs)}</span>
+                </div>
+                <div className="text-xs font-semibold text-ink">
+                  Type A–Z on keyboard or tap keys — beat The Gremlin to unlock Gremlin Slayer!
+                </div>
+              </div>
+            )}
+            {session.kind === 'custom-challenge' && (
+              <div
+                className="w-full max-w-xl space-y-1.5 rounded-2xl border border-accent/35 bg-accent/10 px-3.5 py-2.5"
+                data-testid="custom-ready-card"
+              >
+                <div className="flex flex-wrap items-center justify-center gap-2 text-xs font-extrabold uppercase tracking-wider text-accent">
+                  <span>
+                    ⚔️{' '}
+                    {session.customSession.isHostSetup
+                      ? 'Set Time to Beat'
+                      : `u/${session.customSession.hostUsername} Challenges You`}
+                  </span>
+                  <span className="text-ink-3">·</span>
+                  <span>{session.customSession.ruleLabel}</span>
+                </div>
+                <div className="text-xs font-semibold text-ink">
+                  {session.customSession.ruleDescription}
+                </div>
+              </div>
+            )}
+            {session.kind === 'friend-ghost' && (
+              <div className="w-full max-w-xl space-y-1 rounded-2xl border border-accent/35 bg-accent/10 px-3.5 py-2.5">
+                <div className="text-xs font-extrabold uppercase tracking-wider text-accent">
+                  {session.mode === 'record'
+                    ? `Record Your Ghost for Room ${session.code}`
+                    : `Race u/${session.friendName}'s Ghost`}
+                </div>
+                <div className="text-xs font-semibold text-ink-2">
+                  {session.mode === 'record'
+                    ? 'Your friend can race your stored ghost as soon as they open the invite!'
+                    : `Live match timed out — beat u/${session.friendName}'s ghost run!`}
+                </div>
+              </div>
+            )}
             <div className="font-mono text-xs font-bold uppercase tracking-wider text-ink-3">
-              {session.kind === 'twist' && session.twistSession.twist.clickOnly
+              {(session.kind === 'twist' && session.twistSession.twist.clickOnly) ||
+              (session.kind === 'custom-challenge' && session.customSession.clickOnly)
                 ? 'Tap START or press Space / Enter · Click keys below once GO! appears'
                 : 'Ready when you are · Press Space / Enter or tap START'}
             </div>
@@ -1631,9 +2199,9 @@ function ArenaRoundRunner({
           </div>
         )}
 
-        {(waitingOpponentBanner || dojoBanner || cupBanner) && (
+        {(waitingOpponentBanner || dojoBanner || cupBanner || trollBanner) && (
           <div className="rounded-xl bg-accent/15 px-3 py-2 text-center text-xs font-bold text-accent">
-            {waitingOpponentBanner ?? dojoBanner ?? cupBanner}
+            {trollBanner ?? waitingOpponentBanner ?? dojoBanner ?? cupBanner}
           </div>
         )}
 
@@ -1659,7 +2227,22 @@ function ArenaRoundRunner({
         )}
       </div>
 
-      <div className="mx-auto mt-auto w-full max-w-5xl pb-0.5 sm:mt-0 sm:pb-1">
+      <div
+        className={`relative mx-auto mt-auto w-full max-w-5xl pb-0.5 transition-transform duration-200 sm:mt-0 sm:pb-1 ${
+          trollUpsideDown ? 'rotate-180' : ''
+        }`}
+        data-testid="arena-keyboard-stage"
+      >
+        {trollFrozen && (
+          <div
+            className="pointer-events-auto absolute inset-0 z-20 flex flex-col items-center justify-center rounded-2xl border-2 border-cyan-400/75 bg-cyan-400/20 backdrop-blur-[2px]"
+            data-testid="troll-ice-overlay"
+          >
+            <div className="rounded-full bg-cyan-950/85 px-4 py-1.5 font-mono text-sm font-extrabold text-cyan-200 shadow-lg">
+              ❄️ FROZEN · 1.0s
+            </div>
+          </div>
+        )}
         <KeyRibbon
           sequence={typingState.sequence}
           cursor={typingState.cursor}
@@ -1674,6 +2257,7 @@ function ArenaRoundRunner({
           stunRemainingRatio={stunRatio}
           mirrored={twistMirrored}
           blackout={twistBlackoutActive}
+          customRows={trollShuffleScrambled ? trollShuffledRows : undefined}
           onLetterPress={(l) => handleLetterInput(l)}
         />
       </div>
@@ -1842,7 +2426,13 @@ export function ArenaView(props: ArenaViewProps) {
           ? `cup_${session.cupSession.match.matchId}_r${cupRound}`
           : session.kind === 'twist'
             ? session.twistSession.raceId
-            : `dojo_r${dojoRound}`;
+            : session.kind === 'troll'
+              ? session.trollSession.raceId
+              : session.kind === 'custom-challenge'
+                ? session.customSession.raceId
+                : session.kind === 'friend-ghost'
+                  ? session.raceKey
+                  : `dojo_r${dojoRound}`;
 
   return (
     <ArenaRoundRunner

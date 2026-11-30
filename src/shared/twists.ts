@@ -155,7 +155,7 @@ export function isTwistDesktopKeyboardDisabled(twist: Pick<TwistSpec, 'clickOnly
  * and records "DEAD at {expectedLetter}").
  */
 export function evaluateTwistKeyLog(params: {
-  twist: TwistSpec;
+  twist: Pick<TwistSpec, 'suddenDeath'>;
   sequence: readonly string[];
   keyLog: readonly KeyLogEntry[];
 }): {

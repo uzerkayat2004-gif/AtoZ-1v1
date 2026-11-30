@@ -132,6 +132,7 @@ export const MATCH_EMOTES: readonly MatchEmote[] = ['😂', '🔥', '😤', '�
 
 export const LIVE_MATCH_CONFIG = {
   readyTimeoutMs: 30000,
+  friendReadyTimeoutMs: 60000,
   readyCountdownMs: 5000,
   countdownMs: 3000,
   nextRoundDelayMs: 3000,

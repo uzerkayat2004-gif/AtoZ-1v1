@@ -19,6 +19,7 @@ type MechanicalKeyboard3DProps = {
   shakeKey: number;
   mirrored?: boolean | undefined;
   blackout?: boolean | undefined;
+  customRows?: string[][] | undefined;
   spaceLabel?: string | undefined;
   onLetterPress?: ((letter: string) => void) | undefined;
   onReset?: (() => void) | undefined;
@@ -40,6 +41,7 @@ export function MechanicalKeyboard3D({
   shakeKey,
   mirrored = false,
   blackout = false,
+  customRows,
   spaceLabel = 'A → Z  CUSTOM MECHANICAL',
   onLetterPress,
   onReset,
@@ -47,7 +49,7 @@ export function MechanicalKeyboard3D({
   topSlot,
   bottomSlot,
 }: MechanicalKeyboard3DProps) {
-  const [row1 = [], row2 = [], row3 = []] = getQwertyRowsForDisplay(mirrored);
+  const [row1 = [], row2 = [], row3 = []] = customRows ?? getQwertyRowsForDisplay(mirrored);
   const slice = getRunSliceInfo(sequence, cursor);
   const { sliceStart, visibleSlice } = slice;
   const keyStates = computeQwertyKeyStates({
