@@ -7,9 +7,6 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const VOICE_ROOT = path.join(ROOT, 'public', 'audio', 'voice');
 
-const STYLE_INSTRUCTION =
-  "Say this like a cocky, funny gaming streamer trash-talking a friend. Fast, playful, exaggerated, high energy, a little smug. Not angry, not mean-spirited.";
-
 export const VOICE_BANK = {
   taunt_start: [
     "Think you're faster? Prove it.",
@@ -24,7 +21,7 @@ export const VOICE_BANK = {
     'Skill issue. Massive skill issue.',
     "The timer won. The timer doesn't even have hands.",
     'Were you typing or sending a voice note?',
-    'That wasn\'t a run. That was a walk.',
+    "That wasn't a run. That was a walk.",
     'Kindergarten called. They want their alphabet back.',
     'So close! Just kidding. Not close at all.',
     'Even a flip phone types faster than that.',
@@ -99,7 +96,25 @@ export const VOICE_BANK = {
   ],
 };
 
-function readDotEnvKey(envPath) {
+// Deepgram latest-gen Flux TTS (v2) cast: alternating male & female expressive voices
+const FLUX_MALE_CAST = [
+  { model: 'flux-cole-en', gender: 'male' },
+  { model: 'flux-wade-en', gender: 'male' },
+  { model: 'flux-kit-en', gender: 'male' },
+  { model: 'flux-cliff-en', gender: 'male' },
+  { model: 'flux-rufus-en', gender: 'male' },
+];
+
+const FLUX_FEMALE_CAST = [
+  { model: 'flux-brooke-en', gender: 'female' },
+  { model: 'flux-heather-en', gender: 'female' },
+  { model: 'flux-meghan-en', gender: 'female' },
+  { model: 'flux-maeve-en', gender: 'female' },
+  { model: 'flux-hannah-en', gender: 'female' },
+  { model: 'flux-gemma-en', gender: 'female' },
+];
+
+function readDotEnvKey(envPath, varName) {
   if (!fs.existsSync(envPath)) return '';
   const raw = fs.readFileSync(envPath, 'utf8');
   for (const line of raw.split(/\r?\n/)) {
@@ -108,7 +123,7 @@ function readDotEnvKey(envPath) {
     const eq = trimmed.indexOf('=');
     if (eq <= 0) continue;
     const key = trimmed.slice(0, eq).trim();
-    if (key === 'GEMINI_API_KEY') {
+    if (key === varName) {
       let val = trimmed.slice(eq + 1).trim();
       if (
         (val.startsWith('"') && val.endsWith('"')) ||
@@ -122,109 +137,78 @@ function readDotEnvKey(envPath) {
   return '';
 }
 
-function getApiKey() {
-  const fromEnv = process.env['GEMINI_API_KEY']?.trim();
+function getEnvOrDotEnv(varName) {
+  const fromEnv = process.env[varName]?.trim();
   if (fromEnv) return fromEnv;
-  return readDotEnvKey(path.join(ROOT, '.env'));
+  return readDotEnvKey(path.join(ROOT, '.env'), varName);
 }
 
-async function resolveTtsModel(apiKey) {
-  const preferred = ['gemini-2.5-flash-preview-tts', 'gemini-2.5-pro-preview-tts'];
-  const url = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`;
+/**
+ * Fetches live Deepgram TTS catalog, prioritizing v2 Flux TTS (latest architecture) over v1 Aura-2.
+ */
+async function resolveDeepgramTtsCatalog(apiKey) {
   try {
-    const res = await fetch(url);
-    if (res.ok) {
-      const data = await res.json();
-      const names = new Set(
-        (data.models ?? []).map((m) => String(m.name ?? '').replace(/^models\//, ''))
-      );
-      for (const candidate of preferred) {
-        if (names.has(candidate)) return candidate;
+    const v2Res = await fetch('https://api.deepgram.com/v2/models', {
+      headers: { Authorization: `Token ${apiKey}` },
+    });
+    if (v2Res.ok) {
+      const json = await v2Res.json();
+      const tts = Array.isArray(json.tts) ? json.tts : [];
+      const available = new Set(tts.map((m) => m.canonical_name));
+      if (available.size > 0) {
+        return { version: 'v2', endpoint: 'https://api.deepgram.com/v2/speak', available };
       }
-      const anyTts = [...names].find((n) => /tts/i.test(n));
-      if (anyTts) return anyTts;
     }
   } catch {
-    // Fallback to default candidate below
+    // Fall through to v1 Aura-2 check
   }
-  return preferred[0];
-}
 
-function parseSampleRate(mimeType) {
-  const match = /rate=(\d+)/i.exec(mimeType ?? '');
-  return match ? Number.parseInt(match[1], 10) : 24000;
-}
-
-async function synthesizeLine(apiKey, model, voiceName, caption, outMp3Path) {
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
-  const body = {
-    contents: [
-      {
-        parts: [
-          {
-            text: `${STYLE_INSTRUCTION}\n\nLine: "${caption}"`,
-          },
-        ],
-      },
-    ],
-    generationConfig: {
-      responseModalities: ['AUDIO'],
-      speechConfig: {
-        voiceConfig: {
-          prebuiltVoiceConfig: {
-            voiceName,
-          },
-        },
-      },
-    },
+  const v1Res = await fetch('https://api.deepgram.com/v1/models', {
+    headers: { Authorization: `Token ${apiKey}` },
+  });
+  if (!v1Res.ok) {
+    throw new Error(`Failed to fetch Deepgram model catalog (${v1Res.status})`);
+  }
+  const v1Json = await v1Res.json();
+  const tts = Array.isArray(v1Json.tts) ? v1Json.tts : [];
+  const aura2 = tts.filter((m) => m.architecture === 'aura-2');
+  const pool = aura2.length > 0 ? aura2 : tts;
+  return {
+    version: 'v1',
+    endpoint: 'https://api.deepgram.com/v1/speak',
+    available: new Set(pool.map((m) => m.canonical_name)),
   };
+}
 
-  let res;
-  let lastErrBody = '';
-  for (let attempt = 0; attempt < 5; attempt++) {
-    res = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    if (res.ok) break;
-    lastErrBody = await res.text();
-    if (res.status === 429) {
-      const lower = lastErrBody.toLowerCase();
-      if (lower.includes('perday') || lower.includes('daily')) {
-        throw new Error(`QUOTA_DAILY: ${lastErrBody.slice(0, 320)}`);
-      }
-      const delayMatch = /"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/i.exec(lastErrBody);
-      const waitMs = delayMatch
-        ? Math.min(65_000, Math.ceil(Number.parseFloat(delayMatch[1]) * 1000) + 1500)
-        : 22_000;
-      console.warn(`429 rate-limited (attempt ${attempt + 1}/5), waiting ${(waitMs / 1000).toFixed(1)}s...`);
-      await new Promise((r) => setTimeout(r, waitMs));
-      continue;
-    }
-    if (res.status >= 500) {
-      await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
-      continue;
-    }
-    break;
+function pickVoiceForLine(category, idx, availableModels) {
+  const catOffset = Object.keys(VOICE_BANK).indexOf(category);
+  // Epic categories lean slightly toward announcer voices while keeping male + female mix
+  const useFemale = (catOffset + idx) % 2 === 1;
+  const primaryList = useFemale ? FLUX_FEMALE_CAST : FLUX_MALE_CAST;
+  const pick = primaryList[(catOffset + Math.floor(idx / 2)) % primaryList.length];
+
+  if (availableModels && availableModels.has(pick.model)) {
+    return pick;
   }
 
-  if (!res || !res.ok) {
-    throw new Error(`Gemini TTS failed (${res?.status ?? 0}): ${lastErrBody.slice(0, 420)}`);
+  // Fallback to aura-2 counterparts if a non-Flux v1 catalog is active
+  if (availableModels) {
+    const auraFallback = useFemale
+      ? ['aura-2-asteria-en', 'aura-2-andromeda-en', 'aura-2-amalthea-en']
+      : ['aura-2-aries-en', 'aura-2-apollo-en', 'aura-2-arcas-en'];
+    const found = auraFallback.find((m) => availableModels.has(m));
+    if (found) return { model: found, gender: pick.gender };
+    const firstAvailable = [...availableModels].find((m) => /-en$/i.test(m));
+    if (firstAvailable) return { model: firstAvailable, gender: pick.gender };
   }
 
-  const json = await res.json();
-  const part = json?.candidates?.[0]?.content?.parts?.find((p) => p?.inlineData?.data);
-  if (!part) {
-    throw new Error('No audio inlineData returned from Gemini TTS');
-  }
+  return pick;
+}
 
-  const pcmBuf = Buffer.from(part.inlineData.data, 'base64');
-  const rate = parseSampleRate(part.inlineData.mimeType);
-  const tmpPcm = outMp3Path.replace(/\.mp3$/i, '.tmp.pcm');
-
+function encodeCleanMp3FromWav(wavBuffer, outMp3Path) {
+  const tmpWav = outMp3Path.replace(/\.mp3$/i, '.tmp.wav');
   fs.mkdirSync(path.dirname(outMp3Path), { recursive: true });
-  fs.writeFileSync(tmpPcm, pcmBuf);
+  fs.writeFileSync(tmpWav, wavBuffer);
 
   try {
     execFileSync(
@@ -234,14 +218,8 @@ async function synthesizeLine(apiKey, model, voiceName, caption, outMp3Path) {
         '-hide_banner',
         '-loglevel',
         'error',
-        '-f',
-        's16le',
-        '-ar',
-        String(rate),
-        '-ac',
-        '1',
         '-i',
-        tmpPcm,
+        tmpWav,
         '-af',
         'silenceremove=start_periods=1:start_threshold=-45dB,loudnorm=I=-16:TP=-1.5:LRA=11',
         '-c:a',
@@ -255,102 +233,142 @@ async function synthesizeLine(apiKey, model, voiceName, caption, outMp3Path) {
       { stdio: 'pipe' }
     );
   } finally {
-    if (fs.existsSync(tmpPcm)) {
-      fs.unlinkSync(tmpPcm);
+    if (fs.existsSync(tmpWav)) {
+      fs.unlinkSync(tmpWav);
     }
   }
 }
 
+async function synthesizeDeepgramLine({ apiKey, endpoint, model, caption, outMp3Path }) {
+  const url = `${endpoint}?model=${encodeURIComponent(model)}&encoding=linear16&sample_rate=48000`;
+  let res;
+  let lastErrBody = '';
+
+  for (let attempt = 0; attempt < 4; attempt++) {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Token ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ text: caption }),
+    });
+    if (res.ok) break;
+    lastErrBody = await res.text();
+    if (res.status === 429 || res.status >= 500) {
+      await new Promise((r) => setTimeout(r, 1200 * (attempt + 1)));
+      continue;
+    }
+    break;
+  }
+
+  if (!res || !res.ok) {
+    throw new Error(`Deepgram TTS failed (${res?.status ?? 0}): ${lastErrBody.slice(0, 320)}`);
+  }
+
+  const wavBuf = Buffer.from(await res.arrayBuffer());
+  encodeCleanMp3FromWav(wavBuf, outMp3Path);
+}
+
 export function buildVoiceManifest(opts = {}) {
-  const voiceName = opts.voiceName ?? 'Puck';
-  const generated = Boolean(opts.generated);
+  const voiceAssignments = opts.voiceAssignments ?? {};
   const entries = [];
   for (const [category, lines] of Object.entries(VOICE_BANK)) {
     lines.forEach((caption, idx) => {
       const n = idx + 1;
       const relFile = `/audio/voice/${category}/${n}.mp3`;
       const absFile = path.join(VOICE_ROOT, category, `${n}.mp3`);
+      const assigned = voiceAssignments[relFile] ?? pickVoiceForLine(category, idx, null);
       entries.push({
         category,
         file: relFile,
         caption,
-        available: generated || fs.existsSync(absFile),
+        model: assigned.model,
+        gender: assigned.gender,
+        available: fs.existsSync(absFile) && fs.statSync(absFile).size > 512,
       });
     });
   }
   return {
-    voice: voiceName,
+    provider: opts.provider ?? 'deepgram-flux-tts-v2',
     entries,
   };
 }
 
 async function main() {
   const args = process.argv.slice(2);
-  const voiceArg = args.find((a) => a.startsWith('--voice='));
-  const voiceName = voiceArg ? voiceArg.split('=')[1] : 'Puck';
-  const modelArg = args.find((a) => a.startsWith('--model='));
-  const forcedModel = modelArg ? modelArg.split('=')[1] : null;
+  const forceRegen = args.includes('--force');
   const dryRunManifest = args.includes('--manifest-only');
 
   fs.mkdirSync(VOICE_ROOT, { recursive: true });
 
   if (dryRunManifest) {
-    const manifest = buildVoiceManifest({ voiceName, generated: false });
+    const manifest = buildVoiceManifest();
     fs.writeFileSync(path.join(VOICE_ROOT, 'manifest.json'), JSON.stringify(manifest, null, 2));
     console.log(`Wrote manifest.json (${manifest.entries.length} entries, manifest-only mode).`);
     return;
   }
 
-  const apiKey = getApiKey();
-  if (!apiKey) {
+  const deepgramKey = getEnvOrDotEnv('DEEPGRAM_API_KEY');
+  if (!deepgramKey) {
     console.error(
-      'GEMINI_API_KEY is not set in the environment or .env. Set GEMINI_API_KEY and re-run node scripts/generate-voice.mjs.'
+      'DEEPGRAM_API_KEY is not set in the environment or .env. Set DEEPGRAM_API_KEY and re-run node scripts/generate-voice.mjs.'
     );
     process.exitCode = 1;
     return;
   }
 
-  const model = forcedModel || (await resolveTtsModel(apiKey));
-  console.log(`Using Gemini TTS model ${model} with voice ${voiceName}...`);
+  const catalog = await resolveDeepgramTtsCatalog(deepgramKey);
+  console.log(
+    `Using Deepgram ${catalog.version.toUpperCase()} TTS (${catalog.endpoint}, ${catalog.available.size} catalog models available)`
+  );
 
+  const voiceAssignments = {};
   const categories = Object.entries(VOICE_BANK);
-  const maxLines = Math.max(...categories.map(([, lines]) => lines.length));
-  let hitQuota = false;
+  let synthCount = 0;
 
   try {
-    // Round-robin by line index so every category gets coverage even under strict quotas
-    for (let idx = 0; idx < maxLines && !hitQuota; idx++) {
-      for (const [category, lines] of categories) {
-        if (idx >= lines.length) continue;
+    for (const [category, lines] of categories) {
+      for (let idx = 0; idx < lines.length; idx++) {
         const n = idx + 1;
         const caption = lines[idx];
+        const relFile = `/audio/voice/${category}/${n}.mp3`;
         const outFile = path.join(VOICE_ROOT, category, `${n}.mp3`);
-        if (fs.existsSync(outFile) && fs.statSync(outFile).size > 512) continue;
-        console.log(`Synthesizing ${category}/${n}.mp3...`);
-        try {
-          await synthesizeLine(apiKey, model, voiceName, caption, outFile);
-          await new Promise((r) => setTimeout(r, 6200));
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          console.warn(msg);
-          if (msg.includes('QUOTA_DAILY') || msg.includes('(429)')) {
-            hitQuota = true;
-            break;
-          }
-          throw err;
+        const pick = pickVoiceForLine(category, idx, catalog.available);
+        voiceAssignments[relFile] = pick;
+
+        if (!forceRegen && fs.existsSync(outFile) && fs.statSync(outFile).size > 512) {
+          continue;
         }
+
+        console.log(`Synthesizing [${pick.gender} · ${pick.model}] ${category}/${n}.mp3...`);
+        await synthesizeDeepgramLine({
+          apiKey: deepgramKey,
+          endpoint: catalog.endpoint,
+          model: pick.model,
+          caption,
+          outMp3Path: outFile,
+        });
+        synthCount++;
+        await new Promise((r) => setTimeout(r, 80));
       }
     }
   } finally {
-    const manifest = buildVoiceManifest({ voiceName, generated: false });
+    const manifest = buildVoiceManifest({
+      provider: catalog.version === 'v2' ? 'deepgram-flux-tts-v2' : 'deepgram-aura-2-v1',
+      voiceAssignments,
+    });
     const readyCount = manifest.entries.filter((e) => e.available).length;
     fs.writeFileSync(path.join(VOICE_ROOT, 'manifest.json'), JSON.stringify(manifest, null, 2));
     console.log(
-      `Updated manifest.json: ${readyCount}/${manifest.entries.length} Gemini TTS voice lines ready.`
+      `Done (${synthCount} synthesized): ${readyCount}/${manifest.entries.length} voice lines ready in manifest.json.`
     );
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]?.replace(/\\/g, '/')}` || process.argv[1]?.endsWith('generate-voice.mjs')) {
+if (
+  import.meta.url === `file://${process.argv[1]?.replace(/\\/g, '/')}` ||
+  process.argv[1]?.endsWith('generate-voice.mjs')
+) {
   void main();
 }

@@ -20,4 +20,4 @@ Synthesized locally via `scripts/generate-audio.mjs` and encoded with `ffmpeg` (
 - `pb.mp3` (~2.0s) — original sparkling arpeggio fanfare
 
 ## Voice Lines (`public/audio/voice/`)
-Configured for Gemini TTS generation via `scripts/generate-voice.mjs` (`GEMINI_API_KEY` from environment, voice `"Puck"` / `"Fenrir"`, `ffmpeg` silence trim & `-16 LUFS` loudnorm to mono 64kbps `.mp3`).
+Generated via `scripts/generate-voice.mjs` using Deepgram's latest **Flux TTS (`v2`, `/v2/speak`)** multi-voice male & female English cast (`flux-cole-en`, `flux-wade-en`, `flux-kit-en`, `flux-cliff-en`, `flux-rufus-en`, `flux-brooke-en`, `flux-heather-en`, `flux-meghan-en`, `flux-maeve-en`, `flux-hannah-en`, `flux-gemma-en`), encoded from 48kHz linear16 WAV via `ffmpeg` (`silenceremove` + `-16 LUFS` loudnorm) to mono 64kbps `.mp3`.
