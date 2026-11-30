@@ -7,6 +7,7 @@ import {
   computeGhostCursorAtElapsed,
   countBeatenGhosts,
   extractOffsetsFromKeyLog,
+  mergeLeaderboardWithStoredGhosts,
 } from '../src/shared/ghosts';
 import type { KeyLogEntry } from '../src/shared/types';
 
@@ -51,25 +52,60 @@ describe('Ghost replay, beaten count, and letter heatmap helpers', () => {
     expect(res.aggregatedByLetter['Q']?.totalMs).toBe(850);
   });
 
-  it('fills feed preview lanes with real runs first and ensures bots stay slower than real runs', () => {
-    const botsOnly = buildFeedPreviewGhosts([], 26, 3);
+  it('places a 27.161s Triple Run human in lane 1 and fills lanes 2-3 with slower bots', () => {
+    const botsOnly = buildFeedPreviewGhosts([], 78, 3);
     expect(botsOnly).toHaveLength(3);
     expect(botsOnly.every((g) => g.isBot)).toBe(true);
 
+    const keyLogOffsets = buildBotGhostOffsets(27161, 78);
     const fastHuman = {
-      userId: 'u1',
-      username: 'Speedster',
+      userId: 't2_uzkay',
+      username: 'uzkay2525',
       snoovatarUrl: null,
       totalMs: 27161,
-      offsetsMs: buildBotGhostOffsets(27161, 26),
+      offsetsMs: keyLogOffsets,
     };
-    const mixed = buildFeedPreviewGhosts([fastHuman], 26, 3);
+    const mixed = buildFeedPreviewGhosts([fastHuman], 78, 3);
     expect(mixed).toHaveLength(3);
-    expect(mixed[0]?.userId).toBe('u1');
+    expect(mixed[0]?.userId).toBe('t2_uzkay');
+    expect(mixed[0]?.username).toBe('uzkay2525');
+    expect(mixed[0]?.totalMs).toBe(27161);
+    expect(mixed[0]?.offsetsMs).toHaveLength(78);
     expect(mixed[0]?.isBot).toBeUndefined();
     expect(mixed[1]?.isBot).toBe(true);
     expect(mixed[2]?.isBot).toBe(true);
     expect(mixed[1]!.totalMs).toBeGreaterThan(27161);
+    expect(mixed[2]!.totalMs).toBeGreaterThan(27161);
     expect(mixed[2]!.totalMs).toBeGreaterThan(mixed[1]!.totalMs);
+    expect(mixed.some((g) => !g.isBot)).toBe(true);
+  });
+
+  it('backfills preview real runs from today-solo leaderboard when stored ghosts are absent', () => {
+    const mergedFromBoardOnly = mergeLeaderboardWithStoredGhosts(
+      [],
+      [
+        {
+          rank: 1,
+          userId: 't2_uzkay',
+          username: 'uzkay2525',
+          snoovatarUrl: null,
+          countryCode: 'IN',
+          score: 27161,
+          displayValue: '27.161s',
+          rating: 1000,
+          isCurrentUser: true,
+        },
+      ],
+      78
+    );
+    const preview = buildFeedPreviewGhosts(mergedFromBoardOnly, 78, 3);
+    expect(preview[0]?.username).toBe('uzkay2525');
+    expect(preview[0]?.totalMs).toBe(27161);
+    expect(preview[0]?.isBot).toBeUndefined();
+    expect(preview[0]?.offsetsMs).toHaveLength(78);
+    expect(preview[1]?.isBot).toBe(true);
+    expect(preview[2]?.isBot).toBe(true);
+    expect(preview[1]!.totalMs).toBeGreaterThan(27161);
+    expect(preview[2]!.totalMs).toBeGreaterThan(27161);
   });
 });

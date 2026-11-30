@@ -5,7 +5,10 @@ import { createRoot } from 'react-dom/client';
 import { context, requestExpandedMode } from '@devvit/web/client';
 import { Clock, Crown, Flame, Play, Swords, Trophy } from 'lucide-react';
 import { formatUtcResetCountdown, getDailyMetadata, getUtcDayKey } from '../shared/calendar';
-import { buildFeedPreviewGhosts } from '../shared/ghosts';
+import {
+  buildFeedPreviewGhosts,
+  mergeLeaderboardWithStoredGhosts,
+} from '../shared/ghosts';
 import type { InitPayload } from '../shared/types';
 import { AvatarCircle } from './components/AvatarBadge';
 import { CountryFlag } from './components/CountryFlag';
@@ -54,6 +57,7 @@ function setLaunchIntent(intent: { tab: 'today' | '1v1'; autoStartSolo?: boolean
 
 export function Splash() {
   const [init, setInit] = useState<InitPayload | null>(null);
+  const [initDone, setInitDone] = useState(false);
   const [clockOffsetMs, setClockOffsetMs] = useState(0);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -67,9 +71,15 @@ export function Splash() {
         setInit(res);
         setClockOffsetMs(offset);
         setNowMs(Date.now() + offset);
+        console.info(
+          `[splash-preview] dayKey=${res.postDayKey} lbSolo=${res.boards['today-solo'].rows.length} topGhosts=${res.topGhosts.map((g) => `${g.username}:${g.totalMs}ms:bot=${Boolean(g.isBot)}`).join('|')}`
+        );
       })
       .catch(() => {
         // Fallback metadata renders immediately
+      })
+      .finally(() => {
+        if (active) setInitDone(true);
       });
     return () => {
       active = false;
@@ -93,7 +103,12 @@ export function Splash() {
   const second = soloBoardRows[1] ?? null;
   const third = soloBoardRows[2] ?? null;
 
-  const ghosts = buildFeedPreviewGhosts(init?.topGhosts ?? [], daily.solo.letterCount, 3);
+  const mergedRealGhosts = mergeLeaderboardWithStoredGhosts(
+    init?.topGhosts ?? [],
+    soloBoardRows,
+    daily.solo.letterCount
+  );
+  const ghosts = buildFeedPreviewGhosts(mergedRealGhosts, daily.solo.letterCount, 3);
   const resetCountdown = formatUtcResetCountdown(nowMs);
 
   const soloDone = Boolean(init?.soloStatus.completed && init.soloStatus.officialTimeMs !== null);
@@ -170,7 +185,12 @@ export function Splash() {
 
       {/* Looping Live Race Preview Strip */}
       <div className="mx-auto w-full max-w-lg">
-        <LiveGhostPreviewStrip ghosts={ghosts} compact />
+        <LiveGhostPreviewStrip
+          ghosts={ghosts}
+          limitMs={daily.solo.limitMs}
+          compact
+          loading={!initDone}
+        />
       </div>
 
       {/* Challenge Headline + Troll Line + 1v1 Line */}

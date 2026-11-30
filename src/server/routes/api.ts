@@ -160,7 +160,11 @@ api.get('/init', async (c) => {
   const postNumber = readPostNumberFromPostData(context.postData) ?? postDayNumber;
   const daily = getDailyMetadata(todayKey, todayPostNumber);
   const postDaily = getDailyMetadata(activePostDayKey, postNumber);
-  const topGhosts = await getFeedTopGhosts(activePostDayKey, postDaily.solo.letterCount);
+  const topGhosts = await getFeedTopGhosts(
+    activePostDayKey,
+    postDaily.solo.letterCount,
+    boards['today-solo'].rows
+  );
 
   const effectiveTodayPostId = todayPostId ?? (!isPastDayPost ? postId : null);
 
@@ -187,6 +191,7 @@ api.get('/init', async (c) => {
     boards,
   };
 
+  c.header('Cache-Control', 'no-store, no-cache, must-revalidate');
   return c.json(payload, 200);
 });
 
@@ -213,6 +218,7 @@ api.get('/boards', async (c) => {
     'sprint',
   ];
 
+  c.header('Cache-Control', 'no-store, no-cache, must-revalidate');
   if (tab && validTabs.includes(tab as BoardTabId)) {
     const board = await fetchBoard(tab as BoardTabId, viewerId, dayKey, monthKey, scope, filterCode);
     return c.json(board, 200);

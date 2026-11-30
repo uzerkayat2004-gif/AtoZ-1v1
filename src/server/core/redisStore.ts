@@ -9,7 +9,11 @@ import {
 } from '../../shared/config';
 import { getCountryByCode, isValidCountryCode } from '../../shared/countries';
 import { computeInactivityDecay } from '../../shared/elo';
-import { buildFeedPreviewGhosts } from '../../shared/ghosts';
+import {
+  buildBotGhostOffsets,
+  buildFeedPreviewGhosts,
+  mergeLeaderboardWithStoredGhosts,
+} from '../../shared/ghosts';
 import { formatMs } from '../../shared/typingEngine';
 import {
   advanceDailyStreak,
@@ -650,23 +654,63 @@ export async function getSoloGhostPack(params: {
 
 export async function getFeedTopGhosts(
   dayKey: string,
-  letterCount: number
+  letterCount: number,
+  soloBoardRows?: readonly LeaderboardRow[] | undefined
 ): Promise<GhostRun[]> {
-  let realRuns: GhostRun[] = [];
-  const raw = await redis.get(REDIS_KEYS.ghostsSolo(dayKey));
+  const lbKey = REDIS_KEYS.lbSolo(dayKey);
+  const ghostsKey = REDIS_KEYS.ghostsSolo(dayKey);
+
+  let storedRealRuns: GhostRun[] = [];
+  const raw = await redis.get(ghostsKey);
   if (raw) {
     try {
       const parsed: unknown = JSON.parse(raw);
       if (Array.isArray(parsed)) {
-        realRuns = (parsed as GhostRun[]).filter(
-          (g) => !g.isBot && Array.isArray(g.offsetsMs) && g.offsetsMs.length > 0
+        storedRealRuns = (parsed as GhostRun[]).filter(
+          (g) => !g.isBot && Array.isArray(g.offsetsMs) && g.offsetsMs.length > 0 && g.totalMs > 0
         );
       }
     } catch {
-      realRuns = [];
+      storedRealRuns = [];
     }
   }
-  return buildFeedPreviewGhosts(realRuns, letterCount, 3);
+
+  let boardRows: LeaderboardRow[] = soloBoardRows ? [...soloBoardRows] : [];
+  if (!soloBoardRows) {
+    const entries = await redis.zRange(lbKey, 0, 2, { by: 'rank', reverse: false });
+    const profiles = await Promise.all(entries.map((e) => getProfile(e.member)));
+    boardRows = entries.map((entry, idx) => {
+      const p = profiles[idx];
+      return {
+        rank: idx + 1,
+        userId: entry.member,
+        username: p?.username ?? entry.member,
+        snoovatarUrl: p?.snoovatarUrl ?? null,
+        countryCode: p?.countryCode ?? 'US',
+        score: Math.floor(entry.score),
+        displayValue: formatMs(Math.floor(entry.score)),
+        rating: p?.rating ?? GAME_CONFIG.defaultElo,
+        rankedWins: p?.rankedWins ?? 0,
+        rankedLosses: p?.rankedLosses ?? 0,
+        isCurrentUser: false,
+      };
+    });
+  }
+
+  // Fallback offsets in case an early board score was recorded before key logs shipped
+  const mergedRealRuns = mergeLeaderboardWithStoredGhosts(storedRealRuns, boardRows, letterCount).map(
+    (g) => ({
+      ...g,
+      offsetsMs:
+        g.offsetsMs.length > 0 ? g.offsetsMs : buildBotGhostOffsets(g.totalMs, letterCount),
+    })
+  );
+
+  const preview = buildFeedPreviewGhosts(mergedRealRuns, letterCount, 3);
+  console.info(
+    `[feed-preview] dayKey=${dayKey} lbKey=${lbKey} ghostsKey=${ghostsKey} lbRows=${boardRows.length} storedGhosts=${storedRealRuns.length} realMerged=${mergedRealRuns.length} preview=${preview.map((g) => `${g.username}:${g.totalMs}ms:bot=${Boolean(g.isBot)}`).join('|')}`
+  );
+  return preview;
 }
 
 export async function incrementHumanWinsBoards(

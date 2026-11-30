@@ -23,7 +23,10 @@ import { BOT_PRESETS } from '../../shared/bots';
 import { formatUtcResetCountdown } from '../../shared/calendar';
 import { getCountryByCode } from '../../shared/countries';
 import { formatPlacementLabel, getTierInfo, isPlaced } from '../../shared/elo';
-import { buildFeedPreviewGhosts } from '../../shared/ghosts';
+import {
+  buildFeedPreviewGhosts,
+  mergeLeaderboardWithStoredGhosts,
+} from '../../shared/ghosts';
 import { SEQUENCE_LABELS } from '../../shared/sequences';
 import type {
   BotPreset,
@@ -109,7 +112,15 @@ export function HomeView({
   const placed = isPlaced(rankedPlayed);
   const tierInfo = getTierInfo(elo);
   const playerCountry = getCountryByCode(profile?.countryCode);
-  const previewGhosts = buildFeedPreviewGhosts(init.topGhosts, daily.solo.letterCount, 3);
+  const previewGhosts = buildFeedPreviewGhosts(
+    mergeLeaderboardWithStoredGhosts(
+      init.topGhosts,
+      init.boards['today-solo'].rows,
+      daily.solo.letterCount
+    ),
+    daily.solo.letterCount,
+    3
+  );
   const top3Solo = init.boards['today-solo'].rows.slice(0, 3);
   const top3Duel = init.boards['today-1v1'].rows.slice(0, 3);
 
@@ -419,7 +430,7 @@ export function HomeView({
 
             {/* Desktop Lower Fill: Live Ghost Preview + Today's Top 3 (Solo & 1v1) */}
             <div className="hidden sm:flex sm:flex-col sm:gap-4">
-              <LiveGhostPreviewStrip ghosts={previewGhosts} />
+              <LiveGhostPreviewStrip ghosts={previewGhosts} limitMs={daily.solo.limitMs} />
 
               <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
                 <div className="card space-y-2.5 rounded-2xl p-4">

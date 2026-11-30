@@ -1,6 +1,6 @@
 import { BOT_PRESETS } from './bots';
 import { GAME_CONFIG } from './config';
-import type { GhostRun, KeyLogEntry } from './types';
+import type { GhostRun, KeyLogEntry, LeaderboardRow } from './types';
 
 export function extractOffsetsFromKeyLog(keyLog: readonly KeyLogEntry[]): number[] {
   const offsets: number[] = [];
@@ -108,6 +108,89 @@ export function buildBotGhostOffsets(
   return out;
 }
 
+export function scaleGhostOffsets(
+  offsetsMs: readonly number[],
+  targetTotalMs: number,
+  letterCount: number
+): number[] {
+  const safeTarget = Math.max(1, Math.round(targetTotalMs));
+  if (offsetsMs.length === 0) {
+    return buildBotGhostOffsets(safeTarget, letterCount);
+  }
+  const last = offsetsMs[offsetsMs.length - 1] ?? 0;
+  if (last <= 0) {
+    return buildBotGhostOffsets(safeTarget, letterCount);
+  }
+  if (offsetsMs.length === letterCount && Math.abs(last - safeTarget) <= 2) {
+    return [...offsetsMs];
+  }
+  if (offsetsMs.length === letterCount) {
+    const ratio = safeTarget / last;
+    return offsetsMs.map((t, i) =>
+      i === offsetsMs.length - 1 ? safeTarget : Math.max(1, Math.round(t * ratio))
+    );
+  }
+  return buildBotGhostOffsets(safeTarget, letterCount);
+}
+
+/**
+ * Combines stored solo key logs (`ghosts:solo:{dayKey}`) with today's official
+ * leaderboard (`lb:solo:{dayKey}`) so any verified leaderboard run always shows
+ * in the preview even if its run pre-dated key-log persistence, while preserving
+ * exact key-log offsets whenever available.
+ */
+export function mergeLeaderboardWithStoredGhosts(
+  storedRuns: readonly GhostRun[],
+  boardRows: readonly LeaderboardRow[],
+  letterCount: number
+): GhostRun[] {
+  const validStored = storedRuns.filter(
+    (g) => !g.isBot && Array.isArray(g.offsetsMs) && g.offsetsMs.length > 0 && g.totalMs > 0
+  );
+  const byUser = new Map<string, GhostRun>();
+  for (const g of validStored) {
+    const prev = byUser.get(g.userId);
+    if (!prev || g.totalMs < prev.totalMs) {
+      byUser.set(g.userId, g);
+    }
+  }
+
+  const merged: GhostRun[] = [];
+  const includedIds = new Set<string>();
+
+  for (const row of boardRows) {
+    if (!row.userId || row.score <= 0) continue;
+    const stored = byUser.get(row.userId);
+    const totalMs = Math.round(row.score);
+    const offsetsMs = stored
+      ? scaleGhostOffsets(stored.offsetsMs, totalMs, letterCount)
+      : buildBotGhostOffsets(totalMs, letterCount);
+
+    merged.push({
+      userId: row.userId,
+      username: row.username,
+      snoovatarUrl: row.snoovatarUrl ?? stored?.snoovatarUrl ?? null,
+      totalMs,
+      offsetsMs,
+    });
+    includedIds.add(row.userId);
+  }
+
+  for (const g of validStored) {
+    if (includedIds.has(g.userId)) continue;
+    merged.push({
+      userId: g.userId,
+      username: g.username,
+      snoovatarUrl: g.snoovatarUrl,
+      totalMs: Math.round(g.totalMs),
+      offsetsMs: scaleGhostOffsets(g.offsetsMs, g.totalMs, letterCount),
+    });
+    includedIds.add(g.userId);
+  }
+
+  return merged.sort((a, b) => a.totalMs - b.totalMs);
+}
+
 /**
  * Builds up to 3 lanes for the live feed & desktop preview:
  * uses real stored runs first sorted fastest->slowest, and only fills
@@ -139,9 +222,10 @@ export function buildFeedPreviewGhosts(
   while (out.length < maxLanes && botIdx < botPool.length) {
     const preset = botPool[botIdx]!;
     const scaledMs = Math.round((preset.targetMs / GAME_CONFIG.alphabetLength) * letterCount);
+    const botGapMs = botIdx === 0 ? 1950 : botIdx === 1 ? 4850 : 7200;
     const botMs =
       normalizedReal.length > 0
-        ? Math.max(scaledMs, slowestRealMs + (botIdx + 1) * 1100)
+        ? Math.max(scaledMs, slowestRealMs + botGapMs)
         : scaledMs;
 
     out.push({
