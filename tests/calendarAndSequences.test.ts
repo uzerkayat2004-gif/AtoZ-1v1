@@ -92,9 +92,13 @@ describe('Seeded sequences and daily calendar math', () => {
     expect(getYesterdayDayKey('2026-12-01')).toBe('2026-11-30');
     expect(formatUtcPostDate('2026-11-05')).toBe('Nov 5, 2026');
 
-    const meta = getDailyMetadata('2026-11-29');
-    expect(meta.postTitle).toContain('AtoZ Daily: ');
-    expect(meta.postTitle).toContain('Nov 29, 2026');
+    const meta = getDailyMetadata('2026-11-29', 7);
+    expect(meta.postTitle).toContain('AtoZ Day 7: ');
+    expect(meta.postTitle).toContain(meta.trollLine);
+    expect(meta.postTitle).toContain(`• ${meta.solo.name} + ${meta.duel.name}`);
+    expect(meta.postTitle.length).toBeLessThanOrEqual(300);
+    expect(meta.postTitle).not.toContain('Nov 29');
+    expect(meta.formattedDate).toBe('Nov 29, 2026');
   });
 
   it('formats live UTC reset countdown in hours and minutes', () => {

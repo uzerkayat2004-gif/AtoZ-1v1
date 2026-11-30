@@ -6,6 +6,7 @@ import {
 } from '../../shared/bots';
 import { getDuelChallengeForDay, getUtcDayKey } from '../../shared/calendar';
 import {
+  ELO_CONFIG,
   FRIEND_ROOM_CONFIG,
   GAME_CONFIG,
   LIVE_MATCH_CONFIG,
@@ -13,6 +14,7 @@ import {
   getMatchRealtimeChannel,
   getUserRealtimeChannel,
 } from '../../shared/config';
+import { createInitialReadyState } from '../../shared/readyStateMachine';
 import { generateSequence, getDailyDuelRoundSequence } from '../../shared/sequences';
 import type {
   BotRoundSchedule,
@@ -23,7 +25,7 @@ import type {
   QueueType,
   SequenceMode,
 } from '../../shared/types';
-import { REDIS_KEYS, createRandomId } from './redisStore';
+import { REDIS_KEYS, createRandomId, getOrCreateProfile } from './redisStore';
 
 type QueueMeta = QueueParticipant & {
   queue: QueueType;
@@ -41,7 +43,7 @@ function getAllowedEloGap(waitedMs: number): number {
   return 100;
 }
 
-function buildInitialMatchState(params: {
+export function buildInitialMatchState(params: {
   matchId: string;
   dayKey: string;
   mode: MatchState['mode'];
@@ -87,6 +89,13 @@ function buildInitialMatchState(params: {
   const p0 = params.players[0];
   const p1 = params.players[1];
 
+  const readyInit = createInitialReadyState({
+    playerIds: [p0.userId, p1.userId],
+    botUserIds: p1.isBot ? [p1.userId] : [],
+    nowMs,
+    readyTimeoutMs: LIVE_MATCH_CONFIG.readyTimeoutMs,
+  });
+
   const botSchedules: Record<number, BotRoundSchedule> | undefined = p1.isBot
     ? {
         1: generateSmartBotRoundSchedule({
@@ -111,15 +120,17 @@ function buildInitialMatchState(params: {
     runs,
     letterCount,
     roundLimitMs,
-    status: 'countdown',
+    status: readyInit.status,
     players: [p0, p1],
     playerIds: [p0.userId, p1.userId],
+    readyBy: readyInit.readyBy,
+    readyDeadlineAt: readyInit.readyDeadlineAt,
     scores: {
       [p0.userId]: 0,
       [p1.userId]: 0,
     },
     currentRound: 1,
-    roundStartAt: nowMs + LIVE_MATCH_CONFIG.countdownMs,
+    roundStartAt: 0,
     roundSeed,
     sequence,
     submissions: {},
@@ -149,15 +160,6 @@ async function broadcastMatchFound(match: MatchState): Promise<void> {
     realtime.send(matchChannel, {
       type: 'match_found',
       match,
-    }),
-    realtime.send(matchChannel, {
-      type: 'round_ready',
-      matchId: match.matchId,
-      round: match.currentRound,
-      sequence: match.sequence,
-      serverStartAt: match.roundStartAt,
-      roundLimitMs: match.roundLimitMs,
-      runs: match.runs,
     }),
   ];
 
@@ -273,6 +275,7 @@ async function tryPairHuman(selfMeta: QueueMeta, nowMs: number): Promise<MatchSt
 
     const execResult = await txn.exec();
     if (execResult) {
+      await redis.zAdd(REDIS_KEYS.activeMatches, { member: matchId, score: nowMs });
       await broadcastMatchFound(match);
       return match;
     }
@@ -306,24 +309,28 @@ async function spawnSmartBotMatch(selfMeta: QueueMeta, nowMs: number): Promise<M
 
   const matchId = createRandomId('m');
   const basisPerLetter = computeSmartBotMsPerLetter(selfMeta.recentTimes ?? []);
-  const estimatedElo = Math.max(
-    750,
-    Math.min(2050, Math.round(1000 + (6300 - basisPerLetter * 26) * 0.28))
-  );
+  const estimatedElo =
+    selfMeta.queue === 'ranked'
+      ? selfMeta.rating
+      : Math.max(750, Math.min(2050, Math.round(1000 + (6300 - basisPerLetter * 26) * 0.28)));
   const botParticipant: QueueParticipant = {
     userId: `bot-smart-${matchId}`,
     username: pickSmartBotName(matchId),
     snoovatarUrl: null,
+    countryCode: selfMeta.countryCode,
     rating: estimatedElo,
     isBot: true,
   };
+
+  const unrankedCutoff =
+    selfMeta.queue === 'ranked' && selfMeta.rating >= ELO_CONFIG.botCutoffElo;
 
   const match = buildInitialMatchState({
     matchId,
     dayKey: selfMeta.dayKey,
     mode: selfMeta.queue === 'ranked' ? 'ranked' : 'duel-daily',
     queueOrigin: selfMeta.queue,
-    unrankedBotFallback: selfMeta.queue === 'ranked',
+    unrankedBotFallback: unrankedCutoff,
     players: [selfMeta, botParticipant],
     nowMs,
   });
@@ -338,6 +345,7 @@ async function spawnSmartBotMatch(selfMeta: QueueMeta, nowMs: number): Promise<M
   const execRes = await txn.exec();
   if (!execRes) return null;
 
+  await redis.zAdd(REDIS_KEYS.activeMatches, { member: matchId, score: nowMs });
   await broadcastMatchFound(match);
   return match;
 }
@@ -355,12 +363,19 @@ export async function joinMatchmakingQueue(
     const rawMatch = await redis.get(REDIS_KEYS.match(existingMatchId));
     if (rawMatch) {
       const m = JSON.parse(rawMatch) as MatchState;
-      if (m.status !== 'finished') {
+      if (m.status !== 'finished' && m.status !== 'cancelled') {
         return { status: 'matched', queue, waitedMs: 0, match: m };
       }
     }
     await redis.del(REDIS_KEYS.userMatch(participant.userId));
   }
+
+  // Also refresh latest rating / recentTimes cleanly
+  await getOrCreateProfile({
+    userId: participant.userId,
+    username: participant.username,
+    snoovatarUrl: participant.snoovatarUrl,
+  });
 
   const meta: QueueMeta = {
     ...participant,
@@ -392,7 +407,7 @@ export async function pollQueueStatus(userId: string): Promise<QueueStatusRespon
     const rawMatch = await redis.get(REDIS_KEYS.match(existingMatchId));
     if (rawMatch) {
       const match = JSON.parse(rawMatch) as MatchState;
-      if (match.status !== 'finished') {
+      if (match.status !== 'finished' && match.status !== 'cancelled') {
         return {
           status: 'matched',
           queue: match.queueOrigin === 'friend' ? null : match.queueOrigin,
@@ -421,7 +436,15 @@ export async function pollQueueStatus(userId: string): Promise<QueueStatusRespon
   }
 
   const waitedMs = Math.max(0, nowMs - meta.joinedAt);
-  if (waitedMs >= MATCHMAKING_CONFIG.botFallbackWaitMs) {
+  if (meta.queue === 'ranked') {
+    if (waitedMs >= MATCHMAKING_CONFIG.rankedBotOfferWaitMs) {
+      return {
+        status: 'bot-available',
+        queue: meta.queue,
+        waitedMs,
+      };
+    }
+  } else if (waitedMs >= MATCHMAKING_CONFIG.botFallbackWaitMs) {
     const botMatch = await spawnSmartBotMatch(meta, nowMs);
     if (botMatch) {
       return {
@@ -438,6 +461,22 @@ export async function pollQueueStatus(userId: string): Promise<QueueStatusRespon
     queue: meta.queue,
     waitedMs,
   };
+}
+
+export async function acceptOfferedBotMatch(userId: string): Promise<MatchState | null> {
+  const nowMs = Date.now();
+  const rawMeta = await redis.get(REDIS_KEYS.queueMeta(userId));
+  if (!rawMeta) return null;
+  const meta = JSON.parse(rawMeta) as QueueMeta;
+  const waitedMs = Math.max(0, nowMs - meta.joinedAt);
+  const threshold =
+    meta.queue === 'ranked'
+      ? MATCHMAKING_CONFIG.rankedBotOfferWaitMs
+      : MATCHMAKING_CONFIG.botFallbackWaitMs;
+  if (waitedMs < threshold - 1000) {
+    return null;
+  }
+  return spawnSmartBotMatch(meta, nowMs);
 }
 
 export async function leaveMatchmakingQueue(userId: string): Promise<void> {
@@ -567,6 +606,7 @@ export async function joinFriendRoom(
     return { ok: false, error: 'Room state changed. Try joining again.' };
   }
 
+  await redis.zAdd(REDIS_KEYS.activeMatches, { member: matchId, score: nowMs });
   await Promise.all([
     broadcastMatchFound(match),
     realtime.send(getUserRealtimeChannel(room.host.userId), {

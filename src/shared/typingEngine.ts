@@ -4,7 +4,7 @@ import type { KeyLogEntry } from './types';
 export const MISTAKE_STUN_MS = ANTI_CHEAT_CONFIG.mistakeStunMs;
 export const FALSE_START_STUN_MS = ANTI_CHEAT_CONFIG.falseStartStunMs;
 
-export type RoundPhase = 'countdown' | 'racing' | 'finished';
+export type RoundPhase = 'ready' | 'countdown' | 'racing' | 'finished';
 
 export type TypingState = {
   sequence: string[];
@@ -49,7 +49,7 @@ export function beginRace(state: TypingState, nowMs: number): TypingState {
     ...state,
     phase: 'racing',
     startTimeMs: nowMs,
-    stunnedUntilMs: state.falseStarted ? nowMs + FALSE_START_STUN_MS : 0,
+    stunnedUntilMs: 0,
   };
 }
 
@@ -82,22 +82,8 @@ export function processTypingKey(
   const letter = extractLetter(rawKey);
   if (!letter) return { type: 'ignored' };
 
-  if (state.phase === 'finished') {
+  if (state.phase === 'ready' || state.phase === 'countdown' || state.phase === 'finished') {
     return { type: 'ignored' };
-  }
-
-  if (state.phase === 'countdown') {
-    if (state.falseStarted) {
-      return { type: 'ignored' };
-    }
-    return {
-      type: 'false-start',
-      state: {
-        ...state,
-        falseStarted: true,
-        mistakes: state.mistakes + 1,
-      },
-    };
   }
 
   if (nowMs < state.stunnedUntilMs) {

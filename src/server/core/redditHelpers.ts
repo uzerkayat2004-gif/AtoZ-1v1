@@ -257,6 +257,7 @@ export async function clearChampionsFlairForDay(yesterdayKey: string): Promise<v
 export async function submitDailyShareComment(params: {
   postId: string;
   username: string;
+  postNumber?: number | undefined;
   challengeName: string;
   timeMs: number;
   rank: number | null;
@@ -265,7 +266,8 @@ export async function submitDailyShareComment(params: {
 }): Promise<{ postedAs: 'USER' | 'APP'; commentText: string }> {
   const rankPart = params.rank !== null ? `, #${params.rank} today` : '';
   const streakPart = params.streak > 0 ? `, 🔥 ${params.streak}-day streak` : '';
-  const core = `⚡ AtoZ Daily, ${params.challengeName}: ${formatMs(params.timeMs)}${rankPart}${streakPart}`;
+  const dayLabel = params.postNumber ? `AtoZ Day ${params.postNumber}` : 'AtoZ Daily';
+  const core = `⚡ ${dayLabel}, ${params.challengeName}: ${formatMs(params.timeMs)}${rankPart}${streakPart}`;
   const candidateId = params.postId.startsWith('t3_') ? params.postId : `t3_${params.postId}`;
   if (!isT3(candidateId)) {
     throw new Error(`Invalid target postId: ${params.postId}`);

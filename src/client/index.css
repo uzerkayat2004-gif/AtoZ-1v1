@@ -689,3 +689,46 @@ html.dark {
 .animate-key-shake {
   animation: key-shake 0.16s ease-in-out;
 }
+
+@keyframes pb-shake {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  15% { transform: translate3d(-4px, 2px, 0); }
+  30% { transform: translate3d(4px, -2px, 0); }
+  45% { transform: translate3d(-3px, -1px, 0); }
+  60% { transform: translate3d(3px, 2px, 0); }
+  75% { transform: translate3d(-2px, 1px, 0); }
+}
+
+.animate-pb-shake {
+  animation: pb-shake 0.42s cubic-bezier(0.36, 0.07, 0.19, 0.97);
+}
+
+@keyframes elo-drop-shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-6px); }
+  45% { transform: translateX(5px); }
+  70% { transform: translateX(-3px); }
+}
+
+.animate-elo-shake {
+  animation: elo-drop-shake 0.36s ease-in-out;
+}
+
+@keyframes combo-flame-pop {
+  0% { transform: scale(0.92); }
+  50% { transform: scale(1.06); }
+  100% { transform: scale(1); }
+}
+
+.animate-combo-flame {
+  animation: combo-flame-pop 0.45s ease-in-out infinite alternate;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-key-shake,
+  .animate-pb-shake,
+  .animate-elo-shake,
+  .animate-combo-flame {
+    animation: none !important;
+  }
+}

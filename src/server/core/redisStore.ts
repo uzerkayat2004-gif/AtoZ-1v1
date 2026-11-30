@@ -1,10 +1,16 @@
 import { context, reddit, redis } from '@devvit/web/server';
+import { BOT_PRESETS } from '../../shared/bots';
 import {
   ANTI_CHEAT_CONFIG,
   BOARD_CONFIG,
+  COUNTRY_CONFIG,
+  ELO_CONFIG,
   GAME_CONFIG,
   LIVE_MATCH_CONFIG,
 } from '../../shared/config';
+import { getCountryByCode, isValidCountryCode } from '../../shared/countries';
+import { computeInactivityDecay } from '../../shared/elo';
+import { buildBotGhostOffsets } from '../../shared/ghosts';
 import { formatMs } from '../../shared/typingEngine';
 import {
   advanceDailyStreak,
@@ -15,10 +21,13 @@ import type {
   BoardTabId,
   DuelDailyStatus,
   FlaggedRunRecord,
+  GhostRun,
   LeaderboardResponse,
   LeaderboardRow,
   PlayerProfile,
   QueueType,
+  RankedStanding,
+  RankingScope,
   SoloStatus,
 } from '../../shared/types';
 
@@ -32,11 +41,21 @@ export const REDIS_KEYS = {
   winsDay: (dayKey: string) => `wins:day:${dayKey}`,
   winsMonth: (monthKey: string) => `wins:month:${monthKey}`,
   lbRating: 'lb:rating',
+  rankWorld: 'rank:world',
+  rankCont: (contCode: string) => `rank:cont:${contCode.toUpperCase()}`,
+  rankCountry: (countryCode: string) => `rank:cc:${countryCode.toUpperCase()}`,
   lbSprint: 'lb:sprint',
+  postNumberCounter: 'daily:postCount',
+  dayPostNumber: (dayKey: string) => `daily:dayNumber:${dayKey}`,
   dailyPost: (dayKey: string) => `daily:${dayKey}:postId`,
   postDay: (postId: string) => `post:${postId}:dayKey`,
   champions: (dayKey: string) => `daily:champions:${dayKey}`,
   appFlair: (userId: string) => `flair:appSet:${userId}`,
+  ghostsSolo: (dayKey: string) => `ghosts:solo:${dayKey}`,
+  ghostsSprint: 'ghosts:sprint',
+  racedToday: (dayKey: string) => `raced:day:${dayKey}`,
+  activeMatches: 'matches:active',
+  emoteCooldown: (matchId: string, userId: string) => `emote:cd:${matchId}:${userId}`,
   race: (raceId: string) => `race:${raceId}`,
   rateStart: (userId: string, bucket: number) => `ratelimit:starts:${userId}:${bucket}`,
   queue: (queue: QueueType, dayKey: string) =>
@@ -87,7 +106,56 @@ function parseRecentTimes(raw: string | undefined): number[] {
   }
 }
 
-export async function getProfile(userId: string): Promise<PlayerProfile | null> {
+function parsePbOffsets(raw: string | undefined): number[] | null {
+  if (!raw) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return null;
+    const nums = parsed.filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0);
+    return nums.length > 0 ? nums : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseLetterStats(raw: string | undefined): Record<string, { totalMs: number; count: number }> {
+  if (!raw) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return {};
+    const out: Record<string, { totalMs: number; count: number }> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (v && typeof v === 'object') {
+        const rec = v as Record<string, unknown>;
+        if (typeof rec['totalMs'] === 'number' && typeof rec['count'] === 'number' && rec['count'] > 0) {
+          out[k] = { totalMs: rec['totalMs'], count: rec['count'] };
+        }
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export async function syncUserGeoSortedSets(
+  userId: string,
+  rating: number,
+  countryCode: string
+): Promise<void> {
+  const country = getCountryByCode(countryCode);
+  await Promise.all([
+    redis.zAdd(REDIS_KEYS.lbRating, { member: userId, score: rating }),
+    redis.zAdd(REDIS_KEYS.rankWorld, { member: userId, score: rating }),
+    redis.zAdd(REDIS_KEYS.rankCont(country.continentCode), { member: userId, score: rating }),
+    redis.zAdd(REDIS_KEYS.rankCountry(country.code), { member: userId, score: rating }),
+  ]);
+}
+
+export async function getProfile(
+  userId: string,
+  nowMs: number = Date.now()
+): Promise<PlayerProfile | null> {
   const raw = await redis.hGetAll(REDIS_KEYS.profile(userId));
   if (!raw || Object.keys(raw).length === 0) {
     return null;
@@ -95,19 +163,50 @@ export async function getProfile(userId: string): Promise<PlayerProfile | null> 
 
   const sprintRaw = raw['sprintPbMs'];
   const sprintParsed = sprintRaw ? Number.parseInt(sprintRaw, 10) : Number.NaN;
+  const rawCc = raw['countryCode'];
+  const country = getCountryByCode(rawCc);
+  const countryUpdatedAt = parseIntOrDefault(raw['countryUpdatedAt'], 0);
+
+  let rating = parseIntOrDefault(raw['rating'], ELO_CONFIG.startingElo);
+  const lastRankedAt = parseIntOrDefault(raw['lastRankedAt'], 0);
+  const lastDecayAt = parseIntOrDefault(raw['lastDecayAt'], 0);
+
+  if (rating > ELO_CONFIG.decayThresholdElo && lastRankedAt > 0) {
+    const decayRes = computeInactivityDecay({
+      rating,
+      lastRankedAt,
+      lastDecayAt,
+      nowMs,
+    });
+    if (decayRes.appliedDecay > 0) {
+      rating = decayRes.decayedRating;
+      await redis.hSet(REDIS_KEYS.profile(userId), {
+        rating: String(rating),
+        lastDecayAt: String(decayRes.nextLastDecayAt),
+      });
+      await syncUserGeoSortedSets(userId, rating, country.code);
+    }
+  }
 
   return {
     userId,
     username: raw['username'] ?? 'Player',
     snoovatarUrl: raw['snoovatarUrl'] ? raw['snoovatarUrl'] : null,
-    rating: parseIntOrDefault(raw['rating'], GAME_CONFIG.defaultElo),
+    countryCode: country.code,
+    countryUpdatedAt,
+    countryChosen: countryUpdatedAt > 0,
+    rating,
     rankedWins: parseIntOrDefault(raw['rankedWins'], 0),
     rankedLosses: parseIntOrDefault(raw['rankedLosses'], 0),
+    rankedWinStreak: parseIntOrDefault(raw['rankedWinStreak'], 0),
+    lastRankedAt,
     sprintPbMs: Number.isFinite(sprintParsed) && sprintParsed > 0 ? sprintParsed : null,
+    pbOffsetsMs: parsePbOffsets(raw['pbOffsetsMs']),
     recentTimes: parseRecentTimes(raw['recentTimes']),
     streak: parseIntOrDefault(raw['streak'], 0),
     bestStreak: parseIntOrDefault(raw['bestStreak'], 0),
     lastStreakDay: raw['lastStreakDay'] ? raw['lastStreakDay'] : null,
+    letterStats: parseLetterStats(raw['letterStats']),
     createdAt: parseIntOrDefault(raw['createdAt'], Date.now()),
   };
 }
@@ -122,18 +221,26 @@ export async function getOrCreateProfile(params: {
   const nowMs = Date.now();
 
   if (!existing) {
+    const defaultCountry = getCountryByCode('US');
     const profile: PlayerProfile = {
       userId: params.userId,
       username: params.username,
       snoovatarUrl: params.snoovatarUrl,
-      rating: GAME_CONFIG.defaultElo,
+      countryCode: defaultCountry.code,
+      countryUpdatedAt: 0,
+      countryChosen: false,
+      rating: ELO_CONFIG.startingElo,
       rankedWins: 0,
       rankedLosses: 0,
+      rankedWinStreak: 0,
+      lastRankedAt: 0,
       sprintPbMs: null,
+      pbOffsetsMs: null,
       recentTimes: [],
       streak: 0,
       bestStreak: 0,
       lastStreakDay: null,
+      letterStats: {},
       createdAt: nowMs,
     };
 
@@ -141,18 +248,25 @@ export async function getOrCreateProfile(params: {
       username: profile.username,
       snoovatarUrl: profile.snoovatarUrl ?? '',
       snoovatarFetchedAt: String(nowMs),
+      countryCode: profile.countryCode,
+      countryUpdatedAt: '0',
       rating: String(profile.rating),
       rankedWins: '0',
       rankedLosses: '0',
+      rankedWinStreak: '0',
+      lastRankedAt: '0',
+      lastDecayAt: '0',
       sprintPbMs: '',
+      pbOffsetsMs: '[]',
       recentTimes: '[]',
       streak: '0',
       bestStreak: '0',
       lastStreakDay: '',
+      letterStats: '{}',
       createdAt: String(nowMs),
     });
 
-    await redis.zAdd(REDIS_KEYS.lbRating, { member: params.userId, score: profile.rating });
+    await syncUserGeoSortedSets(params.userId, profile.rating, profile.countryCode);
     return profile;
   }
 
@@ -171,7 +285,68 @@ export async function getOrCreateProfile(params: {
     await redis.hSet(REDIS_KEYS.profile(params.userId), updates);
   }
 
+  // Ensure existing players from older versions are indexed in regional sorted sets
+  const hasRankWorld = await redis.zScore(REDIS_KEYS.rankWorld, params.userId);
+  if (hasRankWorld === undefined) {
+    await syncUserGeoSortedSets(params.userId, existing.rating, existing.countryCode);
+  }
+
   return existing;
+}
+
+export async function updatePlayerCountry(params: {
+  userId: string;
+  countryCode: string;
+  nowMs?: number | undefined;
+}): Promise<{ ok: true; profile: PlayerProfile } | { ok: false; error: string }> {
+  if (!isValidCountryCode(params.countryCode)) {
+    return { ok: false, error: 'Unsupported country code.' };
+  }
+  const existing = await getProfile(params.userId);
+  if (!existing) {
+    return { ok: false, error: 'Profile not found.' };
+  }
+
+  const nowMs = params.nowMs ?? Date.now();
+  const nextCountry = getCountryByCode(params.countryCode);
+
+  if (
+    existing.countryChosen &&
+    existing.countryCode !== nextCountry.code &&
+    nowMs - existing.countryUpdatedAt < COUNTRY_CONFIG.changeCooldownMs
+  ) {
+    const daysLeft = Math.ceil(
+      (COUNTRY_CONFIG.changeCooldownMs - (nowMs - existing.countryUpdatedAt)) / 86_400_000
+    );
+    return {
+      ok: false,
+      error: `You can change your country again in ${daysLeft} day${daysLeft === 1 ? '' : 's'}.`,
+    };
+  }
+
+  const prevCountry = getCountryByCode(existing.countryCode);
+  if (prevCountry.code !== nextCountry.code) {
+    await Promise.all([
+      prevCountry.continentCode !== nextCountry.continentCode
+        ? redis.zRem(REDIS_KEYS.rankCont(prevCountry.continentCode), [params.userId])
+        : Promise.resolve(0),
+      redis.zRem(REDIS_KEYS.rankCountry(prevCountry.code), [params.userId]),
+    ]);
+  }
+
+  await redis.hSet(REDIS_KEYS.profile(params.userId), {
+    countryCode: nextCountry.code,
+    countryUpdatedAt: String(nowMs),
+  });
+  await syncUserGeoSortedSets(params.userId, existing.rating, nextCountry.code);
+
+  const updated: PlayerProfile = {
+    ...existing,
+    countryCode: nextCountry.code,
+    countryUpdatedAt: nowMs,
+    countryChosen: true,
+  };
+  return { ok: true, profile: updated };
 }
 
 export async function appendNormalizedRecentTime(
@@ -228,11 +403,13 @@ export async function applyDailyCompletionStreak(
 export async function updateRankedRatingAndRecord(
   userId: string,
   newRating: number,
-  won: boolean
+  won: boolean,
+  newWinStreak: number = 0,
+  nowMs: number = Date.now()
 ): Promise<PlayerProfile | null> {
   const profile = await getProfile(userId);
   if (!profile) return null;
-  const clamped = Math.max(100, Math.round(newRating));
+  const clamped = Math.max(0, Math.round(newRating));
   const rankedWins = profile.rankedWins + (won ? 1 : 0);
   const rankedLosses = profile.rankedLosses + (won ? 0 : 1);
 
@@ -240,15 +417,272 @@ export async function updateRankedRatingAndRecord(
     rating: String(clamped),
     rankedWins: String(rankedWins),
     rankedLosses: String(rankedLosses),
+    rankedWinStreak: String(newWinStreak),
+    lastRankedAt: String(nowMs),
+    lastDecayAt: String(nowMs),
   });
-  await redis.zAdd(REDIS_KEYS.lbRating, { member: userId, score: clamped });
+  await syncUserGeoSortedSets(userId, clamped, profile.countryCode);
 
   return {
     ...profile,
     rating: clamped,
     rankedWins,
     rankedLosses,
+    rankedWinStreak: newWinStreak,
+    lastRankedAt: nowMs,
   };
+}
+
+export async function applyRankedDecaySweep(nowMs: number = Date.now()): Promise<number> {
+  const entries = await redis.zRange(REDIS_KEYS.rankWorld, 0, 199, {
+    by: 'rank',
+    reverse: true,
+  });
+  let decayedCount = 0;
+  for (const e of entries) {
+    if (e.score <= ELO_CONFIG.decayThresholdElo) break;
+    const before = await redis.hGetAll(REDIS_KEYS.profile(e.member));
+    const ratingBefore = parseIntOrDefault(before['rating'], 0);
+    // getProfile automatically evaluates and persists inactivity decay
+    const updated = await getProfile(e.member, nowMs);
+    if (updated && updated.rating < ratingBefore) {
+      decayedCount++;
+    }
+  }
+  return decayedCount;
+}
+
+export async function mergePlayerLetterStats(
+  userId: string,
+  deltaStats: Readonly<Record<string, { totalMs: number; count: number }>>
+): Promise<Record<string, { totalMs: number; count: number }>> {
+  const profile = await getProfile(userId);
+  const base = profile ? { ...profile.letterStats } : {};
+  for (const [letter, stat] of Object.entries(deltaStats)) {
+    if (!stat || stat.count <= 0) continue;
+    const prev = base[letter];
+    if (prev) {
+      base[letter] = {
+        totalMs: prev.totalMs + Math.round(stat.totalMs),
+        count: prev.count + stat.count,
+      };
+    } else {
+      base[letter] = {
+        totalMs: Math.round(stat.totalMs),
+        count: stat.count,
+      };
+    }
+  }
+  await redis.hSet(REDIS_KEYS.profile(userId), {
+    letterStats: JSON.stringify(base),
+  });
+  return base;
+}
+
+export async function markPlayerRacedToday(dayKey: string, userId: string): Promise<void> {
+  const key = REDIS_KEYS.racedToday(dayKey);
+  await Promise.all([
+    redis.zAdd(key, { member: userId, score: Date.now() }),
+    redis.expire(key, BOARD_CONFIG.dailyKeyTtlSec),
+  ]);
+}
+
+export async function getFeedActivityStats(dayKey: string): Promise<{
+  racedTodayCount: number;
+  liveDuelsCount: number;
+}> {
+  const nowMs = Date.now();
+  // Prune abandoned live matches older than 20 minutes
+  await redis.zRemRangeByScore(REDIS_KEYS.activeMatches, 0, nowMs - 20 * 60_000);
+  const [racedCard, soloCard, activeCard] = await Promise.all([
+    redis.zCard(REDIS_KEYS.racedToday(dayKey)),
+    redis.zCard(REDIS_KEYS.lbSolo(dayKey)),
+    redis.zCard(REDIS_KEYS.activeMatches),
+  ]);
+  return {
+    racedTodayCount: Math.max(racedCard, soloCard),
+    liveDuelsCount: activeCard,
+  };
+}
+
+export async function recordGhostRun(params: {
+  mode: 'solo-daily' | 'sprint';
+  dayKey: string;
+  userId: string;
+  username: string;
+  snoovatarUrl: string | null;
+  totalMs: number;
+  offsetsMs: number[];
+}): Promise<void> {
+  if (params.offsetsMs.length === 0) return;
+  const key =
+    params.mode === 'solo-daily' ? REDIS_KEYS.ghostsSolo(params.dayKey) : REDIS_KEYS.ghostsSprint;
+  const raw = await redis.get(key);
+  let list: Array<GhostRun & { recordedAt?: number }> = [];
+  if (raw) {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        list = parsed as Array<GhostRun & { recordedAt?: number }>;
+      }
+    } catch {
+      list = [];
+    }
+  }
+
+  const entry: GhostRun & { recordedAt: number } = {
+    userId: params.userId,
+    username: params.username,
+    snoovatarUrl: params.snoovatarUrl,
+    totalMs: Math.round(params.totalMs),
+    offsetsMs: params.offsetsMs,
+    recordedAt: Date.now(),
+  };
+
+  // Replace existing entry for this user only if faster (so top 3 keeps PBs), or update latest timestamp
+  const existing = list.find((g) => g.userId === params.userId);
+  const bestForUser =
+    existing && existing.totalMs <= entry.totalMs
+      ? { ...existing, recordedAt: entry.recordedAt, snoovatarUrl: params.snoovatarUrl }
+      : entry;
+
+  const others = list.filter((g) => g.userId !== params.userId);
+  const combined = [bestForUser, ...others];
+
+  // Keep fastest 15 + most recent 25 unique entries capped at 40
+  const bySpeed = [...combined].sort((a, b) => a.totalMs - b.totalMs).slice(0, 15);
+  const speedIds = new Set(bySpeed.map((g) => g.userId));
+  const byRecent = combined
+    .filter((g) => !speedIds.has(g.userId))
+    .sort((a, b) => (b.recordedAt ?? 0) - (a.recordedAt ?? 0))
+    .slice(0, 25);
+
+  const trimmed = [...bySpeed, ...byRecent];
+  if (params.mode === 'solo-daily') {
+    await redis.set(key, JSON.stringify(trimmed), {
+      expiration: new Date(Date.now() + BOARD_CONFIG.dailyKeyTtlSec * 1000),
+    });
+  } else {
+    await redis.set(key, JSON.stringify(trimmed));
+  }
+}
+
+export async function getSoloGhostPack(params: {
+  mode: 'solo-daily' | 'sprint';
+  dayKey: string;
+  viewer: PlayerProfile;
+  letterCount: number;
+}): Promise<GhostRun[]> {
+  const key =
+    params.mode === 'solo-daily' ? REDIS_KEYS.ghostsSolo(params.dayKey) : REDIS_KEYS.ghostsSprint;
+  const raw = await redis.get(key);
+  let stored: Array<GhostRun & { recordedAt?: number }> = [];
+  if (raw) {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        stored = parsed as Array<GhostRun & { recordedAt?: number }>;
+      }
+    } catch {
+      stored = [];
+    }
+  }
+
+  const compatible = stored.filter(
+    (g) => Array.isArray(g.offsetsMs) && g.offsetsMs.length === params.letterCount
+  );
+
+  const out: GhostRun[] = [];
+  const seen = new Set<string>();
+
+  // 1. Player's own PB ghost if available with matching letter count
+  if (
+    params.viewer.pbOffsetsMs &&
+    params.viewer.pbOffsetsMs.length === params.letterCount
+  ) {
+    const pbTotal = params.viewer.pbOffsetsMs[params.viewer.pbOffsetsMs.length - 1] ?? 0;
+    if (pbTotal > 0) {
+      out.push({
+        userId: `${params.viewer.userId}:pb`,
+        username: `${params.viewer.username} (PB)`,
+        snoovatarUrl: params.viewer.snoovatarUrl,
+        totalMs: pbTotal,
+        offsetsMs: params.viewer.pbOffsetsMs,
+        isOwnPb: true,
+      });
+      seen.add(params.viewer.userId);
+    }
+  }
+
+  // 2. Today's top 3 (sorted by fastest time)
+  const sortedFastest = [...compatible].sort((a, b) => a.totalMs - b.totalMs);
+  for (const g of sortedFastest) {
+    if (seen.has(g.userId)) continue;
+    out.push({
+      userId: g.userId,
+      username: g.username,
+      snoovatarUrl: g.snoovatarUrl,
+      totalMs: g.totalMs,
+      offsetsMs: g.offsetsMs,
+    });
+    seen.add(g.userId);
+    if (out.filter((x) => !x.isOwnPb).length >= 3) break;
+  }
+
+  // 3. Up to 5 recent players on this post
+  const sortedRecent = [...compatible].sort((a, b) => (b.recordedAt ?? 0) - (a.recordedAt ?? 0));
+  let recentAdded = 0;
+  for (const g of sortedRecent) {
+    if (seen.has(g.userId)) continue;
+    out.push({
+      userId: g.userId,
+      username: g.username,
+      snoovatarUrl: g.snoovatarUrl,
+      totalMs: g.totalMs,
+      offsetsMs: g.offsetsMs,
+    });
+    seen.add(g.userId);
+    recentAdded++;
+    if (recentAdded >= 5) break;
+  }
+
+  return out;
+}
+
+export async function getFeedTopGhosts(
+  dayKey: string,
+  letterCount: number
+): Promise<GhostRun[]> {
+  const raw = await redis.get(REDIS_KEYS.ghostsSolo(dayKey));
+  if (raw) {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        const compatible = (parsed as GhostRun[])
+          .filter((g) => Array.isArray(g.offsetsMs) && g.offsetsMs.length > 0)
+          .sort((a, b) => a.totalMs - b.totalMs)
+          .slice(0, 3);
+        if (compatible.length > 0) {
+          return compatible;
+        }
+      }
+    } catch {
+      // Fallback to bot ghosts below
+    }
+  }
+
+  const botSample = [BOT_PRESETS[2]!, BOT_PRESETS[1]!, BOT_PRESETS[0]!];
+  return botSample.map((b) => ({
+    userId: b.id,
+    username: b.name,
+    snoovatarUrl: null,
+    totalMs: Math.round((b.targetMs / GAME_CONFIG.alphabetLength) * letterCount),
+    offsetsMs: buildBotGhostOffsets(
+      Math.round((b.targetMs / GAME_CONFIG.alphabetLength) * letterCount),
+      letterCount
+    ),
+    isBot: true,
+  }));
 }
 
 export async function incrementHumanWinsBoards(
@@ -392,7 +826,8 @@ export async function updateSprintPbIfFaster(
   userId: string,
   timeMs: number,
   unverified: boolean,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  offsetsMs?: number[] | undefined
 ): Promise<{ isNewPb: boolean; pbMs: number | null }> {
   const profile = await getProfile(userId);
   if (unverified) {
@@ -404,9 +839,13 @@ export async function updateSprintPbIfFaster(
     return { isNewPb: false, pbMs: currentPb };
   }
 
-  await redis.hSet(REDIS_KEYS.profile(userId), {
+  const updates: Record<string, string> = {
     sprintPbMs: String(timeMs),
-  });
+  };
+  if (offsetsMs && offsetsMs.length > 0) {
+    updates['pbOffsetsMs'] = JSON.stringify(offsetsMs);
+  }
+  await redis.hSet(REDIS_KEYS.profile(userId), updates);
   await redis.zAdd(REDIS_KEYS.lbSprint, {
     member: userId,
     score: buildTieBreakScore(timeMs, nowMs),
@@ -574,7 +1013,9 @@ export async function getDuelDailyStatus(
 function getBoardConfig(
   tab: BoardTabId,
   dayKey: string,
-  monthKey: string
+  monthKey: string,
+  scope?: RankingScope | undefined,
+  filterCode?: string | undefined
 ): { key: string; reverse: boolean } {
   switch (tab) {
     case 'today-solo':
@@ -585,11 +1026,54 @@ function getBoardConfig(
       return { key: REDIS_KEYS.winsDay(dayKey), reverse: true };
     case 'wins-month':
       return { key: REDIS_KEYS.winsMonth(monthKey), reverse: true };
-    case 'ranked':
-      return { key: REDIS_KEYS.lbRating, reverse: true };
+    case 'ranked': {
+      if (scope === 'continent' && filterCode) {
+        return { key: REDIS_KEYS.rankCont(filterCode), reverse: true };
+      }
+      if (scope === 'country' && filterCode) {
+        return { key: REDIS_KEYS.rankCountry(filterCode), reverse: true };
+      }
+      return { key: REDIS_KEYS.rankWorld, reverse: true };
+    }
     case 'sprint':
       return { key: REDIS_KEYS.lbSprint, reverse: false };
   }
+}
+
+export async function getRankedStanding(profile: PlayerProfile): Promise<RankedStanding> {
+  const country = getCountryByCode(profile.countryCode);
+  const worldKey = REDIS_KEYS.rankWorld;
+  const contKey = REDIS_KEYS.rankCont(country.continentCode);
+  const ccKey = REDIS_KEYS.rankCountry(country.code);
+
+  const [worldRevRank, worldTotal, contRevRank, contTotal, ccRevRank, ccTotal] = await Promise.all([
+    redis.zRank(worldKey, profile.userId),
+    redis.zCard(worldKey),
+    redis.zRank(contKey, profile.userId),
+    redis.zCard(contKey),
+    redis.zRank(ccKey, profile.userId),
+    redis.zCard(ccKey),
+  ]);
+
+  // Note: zRank returns ascending (0-based lowest score); reverse rank = total - ascRank
+  const toDescRank = (asc: number | undefined, total: number): number | null => {
+    if (asc === undefined || total <= 0) return null;
+    return Math.max(1, total - asc);
+  };
+
+  return {
+    worldRank: toDescRank(worldRevRank, worldTotal),
+    worldTotal,
+    continentRank: toDescRank(contRevRank, contTotal),
+    continentTotal: contTotal,
+    countryRank: toDescRank(ccRevRank, ccTotal),
+    countryTotal: ccTotal,
+    continentCode: country.continentCode,
+    continentName: country.continent,
+    countryCode: country.code,
+    countryName: country.name,
+    countryFlag: country.flag,
+  };
 }
 
 function formatBoardValue(tab: BoardTabId, rawScore: number): string {
@@ -614,9 +1098,11 @@ export async function fetchBoard(
   tab: BoardTabId,
   currentUserId: string | null,
   dayKey: string,
-  monthKey: string
+  monthKey: string,
+  scope?: RankingScope | undefined,
+  filterCode?: string | undefined
 ): Promise<LeaderboardResponse> {
-  const cfg = getBoardConfig(tab, dayKey, monthKey);
+  const cfg = getBoardConfig(tab, dayKey, monthKey, scope, filterCode);
   const [entries, totalPlayers] = await Promise.all([
     redis.zRange(cfg.key, 0, BOARD_CONFIG.topLimit - 1, {
       by: 'rank',
@@ -678,9 +1164,12 @@ export async function fetchBoard(
       userId: entry.member,
       username: p?.username ?? entry.member,
       snoovatarUrl: p?.snoovatarUrl ?? null,
+      countryCode: p?.countryCode ?? 'US',
       score: Math.floor(entry.score),
       displayValue: formatBoardValue(tab, entry.score),
       rating: p?.rating ?? GAME_CONFIG.defaultElo,
+      rankedWins: p?.rankedWins ?? 0,
+      rankedLosses: p?.rankedLosses ?? 0,
       isCurrentUser: currentUserId !== null && entry.member === currentUserId,
     };
   });
@@ -701,9 +1190,12 @@ export async function fetchBoard(
         userId: currentUserId,
         username: p?.username ?? 'You',
         snoovatarUrl: p?.snoovatarUrl ?? null,
+        countryCode: p?.countryCode ?? 'US',
         score: Math.floor(rawScore),
         displayValue: formatBoardValue(tab, rawScore),
         rating: p?.rating ?? GAME_CONFIG.defaultElo,
+        rankedWins: p?.rankedWins ?? 0,
+        rankedLosses: p?.rankedLosses ?? 0,
         isCurrentUser: true,
       };
     }
@@ -713,6 +1205,8 @@ export async function fetchBoard(
     tab,
     dayKey,
     monthKey,
+    scope,
+    filterCode,
     rows,
     totalPlayers,
     currentUserRow,
@@ -749,7 +1243,7 @@ export type StoredRaceToken = {
   mode: 'solo-daily' | 'sprint';
   dayKey: string;
   sequence: string[];
-  serverStartAt: number;
+  serverStartAt: number | null;
   limitMs: number | null;
   runs: number;
   isPractice: boolean;
@@ -779,14 +1273,13 @@ export async function issueRaceToken(params: {
   }
 
   const raceId = createRandomId('race');
-  const serverStartAt = nowMs + LIVE_MATCH_CONFIG.countdownMs;
   const token: StoredRaceToken = {
     raceId,
     userId: params.userId,
     mode: params.mode,
     dayKey: params.dayKey,
     sequence: params.sequence,
-    serverStartAt,
+    serverStartAt: null,
     limitMs: params.limitMs,
     runs: params.runs,
     isPractice: params.isPractice,
@@ -801,13 +1294,10 @@ export async function issueRaceToken(params: {
   return { allowed: true, token };
 }
 
-/**
- * Atomically verifies and consumes a single-use raceId using Redis WATCH/MULTI/EXEC.
- */
-export async function consumeRaceToken(
+export async function triggerSoloRaceCountdown(
   raceId: string,
   userId: string
-): Promise<StoredRaceToken | null> {
+): Promise<{ serverStartAt: number } | null> {
   const key = REDIS_KEYS.race(raceId);
   for (let attempt = 0; attempt < 3; attempt++) {
     const txn = await redis.watch(key);
@@ -830,6 +1320,55 @@ export async function consumeRaceToken(
       return null;
     }
 
+    if (parsed.serverStartAt !== null) {
+      await txn.unwatch();
+      return { serverStartAt: parsed.serverStartAt };
+    }
+
+    const nowMs = Date.now();
+    const serverStartAt = nowMs + LIVE_MATCH_CONFIG.countdownMs;
+    const updated: StoredRaceToken = { ...parsed, serverStartAt };
+    await txn.multi();
+    await txn.set(key, JSON.stringify(updated), {
+      expiration: new Date(nowMs + ANTI_CHEAT_CONFIG.raceTokenTtlSec * 1000),
+    });
+    const execRes = await txn.exec();
+    if (execRes) {
+      return { serverStartAt };
+    }
+  }
+  return null;
+}
+
+/**
+ * Atomically verifies and consumes a single-use raceId using Redis WATCH/MULTI/EXEC.
+ */
+export async function consumeRaceToken(
+  raceId: string,
+  userId: string
+): Promise<(StoredRaceToken & { serverStartAt: number }) | null> {
+  const key = REDIS_KEYS.race(raceId);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const txn = await redis.watch(key);
+    const raw = await redis.get(key);
+    if (!raw) {
+      await txn.unwatch();
+      return null;
+    }
+
+    let parsed: StoredRaceToken;
+    try {
+      parsed = JSON.parse(raw) as StoredRaceToken;
+    } catch {
+      await txn.unwatch();
+      return null;
+    }
+
+    if (parsed.used || parsed.userId !== userId || parsed.serverStartAt === null) {
+      await txn.unwatch();
+      return null;
+    }
+
     const markedUsed: StoredRaceToken = { ...parsed, used: true };
     await txn.multi();
     await txn.set(key, JSON.stringify(markedUsed), {
@@ -837,7 +1376,7 @@ export async function consumeRaceToken(
     });
     const result = await txn.exec();
     if (result) {
-      return parsed;
+      return { ...parsed, serverStartAt: parsed.serverStartAt };
     }
   }
   return null;

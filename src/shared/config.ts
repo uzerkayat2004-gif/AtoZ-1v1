@@ -78,13 +78,39 @@ export const DUEL_DAILY_CONFIG = {
 export const MATCHMAKING_CONFIG = {
   gapSchedule: [
     { elapsedMs: 0, maxEloGap: 100 },
-    { elapsedMs: 3000, maxEloGap: 200 },
-    { elapsedMs: 6000, maxEloGap: 400 },
-    { elapsedMs: 8000, maxEloGap: Number.POSITIVE_INFINITY },
+    { elapsedMs: 5000, maxEloGap: 200 },
+    { elapsedMs: 10000, maxEloGap: 400 },
+    { elapsedMs: 15000, maxEloGap: Number.POSITIVE_INFINITY },
   ] as const,
-  pollIntervalMs: 1500,
+  pollIntervalMs: 1200,
   botFallbackWaitMs: 10000,
+  rankedBotOfferWaitMs: 20000,
   staleQueueEntryMs: 60000,
+} as const;
+
+export const ELO_CONFIG = {
+  startingElo: 1000,
+  placementMatches: 5,
+  placementK: 40,
+  standardKLow: 32,
+  standardKMid: 24,
+  standardKHigh: 16,
+  midThreshold: 1500,
+  highThreshold: 1900,
+  minDelta: 5,
+  sweepBonus: 3,
+  streakThreshold: 3,
+  streakStepBonus: 2,
+  streakMaxBonus: 6,
+  botCutoffElo: 1500,
+  decayThresholdElo: 1700,
+  decayFloorElo: 1700,
+  decayInactiveDays: 7,
+  decayPerDay: 10,
+} as const;
+
+export const COUNTRY_CONFIG = {
+  changeCooldownMs: 30 * 86400 * 1000,
 } as const;
 
 export const SMART_BOT_CONFIG = {
@@ -100,9 +126,17 @@ export const SMART_BOT_CONFIG = {
   reactionDelayMaxMs: 320,
 } as const;
 
+import type { MatchEmote } from './types';
+
+export const MATCH_EMOTES: readonly MatchEmote[] = ['😂', '🔥', '😤', '👋'] as const;
+
 export const LIVE_MATCH_CONFIG = {
-  countdownMs: 3500,
+  readyTimeoutMs: 30000,
+  readyCountdownMs: 5000,
+  countdownMs: 3000,
   nextRoundDelayMs: 3000,
+  rematchWindowMs: 10000,
+  emoteCooldownMs: 2000,
   progressThrottleMs: 100,
   heartbeatIntervalMs: 2000,
   roundDisconnectLoseMs: 10000,

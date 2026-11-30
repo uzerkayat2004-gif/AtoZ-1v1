@@ -117,7 +117,7 @@ export function MechanicalKeyboard3D({
         {isTarget && !stunned && (
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute -top-1 right-1 h-2 w-2 animate-ping rounded-full bg-amber-300"
+            className="pointer-events-none absolute -top-1 right-1 h-2 w-2 animate-ping motion-reduce:hidden rounded-full bg-amber-300"
           />
         )}
       </motion.button>
@@ -236,12 +236,12 @@ export function MechanicalKeyboard3D({
               type="button"
               tabIndex={-1}
               onClick={onSpaceClick}
-              className="mech-cap flex h-9 flex-1 cursor-pointer items-center justify-center font-mono text-[11px] font-bold tracking-wider text-slate-500 transition hover:text-accent active:translate-y-0.5 dark:text-[#C8B6A2] sm:h-11 sm:text-xs"
+              className="mech-cap flex h-9 min-w-0 flex-1 cursor-pointer items-center justify-center overflow-hidden px-2 font-mono text-[10px] font-bold tracking-normal text-slate-500 transition hover:text-accent active:translate-y-0.5 dark:text-[#C8B6A2] sm:h-11 sm:text-xs sm:tracking-wider"
             >
-              <span className="relative z-10 flex items-center gap-2">
-                <span className="h-1 w-6 rounded-full bg-indigo-200 dark:bg-[#EBA87B]/35" />
-                <span>{spaceLabel}</span>
-                <span className="h-1 w-6 rounded-full bg-indigo-200 dark:bg-[#EBA87B]/35" />
+              <span className="relative z-10 flex min-w-0 items-center justify-center gap-2">
+                <span className="hidden h-1 w-6 shrink-0 rounded-full bg-indigo-200 dark:bg-[#EBA87B]/35 sm:inline-block" />
+                <span className="truncate whitespace-nowrap">{spaceLabel}</span>
+                <span className="hidden h-1 w-6 shrink-0 rounded-full bg-indigo-200 dark:bg-[#EBA87B]/35 sm:inline-block" />
               </span>
             </button>
 

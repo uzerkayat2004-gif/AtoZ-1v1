@@ -1,12 +1,17 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
+  ArrowLeft,
   ArrowRight,
   Bot,
+  CalendarDays,
   CheckCircle2,
+  Clock,
   Flame,
+  Gamepad2,
   LogIn,
   Moon,
   Settings,
+  Shield,
   Sun,
   Swords,
   Timer,
@@ -15,7 +20,9 @@ import {
   Zap,
 } from 'lucide-react';
 import { BOT_PRESETS } from '../../shared/bots';
-import { getTierInfo } from '../../shared/elo';
+import { formatUtcResetCountdown } from '../../shared/calendar';
+import { getCountryByCode } from '../../shared/countries';
+import { formatPlacementLabel, getTierInfo, isPlaced } from '../../shared/elo';
 import { SEQUENCE_LABELS } from '../../shared/sequences';
 import type {
   BotPreset,
@@ -24,17 +31,27 @@ import type {
   SeriesFormat,
   ThemeMode,
 } from '../../shared/types';
-import { formatLimitSeconds, formatMs } from '../engine/typingEngine';
-import { AvatarBadge } from '../components/AvatarBadge';
+import { AvatarCircle } from '../components/AvatarBadge';
+import { BoardsView } from '../components/BoardsView';
+import { CareerView } from '../components/CareerView';
 import { Logo } from '../components/Logo';
 import { TierBadge } from '../components/TierBadge';
+import { getServerNowMs } from '../engine/apiClient';
+import { soundEngine } from '../engine/soundEngine';
+import { formatLimitSeconds, formatMs } from '../engine/typingEngine';
+
+export type ShellNavTab = 'today' | '1v1' | 'modes' | 'rankings' | 'career';
 
 type HomeViewProps = {
   init: InitPayload;
+  activeTab: ShellNavTab;
+  onSelectTab: (tab: ShellNavTab) => void;
   theme: ThemeMode;
   onToggleTheme: () => void;
   onOpenSettings: () => void;
-  onOpenBoards: () => void;
+  onOpenCountryPicker: () => void;
+  onRefreshBoards: () => void;
+  refreshingBoards: boolean;
   onStartSoloDaily: () => void;
   onStartDuelDaily: () => void;
   onStartRanked: () => void;
@@ -44,12 +61,24 @@ type HomeViewProps = {
   onRequireLogin: () => void;
 };
 
+const NAV_ITEMS: Array<{ id: ShellNavTab; label: string; icon: typeof Swords }> = [
+  { id: 'today', label: 'Today', icon: CalendarDays },
+  { id: '1v1', label: '1v1', icon: Swords },
+  { id: 'modes', label: 'Modes', icon: Gamepad2 },
+  { id: 'rankings', label: 'Rankings', icon: Trophy },
+  { id: 'career', label: 'Career', icon: Shield },
+];
+
 export function HomeView({
   init,
+  activeTab,
+  onSelectTab,
   theme,
   onToggleTheme,
   onOpenSettings,
-  onOpenBoards,
+  onOpenCountryPicker,
+  onRefreshBoards,
+  refreshingBoards,
   onStartSoloDaily,
   onStartDuelDaily,
   onStartRanked,
@@ -58,60 +87,176 @@ export function HomeView({
   onStartBotDojo,
   onRequireLogin,
 }: HomeViewProps) {
-  const [showDojo, setShowDojo] = useState(false);
+  const [modesSub, setModesSub] = useState<'grid' | 'dojo'>('grid');
   const [dojoSeq, setDojoSeq] = useState<SequenceMode>('classic');
   const [dojoFmt, setDojoFmt] = useState<SeriesFormat>(3);
+  const [nowMs, setNowMs] = useState(() => getServerNowMs());
 
-  const { daily, profile, soloStatus, duelStatus, loggedIn } = init;
-  const tierInfo = getTierInfo(profile?.rating ?? 1000);
+  useEffect(() => {
+    const t = window.setInterval(() => {
+      setNowMs(getServerNowMs());
+    }, 15_000);
+    return () => window.clearInterval(t);
+  }, []);
+
+  const { daily, profile, soloStatus, duelStatus, loggedIn, rankedStanding } = init;
+  const resetLabel = formatUtcResetCountdown(nowMs);
+  const elo = profile?.rating ?? 1000;
+  const rankedPlayed = (profile?.rankedWins ?? 0) + (profile?.rankedLosses ?? 0);
+  const placed = isPlaced(rankedPlayed);
+  const tierInfo = getTierInfo(elo);
+  const playerCountry = getCountryByCode(profile?.countryCode);
+
+  const switchTab = (tab: ShellNavTab) => {
+    soundEngine.unlockFromGesture();
+    onSelectTab(tab);
+    if (tab === 'modes') setModesSub('grid');
+  };
 
   return (
-    <div className="mx-auto flex w-full max-w-4xl flex-col gap-3.5 px-3 py-3 sm:gap-4 sm:px-5 sm:py-5">
-      {/* Compact Header */}
-      <header className="glass-dock flex flex-wrap items-center justify-between gap-2 rounded-2xl px-3 py-2 sm:px-4">
+    <div className="relative z-10 flex min-h-dvh flex-col sm:h-dvh sm:flex-row sm:overflow-hidden">
+      {/* Desktop / Wide Left Sidebar (>= 640px) */}
+      <aside className="hidden sm:flex sm:h-full sm:w-56 md:w-64 sm:shrink-0 sm:flex-col sm:p-3">
+        <div className="glass-dock flex h-full flex-col justify-between rounded-3xl p-3.5">
+          <div className="space-y-4">
+            <div className="px-1 pt-1">
+              <button
+                type="button"
+                onClick={() => switchTab('today')}
+                className="cursor-pointer"
+              >
+                <Logo />
+              </button>
+            </div>
+
+            <nav className="flex flex-col gap-1">
+              {NAV_ITEMS.map((item) => {
+                const active = activeTab === item.id;
+                const Icon = item.icon;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => switchTab(item.id)}
+                    className={`flex cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-bold transition ${
+                      active
+                        ? 'border border-indigo-200/80 bg-indigo-50/90 text-ink shadow-2xs dark:border-white/10 dark:bg-[#262522]'
+                        : 'text-ink-2 hover:bg-black/4 hover:text-ink dark:hover:bg-white/4'
+                    }`}
+                  >
+                    <Icon
+                      className={`h-4 w-4 shrink-0 ${active ? 'text-accent' : 'opacity-75'}`}
+                    />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </nav>
+          </div>
+
+          <div className="space-y-2.5 border-t border-line pt-3">
+            {profile ? (
+              <button
+                type="button"
+                onClick={() => switchTab('career')}
+                className="subtile flex w-full cursor-pointer items-center justify-between gap-2 rounded-2xl px-2.5 py-2 text-left transition hover:border-accent"
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <AvatarCircle
+                    username={profile.username}
+                    snoovatarUrl={profile.snoovatarUrl}
+                    size="sm"
+                  />
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1 truncate text-xs font-extrabold text-ink">
+                      <span>{playerCountry.flag}</span>
+                      <span className="truncate">{profile.username}</span>
+                    </div>
+                    <div className="mt-0.5">
+                      {placed ? (
+                        <TierBadge
+                          tier={tierInfo.tier.name}
+                          size="xs"
+                          labelOverride={tierInfo.label}
+                        />
+                      ) : (
+                        <span className="font-mono text-[10px] font-bold text-ink-3">
+                          {formatPlacementLabel(rankedPlayed)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <span className="shrink-0 font-mono text-xs font-extrabold text-accent">
+                  {profile.rating}
+                </span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onRequireLogin}
+                className="btn btn-secondary w-full btn-sm text-xs"
+              >
+                <LogIn className="h-3.5 w-3.5" />
+                Log in
+              </button>
+            )}
+
+            <div className="flex items-center justify-between gap-2 px-1">
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                className="btn btn-ghost btn-sm px-2 text-xs text-ink-2"
+                aria-label="Open settings"
+              >
+                <Settings className="h-4 w-4" />
+                <span>Settings</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onToggleTheme}
+                className="btn btn-ghost btn-sm px-2"
+                aria-label="Toggle theme"
+              >
+                {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+              </button>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      {/* Phone Top Header (< 640px, no sidebar) */}
+      <header className="glass-dock mx-2 mt-2 flex items-center justify-between gap-2 rounded-2xl px-3 py-2 sm:hidden">
         <Logo compact />
 
-        <div className="flex items-center gap-1.5 sm:gap-2">
+        <div className="flex items-center gap-1.5">
           {profile && profile.streak > 0 && (
-            <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/40 bg-amber-500/12 px-2.5 py-1 font-mono text-xs font-extrabold text-amber-700 dark:text-[#F5DFC9]">
-              <Flame className="h-3.5 w-3.5 text-amber-500" />
+            <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-amber-400/40 bg-amber-500/12 px-2 py-0.5 font-mono text-[11px] font-extrabold text-amber-700 dark:text-[#F5DFC9]">
+              <Flame className="h-3 w-3 text-amber-500" />
               {profile.streak}
             </span>
           )}
-
-          {profile ? (
-            <div className="subtile inline-flex max-w-[175px] items-center gap-1.5 rounded-full px-2 py-1 text-xs sm:max-w-none sm:gap-2 sm:px-2.5">
-              <AvatarBadge
-                username={profile.username}
-                snoovatarUrl={profile.snoovatarUrl}
-                size="xs"
-              />
-              <TierBadge tier={tierInfo.tier.name} size="xs" labelOverride={`${profile.rating}`} />
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={onRequireLogin}
-              className="btn btn-secondary btn-sm text-xs"
-            >
-              <LogIn className="h-3.5 w-3.5" />
-              Log in
-            </button>
+          {profile && (
+            <AvatarCircle
+              username={profile.username}
+              snoovatarUrl={profile.snoovatarUrl}
+              size="xs"
+            />
           )}
-
           <button
             type="button"
             onClick={onToggleTheme}
-            className="btn btn-ghost btn-sm px-2"
-            aria-label="Toggle light/dark theme"
+            className="btn btn-ghost btn-sm px-1.5"
+            aria-label="Toggle theme"
           >
             {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </button>
-
           <button
             type="button"
             onClick={onOpenSettings}
-            className="btn btn-ghost btn-sm px-2"
+            className="btn btn-ghost btn-sm px-1.5"
             aria-label="Open settings"
           >
             <Settings className="h-4 w-4" />
@@ -119,290 +264,478 @@ export function HomeView({
         </div>
       </header>
 
-      {/* One-line onboarding + Player strip on mobile */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-        <p className="text-xs font-semibold text-ink-2 sm:text-sm">
-          Type the letters in order. Fastest wins.
-        </p>
-        <span className="rounded-full border border-line bg-white/75 px-2.5 py-0.5 font-mono text-[11px] font-bold text-ink-3 dark:bg-[#1E1D1B]">
-          {daily.formattedDate} · UTC
-        </span>
-      </div>
-
-      {/* Two Daily Challenge Hero Cards */}
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        {/* Today's Solo */}
-        <div className="glass-bezel">
-          <div className="glass-chamber dot-matrix flex h-full flex-col justify-between gap-3 p-4">
-            <div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-accent">
-                  <Timer className="h-3.5 w-3.5" />
-                  Today&apos;s Solo
-                </span>
-                <span className="rounded-full bg-black/5 px-2.5 py-0.5 font-mono text-[11px] font-bold text-ink-2 dark:bg-white/8">
-                  {formatLimitSeconds(daily.solo.limitMs)} limit
-                </span>
+      {/* Main Content Area */}
+      <main className="flex-1 overflow-y-auto px-3 py-3 pb-20 sm:px-6 sm:py-5 sm:pb-6">
+        {/* TAB 1: TODAY (Default) */}
+        {activeTab === 'today' && (
+          <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="eyebrow">AtoZ Day {daily.postNumber}</div>
+                <h1 className="text-xl font-extrabold tracking-tight text-ink sm:text-2xl">
+                  Today&apos;s Challenges
+                </h1>
               </div>
 
-              <h2 className="mt-1.5 text-xl font-extrabold tracking-tight text-ink">
-                {daily.solo.name}
-              </h2>
-              <p className="mt-0.5 text-xs font-medium text-ink-2">{daily.solo.description}</p>
+              <div className="flex shrink-0 items-center gap-2">
+                {profile && (
+                  <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-amber-400/40 bg-amber-500/12 px-2.5 py-1 font-mono text-xs font-extrabold text-amber-700 dark:text-[#F5DFC9]">
+                    <Flame className="h-3.5 w-3.5 text-amber-500" />
+                    {profile.streak}d streak
+                  </span>
+                )}
+                <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-line bg-white/80 px-2.5 py-1 font-mono text-xs font-bold text-ink-2 dark:bg-[#1E1D1B]">
+                  <Clock className="h-3.5 w-3.5 text-accent" />
+                  {resetLabel}
+                </span>
+              </div>
             </div>
 
-            <div className="space-y-2.5">
-              {soloStatus.completed && soloStatus.officialTimeMs !== null ? (
-                <div className="subtile flex items-center justify-between rounded-xl px-3 py-2 text-xs">
-                  <span className="inline-flex items-center gap-1.5 font-bold text-win">
-                    <CheckCircle2 className="h-4 w-4" />
-                    Official: {formatMs(soloStatus.officialTimeMs)}
-                  </span>
-                  <span className="font-mono font-bold text-ink-2">
-                    {soloStatus.unverified
-                      ? 'Pending review'
-                      : soloStatus.rank !== null
-                        ? `#${soloStatus.rank} today`
-                        : 'Locked'}
-                  </span>
-                </div>
-              ) : (
-                <div className="subtile rounded-xl px-3 py-2 text-xs font-semibold text-ink-2">
-                  Not completed today · First finish locks in
-                </div>
-              )}
+            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+              {/* Today's Solo Card */}
+              <div className="glass-bezel">
+                <div className="glass-chamber dot-matrix flex h-full flex-col justify-between gap-3 p-4">
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-accent">
+                        <Timer className="h-3.5 w-3.5" />
+                        Today&apos;s Solo
+                      </span>
+                      <span className="shrink-0 whitespace-nowrap rounded-full bg-black/5 px-2.5 py-0.5 font-mono text-[11px] font-bold text-ink-2 dark:bg-white/8">
+                        {formatLimitSeconds(daily.solo.limitMs)} limit
+                      </span>
+                    </div>
 
+                    <h2 className="mt-1.5 text-xl font-extrabold text-ink">{daily.solo.name}</h2>
+                    <p className="mt-0.5 text-xs font-semibold italic text-ink-2">
+                      &ldquo;{daily.trollLine}&rdquo;
+                    </p>
+                  </div>
+
+                  {soloStatus.completed && soloStatus.officialTimeMs !== null ? (
+                    <div className="subtile flex items-center justify-between rounded-xl px-3 py-2 text-xs">
+                      <span className="inline-flex items-center gap-1.5 font-bold text-win">
+                        <CheckCircle2 className="h-4 w-4" />
+                        {formatMs(soloStatus.officialTimeMs)}
+                      </span>
+                      <span className="font-mono font-bold text-ink-2">
+                        {soloStatus.unverified
+                          ? 'Pending review'
+                          : soloStatus.rank !== null
+                            ? `#${soloStatus.rank} today`
+                            : 'Locked'}
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="subtile rounded-xl px-3 py-2 text-xs font-semibold text-ink-2">
+                      {daily.solo.letterCount} letters · First finish locks rank
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Today's 1v1 Card */}
+              <div className="glass-bezel">
+                <div className="glass-chamber dot-matrix flex h-full flex-col justify-between gap-3 p-4">
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-accent">
+                        <Swords className="h-3.5 w-3.5" />
+                        Today&apos;s 1v1
+                      </span>
+                      <span className="shrink-0 whitespace-nowrap rounded-full bg-black/5 px-2.5 py-0.5 font-mono text-[11px] font-bold text-ink-2 dark:bg-white/8">
+                        {daily.duel.kind === 'win-streak' ? '3 Wins' : 'Bo3'} ·{' '}
+                        {formatLimitSeconds(daily.duel.roundLimitMs)} limit
+                      </span>
+                    </div>
+
+                    <h2 className="mt-1.5 text-xl font-extrabold text-ink">{daily.duel.name}</h2>
+                    <p className="mt-0.5 text-xs font-semibold italic text-ink-2">
+                      &ldquo;{daily.duelHook}&rdquo;
+                    </p>
+                  </div>
+
+                  {duelStatus.completed && duelStatus.officialTimeMs !== null ? (
+                    <div className="subtile flex items-center justify-between rounded-xl px-3 py-2 text-xs">
+                      <span className="inline-flex items-center gap-1.5 font-bold text-win">
+                        <CheckCircle2 className="h-4 w-4" />
+                        {formatMs(duelStatus.officialTimeMs)}
+                      </span>
+                      <span className="font-mono font-bold text-ink-2">
+                        {duelStatus.rank !== null ? `#${duelStatus.rank} today` : 'Locked'}
+                      </span>
+                    </div>
+                  ) : daily.duel.kind === 'win-streak' && duelStatus.streakCount > 0 ? (
+                    <div className="subtile flex items-center justify-between rounded-xl px-3 py-2 text-xs">
+                      <span className="font-bold text-accent">
+                        Streak: {duelStatus.streakCount} / 3 wins
+                      </span>
+                      <span className="font-mono text-ink-2">
+                        {duelStatus.streakClean ? 'Clean run' : 'Retry'}
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="subtile rounded-xl px-3 py-2 text-xs font-semibold text-ink-2">
+                      Find an opponent
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Max 2 Big Action Buttons on Screen */}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <button
                 type="button"
                 onClick={loggedIn ? onStartSoloDaily : onRequireLogin}
-                className="btn btn-primary w-full"
+                className="btn btn-primary btn-lg w-full"
               >
-                {!loggedIn ? (
-                  <>
-                    <LogIn className="h-4 w-4" />
-                    Log in to play
-                  </>
-                ) : soloStatus.completed ? (
-                  <>
-                    Practice Solo
-                    <ArrowRight className="h-4 w-4" />
-                  </>
-                ) : (
-                  <>
-                    Play Today&apos;s Solo
-                    <ArrowRight className="h-4 w-4" />
-                  </>
-                )}
+                <Timer className="h-4 w-4" />
+                {!loggedIn
+                  ? 'Log in to Race Solo'
+                  : soloStatus.completed
+                    ? 'Beat your time'
+                    : 'Race Solo'}
+                <ArrowRight className="h-4 w-4" />
               </button>
-            </div>
-          </div>
-        </div>
-
-        {/* Today's 1v1 */}
-        <div className="glass-bezel">
-          <div className="glass-chamber dot-matrix flex h-full flex-col justify-between gap-3 p-4">
-            <div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-accent">
-                  <Swords className="h-3.5 w-3.5" />
-                  Today&apos;s 1v1
-                </span>
-                <span className="rounded-full bg-black/5 px-2.5 py-0.5 font-mono text-[11px] font-bold text-ink-2 dark:bg-white/8">
-                  {daily.duel.kind === 'win-streak' ? '3 Wins in a row' : 'Best of 3'}
-                </span>
-              </div>
-
-              <h2 className="mt-1.5 text-xl font-extrabold tracking-tight text-ink">
-                {daily.duel.name}
-              </h2>
-              <p className="mt-0.5 text-xs font-medium text-ink-2">{daily.duel.description}</p>
-            </div>
-
-            <div className="space-y-2.5">
-              {duelStatus.completed && duelStatus.officialTimeMs !== null ? (
-                <div className="subtile flex items-center justify-between rounded-xl px-3 py-2 text-xs">
-                  <span className="inline-flex items-center gap-1.5 font-bold text-win">
-                    <CheckCircle2 className="h-4 w-4" />
-                    Official: {formatMs(duelStatus.officialTimeMs)}
-                  </span>
-                  <span className="font-mono font-bold text-ink-2">
-                    {duelStatus.rank !== null ? `#${duelStatus.rank} today` : 'Locked'}
-                  </span>
-                </div>
-              ) : daily.duel.kind === 'win-streak' && duelStatus.streakCount > 0 ? (
-                <div className="subtile flex items-center justify-between rounded-xl px-3 py-2 text-xs">
-                  <span className="font-bold text-accent">
-                    Current Streak: {duelStatus.streakCount} / 3
-                  </span>
-                  <span className="font-mono text-ink-2">
-                    {duelStatus.streakClean ? 'Clean pace' : 'Retry'}
-                  </span>
-                </div>
-              ) : (
-                <div className="subtile rounded-xl px-3 py-2 text-xs font-semibold text-ink-2">
-                  Find an opponent
-                </div>
-              )}
 
               <button
                 type="button"
                 onClick={loggedIn ? onStartDuelDaily : onRequireLogin}
-                className="btn btn-primary w-full"
+                className="btn btn-secondary btn-lg w-full"
               >
-                {!loggedIn ? (
-                  <>
-                    <LogIn className="h-4 w-4" />
-                    Log in to play
-                  </>
-                ) : duelStatus.completed ? (
-                  <>
-                    Play 1v1 Practice
-                    <ArrowRight className="h-4 w-4" />
-                  </>
-                ) : daily.duel.kind === 'win-streak' && duelStatus.streakCount > 0 ? (
-                  <>
-                    Next Streak Opponent ({duelStatus.streakCount}/3)
-                    <ArrowRight className="h-4 w-4" />
-                  </>
-                ) : (
-                  <>
-                    Play Today&apos;s 1v1
-                    <ArrowRight className="h-4 w-4" />
-                  </>
-                )}
+                <Swords className="h-4 w-4" />
+                {!loggedIn ? 'Log in for 1v1' : '1v1 Me'}
+                <ArrowRight className="h-4 w-4" />
               </button>
             </div>
           </div>
-        </div>
-      </div>
+        )}
 
-      {/* Leaderboards CTA */}
-      <button type="button" onClick={onOpenBoards} className="btn btn-secondary w-full">
-        <Trophy className="h-4 w-4" />
-        Leaderboards
-      </button>
+        {/* TAB 2: 1v1 VS STAGE */}
+        {activeTab === '1v1' && (
+          <div className="m-auto flex w-full max-w-2xl flex-col items-center space-y-6 py-4 text-center">
+            <button
+              type="button"
+              onClick={() => switchTab('modes')}
+              className="subtile inline-flex cursor-pointer items-center gap-2 rounded-full px-4 py-1.5 text-xs font-bold text-ink transition hover:border-accent"
+            >
+              <Swords className="h-3.5 w-3.5 text-accent" />
+              <span>Ranked 1v1 · Best of 3</span>
+              <span className="text-accent">Modes →</span>
+            </button>
 
-      {/* More Modes */}
-      <div className="space-y-2">
-        <div className="px-1 font-mono text-[11px] font-bold uppercase tracking-wider text-ink-3">
-          More Modes
-        </div>
-        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-          <button
-            type="button"
-            onClick={loggedIn ? onStartRanked : onRequireLogin}
-            className="card flex cursor-pointer flex-col items-start gap-1 rounded-2xl p-3 text-left transition hover:-translate-y-0.5"
-          >
-            <Swords className="h-4 w-4 text-accent" />
-            <div className="text-sm font-extrabold text-ink">Ranked 1v1</div>
-            <div className="text-[11px] font-medium text-ink-2">
-              {loggedIn ? `Elo ${profile?.rating ?? 1000} · Bo3` : 'Log in to play'}
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={loggedIn ? onOpenFriendDuel : onRequireLogin}
-            className="card flex cursor-pointer flex-col items-start gap-1 rounded-2xl p-3 text-left transition hover:-translate-y-0.5"
-          >
-            <Users className="h-4 w-4 text-accent" />
-            <div className="text-sm font-extrabold text-ink">Friend Duel</div>
-            <div className="text-[11px] font-medium text-ink-2">
-              {loggedIn ? '5-char room code' : 'Log in to play'}
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowDojo((prev) => !prev)}
-            className="card flex cursor-pointer flex-col items-start gap-1 rounded-2xl p-3 text-left transition hover:-translate-y-0.5"
-          >
-            <Bot className="h-4 w-4 text-accent" />
-            <div className="text-sm font-extrabold text-ink">Bot Dojo</div>
-            <div className="text-[11px] font-medium text-ink-2">7 preset skill bots</div>
-          </button>
-
-          <button
-            type="button"
-            onClick={loggedIn ? onStartSprint : onRequireLogin}
-            className="card flex cursor-pointer flex-col items-start gap-1 rounded-2xl p-3 text-left transition hover:-translate-y-0.5"
-          >
-            <Zap className="h-4 w-4 text-accent" />
-            <div className="text-sm font-extrabold text-ink">Solo Sprint</div>
-            <div className="text-[11px] font-medium text-ink-2">
-              {!loggedIn
-                ? 'Log in to play'
-                : profile?.sprintPbMs
-                  ? `PB ${formatMs(profile.sprintPbMs)}`
-                  : 'Classic A→Z PB'}
-            </div>
-          </button>
-        </div>
-      </div>
-
-      {/* Expandable Bot Dojo Drawer */}
-      {showDojo && (
-        <div className="glass-bezel">
-          <div className="glass-chamber space-y-3 p-3.5 sm:p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 className="text-sm font-extrabold text-ink">Practice Bot Dojo (Unranked)</h3>
-                <p className="text-xs text-ink-2">Offline preset bots — no board or rating change.</p>
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {(['classic', 'reverse', 'shuffled'] as SequenceMode[]).map((m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    onClick={() => setDojoSeq(m)}
-                    className={`cursor-pointer rounded-lg px-2.5 py-1 text-xs font-bold ${
-                      dojoSeq === m
-                        ? 'bg-accent text-[var(--color-accent-ink)]'
-                        : 'subtile text-ink-2'
-                    }`}
-                  >
-                    {SEQUENCE_LABELS[m]}
-                  </button>
-                ))}
-                {([3, 5] as SeriesFormat[]).map((f) => (
-                  <button
-                    key={f}
-                    type="button"
-                    onClick={() => setDojoFmt(f)}
-                    className={`cursor-pointer rounded-lg px-2.5 py-1 text-xs font-bold ${
-                      dojoFmt === f
-                        ? 'bg-accent text-[var(--color-accent-ink)]'
-                        : 'subtile text-ink-2'
-                    }`}
-                  >
-                    Bo{f}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              {BOT_PRESETS.map((bot) => (
-                <button
-                  key={bot.id}
-                  type="button"
-                  onClick={() => onStartBotDojo(bot, dojoSeq, dojoFmt)}
-                  className="subtile flex cursor-pointer items-center justify-between gap-2 rounded-xl px-3 py-2 text-left transition hover:border-accent/50"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="truncate text-sm font-extrabold text-ink">{bot.name}</span>
-                      <TierBadge tier={bot.tier} size="xs" />
-                    </div>
-                    <div className="truncate text-[11px] text-ink-2">{bot.tagline}</div>
+            <div className="glass-bezel w-full">
+              <div className="glass-chamber dot-matrix grid grid-cols-1 items-center gap-6 p-6 sm:grid-cols-[1fr_auto_1fr] sm:p-9">
+                {/* Player Pod */}
+                <div className="flex flex-col items-center">
+                  <div className="relative">
+                    <AvatarCircle
+                      username={profile?.username ?? 'Player'}
+                      snoovatarUrl={profile?.snoovatarUrl}
+                      size="lg"
+                    />
+                    <span
+                      className="subtile absolute -right-2 -bottom-1 flex h-6 w-6 items-center justify-center rounded-full text-sm shadow-xs"
+                      title={playerCountry.name}
+                    >
+                      {playerCountry.flag}
+                    </span>
                   </div>
-                  <ArrowRight className="h-4 w-4 shrink-0 text-accent" />
-                </button>
-              ))}
+                  <div className="mt-3 text-base font-extrabold text-ink">
+                    u/{profile?.username ?? 'Guest'}
+                  </div>
+                  <div className="mt-1.5 flex items-center gap-2">
+                    {placed ? (
+                      <TierBadge
+                        tier={tierInfo.tier.name}
+                        size="xs"
+                        labelOverride={tierInfo.label}
+                      />
+                    ) : (
+                      <span className="rounded-full border border-line bg-black/5 px-2.5 py-0.5 font-mono text-[10px] font-bold text-ink-2 dark:bg-white/8">
+                        {formatPlacementLabel(rankedPlayed)}
+                      </span>
+                    )}
+                    <span className="font-mono text-xs font-extrabold text-accent">{elo}</span>
+                  </div>
+                </div>
+
+                {/* Center VS */}
+                <div className="font-mono text-2xl font-extrabold tracking-widest text-accent sm:text-3xl">
+                  VS
+                </div>
+
+                {/* Opponent Pod */}
+                <div className="flex flex-col items-center">
+                  <div className="flex h-12 w-12 items-center justify-center rounded-full border-2 border-dashed border-ink-3/40 bg-white/50 font-mono text-xl font-extrabold text-ink-3 dark:bg-white/5">
+                    ?
+                  </div>
+                  <div className="mt-3 text-base font-bold text-ink-3">Opponent</div>
+                  <div className="mt-1 font-mono text-xs font-semibold text-ink-3">
+                    Elo matched · Live 1v1
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Max 2 Big Action Buttons */}
+            <div className="grid w-full max-w-md grid-cols-1 gap-3 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={loggedIn ? onStartRanked : onRequireLogin}
+                className="btn btn-primary btn-lg w-full"
+              >
+                <Swords className="h-4 w-4" />
+                Play Match
+              </button>
+
+              <button
+                type="button"
+                onClick={loggedIn ? onOpenFriendDuel : onRequireLogin}
+                className="btn btn-secondary btn-lg w-full"
+              >
+                <Users className="h-4 w-4" />
+                Friend Duel
+              </button>
             </div>
           </div>
-        </div>
-      )}
+        )}
+
+        {/* TAB 3: MODES */}
+        {activeTab === 'modes' && (
+          <div className="mx-auto w-full max-w-3xl space-y-5">
+            {modesSub === 'grid' ? (
+              <>
+                <div>
+                  <h1 className="text-xl font-extrabold tracking-tight text-ink sm:text-2xl">
+                    Game Modes
+                  </h1>
+                  <p className="text-xs font-medium text-ink-2 sm:text-sm">
+                    Pick how you want to race from A to Z.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    onClick={loggedIn ? onStartRanked : onRequireLogin}
+                    className="card group flex cursor-pointer flex-col items-start justify-between gap-5 rounded-2xl p-5 text-left transition hover:-translate-y-0.5 hover:border-accent"
+                  >
+                    <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-accent text-[var(--color-accent-ink)]">
+                      <Swords className="h-5 w-5" />
+                    </span>
+                    <div className="w-full">
+                      <div className="flex items-center justify-between">
+                        <span className="text-base font-extrabold text-ink">Ranked 1v1</span>
+                        <ArrowRight className="h-4 w-4 text-accent transition group-hover:translate-x-1" />
+                      </div>
+                      <p className="mt-1 text-xs font-medium text-ink-2">
+                        {loggedIn
+                          ? `Best of 3 · ${placed ? tierInfo.label : formatPlacementLabel(rankedPlayed)} (${elo} Elo)`
+                          : 'Log in to compete for Elo'}
+                      </p>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={loggedIn ? onOpenFriendDuel : onRequireLogin}
+                    className="card group flex cursor-pointer flex-col items-start justify-between gap-5 rounded-2xl p-5 text-left transition hover:-translate-y-0.5 hover:border-accent"
+                  >
+                    <span className="subtile flex h-10 w-10 items-center justify-center rounded-xl text-accent">
+                      <Users className="h-5 w-5" />
+                    </span>
+                    <div className="w-full">
+                      <div className="flex items-center justify-between">
+                        <span className="text-base font-extrabold text-ink">Friend Duel</span>
+                        <ArrowRight className="h-4 w-4 text-ink-2 transition group-hover:translate-x-1" />
+                      </div>
+                      <p className="mt-1 text-xs font-medium text-ink-2">
+                        Share a 5-letter room code · Bo3 or Bo5
+                      </p>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setModesSub('dojo')}
+                    className="card group flex cursor-pointer flex-col items-start justify-between gap-5 rounded-2xl p-5 text-left transition hover:-translate-y-0.5 hover:border-accent"
+                  >
+                    <span className="subtile flex h-10 w-10 items-center justify-center rounded-xl text-win">
+                      <Bot className="h-5 w-5" />
+                    </span>
+                    <div className="w-full">
+                      <div className="flex items-center justify-between">
+                        <span className="text-base font-extrabold text-ink">Bot Dojo</span>
+                        <ArrowRight className="h-4 w-4 text-ink-2 transition group-hover:translate-x-1" />
+                      </div>
+                      <p className="mt-1 text-xs font-medium text-ink-2">
+                        7 tiered training bots from Bronze to Grandmaster
+                      </p>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={loggedIn ? onStartSprint : onRequireLogin}
+                    className="card group flex cursor-pointer flex-col items-start justify-between gap-5 rounded-2xl p-5 text-left transition hover:-translate-y-0.5 hover:border-accent"
+                  >
+                    <span className="subtile flex h-10 w-10 items-center justify-center rounded-xl text-amber-500">
+                      <Zap className="h-5 w-5" />
+                    </span>
+                    <div className="w-full">
+                      <div className="flex items-center justify-between">
+                        <span className="text-base font-extrabold text-ink">Solo Sprint</span>
+                        <ArrowRight className="h-4 w-4 text-ink-2 transition group-hover:translate-x-1" />
+                      </div>
+                      <p className="mt-1 text-xs font-medium text-ink-2">
+                        {profile?.sprintPbMs
+                          ? `Personal Best · ${formatMs(profile.sprintPbMs)}`
+                          : 'Pure A→Z speed trial + ghost race'}
+                      </p>
+                    </div>
+                  </button>
+                </div>
+              </>
+            ) : (
+              <div className="space-y-4">
+                <button
+                  type="button"
+                  onClick={() => setModesSub('grid')}
+                  className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-bold text-ink-2 hover:text-ink"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  All Modes
+                </button>
+
+                <div className="glass-bezel">
+                  <div className="glass-chamber space-y-3 p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h2 className="text-base font-extrabold text-ink">Bot Dojo</h2>
+                        <p className="text-xs text-ink-2">Offline sparring — ready up &amp; warm up.</p>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {(['classic', 'reverse', 'shuffled'] as SequenceMode[]).map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() => setDojoSeq(m)}
+                            className={`cursor-pointer rounded-lg px-2.5 py-1 text-xs font-bold ${
+                              dojoSeq === m
+                                ? 'bg-accent text-[var(--color-accent-ink)]'
+                                : 'subtile text-ink-2'
+                            }`}
+                          >
+                            {SEQUENCE_LABELS[m]}
+                          </button>
+                        ))}
+                        {([3, 5] as SeriesFormat[]).map((f) => (
+                          <button
+                            key={f}
+                            type="button"
+                            onClick={() => setDojoFmt(f)}
+                            className={`cursor-pointer rounded-lg px-2.5 py-1 text-xs font-bold ${
+                              dojoFmt === f
+                                ? 'bg-accent text-[var(--color-accent-ink)]'
+                                : 'subtile text-ink-2'
+                            }`}
+                          >
+                            Bo{f}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      {BOT_PRESETS.map((bot) => (
+                        <button
+                          key={bot.id}
+                          type="button"
+                          onClick={() => onStartBotDojo(bot, dojoSeq, dojoFmt)}
+                          className="subtile flex cursor-pointer items-center justify-between gap-2 rounded-xl px-3 py-2 text-left transition hover:border-accent"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="truncate text-sm font-extrabold text-ink">
+                                {bot.name}
+                              </span>
+                              <TierBadge tier={bot.tier} size="xs" />
+                            </div>
+                            <div className="truncate text-[11px] text-ink-2">{bot.tagline}</div>
+                          </div>
+                          <ArrowRight className="h-4 w-4 shrink-0 text-accent" />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 4: RANKINGS */}
+        {activeTab === 'rankings' && (
+          <BoardsView
+            boards={init.boards}
+            dayKey={init.postDayKey}
+            profile={profile}
+            rankedStanding={rankedStanding}
+            onRefresh={onRefreshBoards}
+            refreshing={refreshingBoards}
+          />
+        )}
+
+        {/* TAB 5: CAREER */}
+        {activeTab === 'career' && (
+          profile ? (
+            <CareerView
+              profile={profile}
+              rankedStanding={rankedStanding}
+              soloStatus={soloStatus}
+              postNumber={daily.postNumber}
+              theme={theme}
+              onOpenCountryPicker={onOpenCountryPicker}
+            />
+          ) : (
+            <div className="mx-auto max-w-md py-10 text-center">
+              <div className="card space-y-4 rounded-3xl p-6">
+                <h2 className="text-lg font-extrabold text-ink">Log in to view your Career</h2>
+                <p className="text-xs text-ink-2">
+                  Sign in to track PBs, streaks, Elo rating, and your slowest-letter heatmap.
+                </p>
+                <button type="button" onClick={onRequireLogin} className="btn btn-primary w-full">
+                  <LogIn className="h-4 w-4" />
+                  Log in
+                </button>
+              </div>
+            </div>
+          )
+        )}
+      </main>
+
+      {/* Phone Bottom Tab Bar (< 640px) */}
+      <nav className="glass-dock fixed inset-x-2 bottom-2 z-30 grid grid-cols-5 gap-1 rounded-2xl p-1 sm:hidden">
+        {NAV_ITEMS.map((item) => {
+          const active = activeTab === item.id;
+          const Icon = item.icon;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => switchTab(item.id)}
+              className={`flex cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[10px] font-bold transition ${
+                active ? 'bg-accent/15 text-accent' : 'text-ink-2'
+              }`}
+            >
+              <Icon className="h-4 w-4" />
+              <span>{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
     </div>
   );
 }

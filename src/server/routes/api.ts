@@ -7,7 +7,12 @@ import {
   getYesterdayDayKey,
   isValidDayKey,
 } from '../../shared/calendar';
-import { BOARD_CONFIG, GAME_CONFIG } from '../../shared/config';
+import { BOARD_CONFIG, ELO_CONFIG } from '../../shared/config';
+import {
+  analyzeKeyLogHeatmap,
+  countBeatenGhosts,
+  extractOffsetsFromKeyLog,
+} from '../../shared/ghosts';
 import { computePercentileFaster, evaluateSoloAttempt } from '../../shared/scoring';
 import { generateSequence, getDailySoloSequence } from '../../shared/sequences';
 import { validateKeyLog } from '../../shared/validation';
@@ -16,8 +21,10 @@ import type {
   FriendRoomCreateRequest,
   InitPayload,
   KeyLogEntry,
+  MatchEmote,
   QueueType,
   RaceStartRequest,
+  RankingScope,
   ShareRequest,
   SoloFinishRequest,
   SoloFinishResponse,
@@ -25,11 +32,15 @@ import type {
 import {
   forfeitActiveMatch,
   fetchSyncedMatchState,
+  markMatchPlayerReady,
   recordMatchHeartbeat,
+  relayMatchEmote,
   relayMatchProgress,
+  requestMatchRematch,
   submitMatchRoundFinish,
 } from '../core/matchEngine';
 import {
+  acceptOfferedBotMatch,
   createFriendRoom,
   getFriendRoomStatus,
   joinFriendRoom,
@@ -37,6 +48,7 @@ import {
   leaveMatchmakingQueue,
   pollQueueStatus,
 } from '../core/matchmaking';
+import { getOrAssignPostNumber } from '../core/post';
 import {
   resolveCurrentRedditPlayer,
   submitDailyShareComment,
@@ -51,11 +63,20 @@ import {
   fetchAllBoards,
   fetchBoard,
   getDuelDailyStatus,
+  getFeedActivityStats,
+  getFeedTopGhosts,
   getProfile,
+  getRankedStanding,
+  getSoloGhostPack,
   getSoloStatus,
   issueRaceToken,
+  markPlayerRacedToday,
+  mergePlayerLetterStats,
   recordFlaggedRun,
+  recordGhostRun,
   recordSoloDailyBoardEntry,
+  triggerSoloRaceCountdown,
+  updatePlayerCountry,
   updateSprintPbIfFaster,
 } from '../core/redisStore';
 
@@ -65,6 +86,19 @@ function readDayKeyFromPostData(postData: unknown): string | null {
   if (!postData || typeof postData !== 'object') return null;
   if ('dayKey' in postData && typeof postData.dayKey === 'string' && isValidDayKey(postData.dayKey)) {
     return postData.dayKey;
+  }
+  return null;
+}
+
+function readPostNumberFromPostData(postData: unknown): number | null {
+  if (!postData || typeof postData !== 'object') return null;
+  if (
+    'postNumber' in postData &&
+    typeof postData.postNumber === 'number' &&
+    Number.isFinite(postData.postNumber) &&
+    postData.postNumber >= 1
+  ) {
+    return Math.floor(postData.postNumber);
   }
   return null;
 }
@@ -101,12 +135,32 @@ api.get('/init', async (c) => {
   const isPastDayPost = activePostDayKey !== todayKey;
   const boardMonthKey = getUtcMonthKey(activePostDayKey);
 
-  const [todayPostId, soloStatus, duelStatus, boards] = await Promise.all([
+  const [
+    todayPostNumber,
+    postDayNumber,
+    todayPostId,
+    soloStatus,
+    duelStatus,
+    boards,
+    activity,
+    rankedStanding,
+  ] = await Promise.all([
+    getOrAssignPostNumber(todayKey, false),
+    activePostDayKey === todayKey
+      ? getOrAssignPostNumber(todayKey, false)
+      : getOrAssignPostNumber(activePostDayKey, false),
     redis.get(REDIS_KEYS.dailyPost(todayKey)),
     getSoloStatus(viewerId, activePostDayKey),
     getDuelDailyStatus(viewerId, activePostDayKey),
     fetchAllBoards(viewerId, activePostDayKey, boardMonthKey),
+    getFeedActivityStats(activePostDayKey),
+    profile ? getRankedStanding(profile) : Promise.resolve(null),
   ]);
+
+  const postNumber = readPostNumberFromPostData(context.postData) ?? postDayNumber;
+  const daily = getDailyMetadata(todayKey, todayPostNumber);
+  const postDaily = getDailyMetadata(activePostDayKey, postNumber);
+  const topGhosts = await getFeedTopGhosts(activePostDayKey, postDaily.solo.letterCount);
 
   const effectiveTodayPostId = todayPostId ?? (!isPastDayPost ? postId : null);
 
@@ -120,8 +174,13 @@ api.get('/init', async (c) => {
     todayPostId: effectiveTodayPostId,
     todayPostUrl: buildPostUrl(context.subredditName, effectiveTodayPostId),
     subredditName,
-    daily: getDailyMetadata(todayKey),
-    postDaily: getDailyMetadata(activePostDayKey),
+    postNumber,
+    racedTodayCount: activity.racedTodayCount,
+    liveDuelsCount: activity.liveDuelsCount,
+    topGhosts,
+    rankedStanding,
+    daily,
+    postDaily,
     profile,
     soloStatus,
     duelStatus,
@@ -138,6 +197,12 @@ api.get('/boards', async (c) => {
   const dayKey = rawDayKey && isValidDayKey(rawDayKey) ? rawDayKey : getUtcDayKey();
   const monthKey = getUtcMonthKey(dayKey);
   const tab = c.req.query('tab');
+  const scopeRaw = c.req.query('scope');
+  const filterCode = c.req.query('filter');
+  const scope: RankingScope | undefined =
+    scopeRaw === 'continent' || scopeRaw === 'country' || scopeRaw === 'world'
+      ? scopeRaw
+      : undefined;
 
   const validTabs: BoardTabId[] = [
     'today-solo',
@@ -149,12 +214,33 @@ api.get('/boards', async (c) => {
   ];
 
   if (tab && validTabs.includes(tab as BoardTabId)) {
-    const board = await fetchBoard(tab as BoardTabId, viewerId, dayKey, monthKey);
+    const board = await fetchBoard(tab as BoardTabId, viewerId, dayKey, monthKey, scope, filterCode);
     return c.json(board, 200);
   }
 
   const all = await fetchAllBoards(viewerId, dayKey, monthKey);
   return c.json(all, 200);
+});
+
+api.post('/profile/country', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) {
+    return c.json({ error: 'Log in to update your country.' }, 401);
+  }
+  const body = await c.req.json<{ countryCode?: string }>();
+  if (!body.countryCode || typeof body.countryCode !== 'string') {
+    return c.json({ error: 'Missing countryCode.' }, 400);
+  }
+
+  const res = await updatePlayerCountry({
+    userId: player.userId,
+    countryCode: body.countryCode,
+  });
+  if (!res.ok) {
+    return c.json({ error: res.error }, 400);
+  }
+  const standing = await getRankedStanding(res.profile);
+  return c.json({ profile: res.profile, standing }, 200);
 });
 
 api.post('/race/start', async (c) => {
@@ -166,7 +252,8 @@ api.post('/race/start', async (c) => {
   const body = await c.req.json<RaceStartRequest>();
   const mode = body.mode === 'sprint' ? 'sprint' : 'solo-daily';
   const dayKey = getUtcDayKey();
-  const daily = getDailyMetadata(dayKey);
+  const postNumber = await getOrAssignPostNumber(dayKey, false);
+  const daily = getDailyMetadata(dayKey, postNumber);
 
   let sequence: string[];
   let limitMs: number | null = null;
@@ -203,20 +290,52 @@ api.post('/race/start', async (c) => {
     );
   }
 
+  const fullProfile = await getProfile(player.userId);
+  const ghosts = fullProfile
+    ? await getSoloGhostPack({
+        mode,
+        dayKey,
+        viewer: fullProfile,
+        letterCount: sequence.length,
+      })
+    : [];
+
   return c.json(
     {
       raceId: issued.token.raceId,
       mode: issued.token.mode,
       dayKey: issued.token.dayKey,
       sequence: issued.token.sequence,
-      serverStartAt: issued.token.serverStartAt,
+      serverStartAt: null,
       limitMs: issued.token.limitMs,
       runs: issued.token.runs,
       isPractice: issued.token.isPractice,
       challengeName: issued.token.challengeName,
+      postNumber,
+      ghosts,
+      pbOffsetsMs:
+        fullProfile?.pbOffsetsMs && fullProfile.pbOffsetsMs.length === sequence.length
+          ? fullProfile.pbOffsetsMs
+          : null,
     },
     200
   );
+});
+
+api.post('/race/go', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) {
+    return c.json({ error: 'Log in required.' }, 401);
+  }
+  const body = await c.req.json<{ raceId?: string }>();
+  if (!body.raceId || typeof body.raceId !== 'string') {
+    return c.json({ error: 'Missing raceId.' }, 400);
+  }
+  const res = await triggerSoloRaceCountdown(body.raceId, player.userId);
+  if (!res) {
+    return c.json({ error: 'Race token not found or already used.' }, 409);
+  }
+  return c.json(res, 200);
 });
 
 api.post('/solo/finish', async (c) => {
@@ -258,9 +377,28 @@ api.post('/solo/finish', async (c) => {
     limitMs: token.limitMs,
   });
 
+  await markPlayerRacedToday(token.dayKey, player.userId);
+
+  const offsetsMs = extractOffsetsFromKeyLog(keyLog);
+  const heat = analyzeKeyLogHeatmap(token.sequence, keyLog);
+  if (Object.keys(heat.aggregatedByLetter).length > 0) {
+    await mergePlayerLetterStats(player.userId, heat.aggregatedByLetter);
+  }
+
   if (validation.completed && validation.timeMs !== null && !validation.flaggedUnverified) {
     await appendNormalizedRecentTime(player.userId, validation.timeMs, token.sequence.length);
   }
+
+  const existingProfileForGhosts = await getProfile(player.userId);
+  const raceGhosts = existingProfileForGhosts
+    ? await getSoloGhostPack({
+        mode: token.mode,
+        dayKey: token.dayKey,
+        viewer: existingProfileForGhosts,
+        letterCount: token.sequence.length,
+      })
+    : [];
+  const beatenStats = countBeatenGhosts(validation.timeMs, evalRes.completed, raceGhosts);
 
   let isOfficialFirstFinish = false;
   let isPractice = token.isPractice;
@@ -273,6 +411,18 @@ api.post('/solo/finish', async (c) => {
 
   if (token.mode === 'solo-daily') {
     if (evalRes.passed && validation.timeMs !== null) {
+      if (!validation.flaggedUnverified) {
+        await recordGhostRun({
+          mode: 'solo-daily',
+          dayKey: token.dayKey,
+          userId: player.userId,
+          username: player.username,
+          snoovatarUrl: player.snoovatarUrl,
+          totalMs: validation.timeMs,
+          offsetsMs,
+        });
+      }
+
       const existingDone = await redis.get(REDIS_KEYS.soloDone(token.dayKey, player.userId));
       if (!existingDone) {
         isOfficialFirstFinish = true;
@@ -349,11 +499,24 @@ api.post('/solo/finish', async (c) => {
   } else {
     // Sprint mode
     if (validation.completed && validation.timeMs !== null) {
+      if (!validation.flaggedUnverified) {
+        await recordGhostRun({
+          mode: 'sprint',
+          dayKey: token.dayKey,
+          userId: player.userId,
+          username: player.username,
+          snoovatarUrl: player.snoovatarUrl,
+          totalMs: validation.timeMs,
+          offsetsMs,
+        });
+      }
+
       const pbRes = await updateSprintPbIfFaster(
         player.userId,
         validation.timeMs,
         validation.flaggedUnverified,
-        nowMs
+        nowMs,
+        offsetsMs
       );
       isNewPb = pbRes.isNewPb;
 
@@ -396,14 +559,21 @@ api.post('/solo/finish', async (c) => {
     userId: player.userId,
     username: player.username,
     snoovatarUrl: player.snoovatarUrl,
-    rating: GAME_CONFIG.defaultElo,
+    countryCode: 'US',
+    countryUpdatedAt: 0,
+    countryChosen: false,
+    rating: ELO_CONFIG.startingElo,
     rankedWins: 0,
     rankedLosses: 0,
+    rankedWinStreak: 0,
+    lastRankedAt: 0,
     sprintPbMs: null,
+    pbOffsetsMs: null,
     recentTimes: [],
     streak: 0,
     bestStreak: 0,
     lastStreakDay: null,
+    letterStats: {},
     createdAt: nowMs,
   };
 
@@ -425,6 +595,15 @@ api.post('/solo/finish', async (c) => {
     percentileFaster,
     streak: finalProfile.streak,
     bestStreak: finalProfile.bestStreak,
+    ghostsBeaten: beatenStats.beaten,
+    ghostsTotal: beatenStats.total,
+    enteredTop5Today:
+      token.mode === 'solo-daily' &&
+      isOfficialFirstFinish &&
+      rank !== null &&
+      rank <= 5,
+    tookRank1Today:
+      token.mode === 'solo-daily' && isOfficialFirstFinish && rank === 1,
     canShare:
       token.mode === 'solo-daily' &&
       !validation.flaggedUnverified &&
@@ -452,7 +631,8 @@ api.post('/queue/join', async (c) => {
       userId: player.userId,
       username: player.username,
       snoovatarUrl: player.snoovatarUrl,
-      rating: profile?.rating ?? GAME_CONFIG.defaultElo,
+      countryCode: profile?.countryCode ?? 'US',
+      rating: profile?.rating ?? ELO_CONFIG.startingElo,
       isBot: false,
       recentTimes: profile?.recentTimes ?? [],
     },
@@ -469,6 +649,18 @@ api.get('/queue/status', async (c) => {
   }
   const status = await pollQueueStatus(player.userId);
   return c.json(status, 200);
+});
+
+api.post('/queue/accept-bot', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) {
+    return c.json({ error: 'Log in required.' }, 401);
+  }
+  const match = await acceptOfferedBotMatch(player.userId);
+  if (!match) {
+    return c.json({ error: 'No bot match offer available yet.' }, 400);
+  }
+  return c.json({ match }, 200);
 });
 
 api.post('/queue/leave', async (c) => {
@@ -499,7 +691,8 @@ api.post('/room/create', async (c) => {
       userId: player.userId,
       username: player.username,
       snoovatarUrl: player.snoovatarUrl,
-      rating: profile?.rating ?? GAME_CONFIG.defaultElo,
+      countryCode: profile?.countryCode ?? 'US',
+      rating: profile?.rating ?? ELO_CONFIG.startingElo,
       isBot: false,
       recentTimes: profile?.recentTimes ?? [],
     },
@@ -533,7 +726,8 @@ api.post('/room/join', async (c) => {
       userId: player.userId,
       username: player.username,
       snoovatarUrl: player.snoovatarUrl,
-      rating: profile?.rating ?? GAME_CONFIG.defaultElo,
+      countryCode: profile?.countryCode ?? 'US',
+      rating: profile?.rating ?? ELO_CONFIG.startingElo,
       isBot: false,
       recentTimes: profile?.recentTimes ?? [],
     },
@@ -639,6 +833,62 @@ api.post('/match/forfeit', async (c) => {
   return c.json({ match }, 200);
 });
 
+api.post('/match/ready', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) {
+    return c.json({ error: 'Log in required.' }, 401);
+  }
+  const body = await c.req.json<{ matchId?: string }>();
+  if (!body.matchId) {
+    return c.json({ error: 'Missing matchId.' }, 400);
+  }
+  const res = await markMatchPlayerReady(body.matchId, player.userId);
+  if (!res.ok) {
+    return c.json({ error: res.error }, 400);
+  }
+  return c.json({ match: res.match, serverNow: Date.now() }, 200);
+});
+
+api.post('/match/emote', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) {
+    return c.json({ error: 'Log in required.' }, 401);
+  }
+  const body = await c.req.json<{ matchId?: string; emote?: string }>();
+  const validEmotes: MatchEmote[] = ['😂', '🔥', '😤', '👋'];
+  if (!body.matchId || !body.emote || !validEmotes.includes(body.emote as MatchEmote)) {
+    return c.json({ error: 'Invalid emote payload.' }, 400);
+  }
+  const res = await relayMatchEmote(body.matchId, player.userId, body.emote as MatchEmote);
+  if (!res.ok) {
+    return c.json({ error: res.error }, 429);
+  }
+  return c.json({ ok: true }, 200);
+});
+
+api.post('/match/rematch', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) {
+    return c.json({ error: 'Log in required.' }, 401);
+  }
+  const body = await c.req.json<{ matchId?: string }>();
+  if (!body.matchId) {
+    return c.json({ error: 'Missing matchId.' }, 400);
+  }
+  const res = await requestMatchRematch(body.matchId, player.userId);
+  if (!res.ok) {
+    return c.json({ error: res.error }, 400);
+  }
+  return c.json(
+    {
+      match: res.match,
+      rematchMatch: res.rematchMatch,
+      serverNow: Date.now(),
+    },
+    200
+  );
+});
+
 api.post('/share', async (c) => {
   const player = await resolveCurrentRedditPlayer();
   if (!player) {
@@ -664,8 +914,9 @@ api.post('/share', async (c) => {
     );
   }
 
-  const [postIdFromDay, profile] = await Promise.all([
+  const [postIdFromDay, postNumber, profile] = await Promise.all([
     redis.get(REDIS_KEYS.dailyPost(dayKey)),
+    getOrAssignPostNumber(dayKey, false),
     getProfile(player.userId),
   ]);
 
@@ -674,7 +925,7 @@ api.post('/share', async (c) => {
     return c.json({ error: 'Daily post not found for sharing.' }, 404);
   }
 
-  const daily = getDailyMetadata(dayKey);
+  const daily = getDailyMetadata(dayKey, postNumber);
   let officialTimeMs: number;
   let rank: number | null;
   let challengeLabel: string;
@@ -700,6 +951,7 @@ api.post('/share', async (c) => {
   const result = await submitDailyShareComment({
     postId: targetPostId,
     username: player.username,
+    postNumber,
     challengeName: challengeLabel,
     timeMs: officialTimeMs,
     rank,

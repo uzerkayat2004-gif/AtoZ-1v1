@@ -1,0 +1,251 @@
+import { useState } from 'react';
+import { Check, Flag, Flame, Share2, Shield, Timer, Trophy } from 'lucide-react';
+import { getCountryByCode } from '../../shared/countries';
+import { formatPlacementLabel, getTierInfo, isPlaced } from '../../shared/elo';
+import { ALPHABET } from '../../shared/sequences';
+import type { PlayerProfile, RankedStanding, SoloStatus, ThemeMode } from '../../shared/types';
+import { copyShareCardOrText } from '../engine/shareCard';
+import { formatMs } from '../engine/typingEngine';
+import { AvatarCircle } from './AvatarBadge';
+import { TierBadge } from './TierBadge';
+
+type CareerViewProps = {
+  profile: PlayerProfile;
+  rankedStanding: RankedStanding | null;
+  soloStatus: SoloStatus;
+  postNumber: number;
+  theme: ThemeMode;
+  onOpenCountryPicker: () => void;
+};
+
+export function CareerView({
+  profile,
+  rankedStanding,
+  soloStatus,
+  postNumber,
+  theme,
+  onOpenCountryPicker,
+}: CareerViewProps) {
+  const [copiedMsg, setCopiedMsg] = useState<string | null>(null);
+
+  const country = getCountryByCode(profile.countryCode);
+  const totalRanked = profile.rankedWins + profile.rankedLosses;
+  const placed = isPlaced(totalRanked);
+  const winPct = totalRanked > 0 ? Math.round((profile.rankedWins / totalRanked) * 100) : 0;
+  const tierInfo = getTierInfo(profile.rating);
+
+  const letterEntries = ALPHABET.map((letter) => {
+    const st = profile.letterStats[letter];
+    const avgMs = st && st.count > 0 ? Math.round(st.totalMs / st.count) : null;
+    return { letter, avgMs };
+  });
+
+  const slowTop3 = [...letterEntries]
+    .filter((x): x is { letter: string; avgMs: number } => x.avgMs !== null)
+    .sort((a, b) => b.avgMs - a.avgMs)
+    .slice(0, 3);
+  const slowSet = new Set(slowTop3.map((x) => x.letter));
+  const maxAvg = slowTop3[0]?.avgMs ?? 500;
+
+  const handleShareCard = async () => {
+    const res = await copyShareCardOrText({
+      username: profile.username,
+      snoovatarUrl: profile.snoovatarUrl,
+      countryCode: profile.countryCode,
+      challengeName: 'Career & Personal Best',
+      timeMs: soloStatus.officialTimeMs ?? profile.sprintPbMs,
+      rankToday: soloStatus.rank,
+      totalPlayers: soloStatus.totalPlayers,
+      eloAfter: profile.rating,
+      eloDelta: 0,
+      rankedMatchesPlayed: totalRanked,
+      streak: profile.streak,
+      postNumber,
+      theme,
+    });
+    setCopiedMsg(res.message);
+    window.setTimeout(() => setCopiedMsg(null), 2600);
+  };
+
+  return (
+    <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-2 py-2 sm:px-4 sm:py-4">
+      {/* Player Header & Tier Progression */}
+      <div className="card space-y-4 rounded-3xl p-4 sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <AvatarCircle
+              username={profile.username}
+              snoovatarUrl={profile.snoovatarUrl}
+              size="lg"
+            />
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-lg">{country.flag}</span>
+                <h1 className="text-lg font-extrabold text-ink sm:text-xl">
+                  u/{profile.username}
+                </h1>
+                {placed ? (
+                  <TierBadge tier={tierInfo.tier.name} size="xs" labelOverride={tierInfo.label} />
+                ) : (
+                  <span className="rounded-full border border-line bg-black/5 px-2.5 py-0.5 font-mono text-[11px] font-bold text-ink-2 dark:bg-white/8">
+                    {formatPlacementLabel(totalRanked)}
+                  </span>
+                )}
+              </div>
+              <p className="mt-0.5 font-mono text-xs font-semibold text-ink-3">
+                {country.name} · {country.continent}
+                {rankedStanding?.worldRank ? ` · World #${rankedStanding.worldRank}` : ''}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onOpenCountryPicker}
+            className="btn btn-secondary btn-sm"
+          >
+            <Flag className="h-3.5 w-3.5" />
+            Change flag
+          </button>
+        </div>
+
+        <div className="space-y-1.5">
+          <div className="flex justify-between text-xs font-bold">
+            <span className="text-ink">
+              {placed ? `${tierInfo.label} (${profile.rating} Elo)` : `Rating ${profile.rating}`}
+            </span>
+            <span className="font-mono text-ink-2">
+              {!placed
+                ? `${Math.max(0, 5 - totalRanked)} placements left`
+                : tierInfo.nextTierElo
+                  ? `${Math.max(1, tierInfo.nextTierElo - profile.rating)} pts to next tier`
+                  : 'Grandmaster max tier'}
+            </span>
+          </div>
+          <div className="h-2.5 overflow-hidden rounded-full bg-black/8 dark:bg-white/10">
+            <div
+              className="h-full rounded-full bg-accent transition-all duration-500"
+              style={{ width: `${Math.max(6, tierInfo.progressPct)}%` }}
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* 4 Core Career Stats */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="card rounded-2xl p-3.5">
+          <div className="flex items-center gap-1.5 text-[11px] font-bold text-ink-3">
+            <Timer className="h-3.5 w-3.5 text-accent" />
+            Sprint PB
+          </div>
+          <div className="mt-1 font-mono text-xl font-extrabold text-ink">
+            {profile.sprintPbMs ? formatMs(profile.sprintPbMs) : '—'}
+          </div>
+          <div className="text-[11px] font-semibold text-ink-2">Classic A→Z</div>
+        </div>
+
+        <div className="card rounded-2xl p-3.5">
+          <div className="flex items-center gap-1.5 text-[11px] font-bold text-ink-3">
+            <Flame className="h-3.5 w-3.5 text-amber-500" />
+            Daily Streak
+          </div>
+          <div className="mt-1 font-mono text-xl font-extrabold text-ink">
+            {profile.streak}d
+          </div>
+          <div className="text-[11px] font-semibold text-ink-2">Best: {profile.bestStreak}d</div>
+        </div>
+
+        <div className="card rounded-2xl p-3.5">
+          <div className="flex items-center gap-1.5 text-[11px] font-bold text-ink-3">
+            <Shield className="h-3.5 w-3.5 text-accent" />
+            Ranked W–L
+          </div>
+          <div className="mt-1 font-mono text-xl font-extrabold text-ink">
+            {profile.rankedWins}–{profile.rankedLosses}
+          </div>
+          <div className="text-[11px] font-semibold text-ink-2">{winPct}% win rate</div>
+        </div>
+
+        <div className="card rounded-2xl p-3.5">
+          <div className="flex items-center gap-1.5 text-[11px] font-bold text-ink-3">
+            <Trophy className="h-3.5 w-3.5 text-amber-500" />
+            Today&apos;s Solo
+          </div>
+          <div className="mt-1 font-mono text-xl font-extrabold text-ink">
+            {soloStatus.officialTimeMs ? formatMs(soloStatus.officialTimeMs) : '—'}
+          </div>
+          <div className="text-[11px] font-semibold text-ink-2">
+            {soloStatus.rank ? `Rank #${soloStatus.rank}` : 'Not raced yet'}
+          </div>
+        </div>
+      </div>
+
+      {/* Slowest-Letter Heatmap (A–Z) */}
+      <div className="card space-y-3 rounded-3xl p-4 sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-extrabold text-ink sm:text-base">
+              Slowest-Letter Heatmap
+            </h2>
+            <p className="text-xs text-ink-2">
+              Average time per letter across your races — slowest 3 keys highlighted.
+            </p>
+          </div>
+          {slowTop3.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {slowTop3.map((item) => (
+                <span
+                  key={item.letter}
+                  className="whitespace-nowrap rounded-full bg-danger/15 px-2 py-0.5 font-mono text-[11px] font-bold text-danger"
+                >
+                  {item.letter} · {(item.avgMs / 1000).toFixed(2)}s
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="grid grid-cols-7 gap-1.5 sm:grid-cols-13">
+          {letterEntries.map((item) => {
+            const isSlow = slowSet.has(item.letter);
+            const ratio = item.avgMs !== null ? item.avgMs / Math.max(150, maxAvg) : 0;
+            const cls =
+              item.avgMs === null
+                ? 'subtile text-ink-3'
+                : isSlow
+                  ? 'border-danger/60 bg-danger/15 text-danger'
+                  : ratio > 0.65
+                    ? 'border-amber-400/50 bg-amber-500/12 text-amber-700 dark:text-amber-300'
+                    : 'border-win/40 bg-win/12 text-win';
+            return (
+              <div
+                key={item.letter}
+                className={`flex flex-col items-center justify-center rounded-xl border py-1.5 ${cls}`}
+              >
+                <span className="font-mono text-xs font-extrabold">{item.letter}</span>
+                <span className="font-mono text-[9px] font-bold opacity-85">
+                  {item.avgMs !== null ? `${item.avgMs}ms` : '—'}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Share Card CTA (1 primary button on screen) */}
+      <div className="card flex flex-wrap items-center justify-between gap-3 rounded-3xl p-4 sm:p-5">
+        <div>
+          <h2 className="text-sm font-extrabold text-ink sm:text-base">Career Share Card</h2>
+          <p className="text-xs text-ink-2">
+            Copies a high-contrast PNG summary card (or formatted text in mobile webviews).
+          </p>
+        </div>
+
+        <button type="button" onClick={() => void handleShareCard()} className="btn btn-primary">
+          {copiedMsg ? <Check className="h-4 w-4" /> : <Share2 className="h-4 w-4" />}
+          {copiedMsg ?? 'Copy Share Card'}
+        </button>
+      </div>
+    </div>
+  );
+}

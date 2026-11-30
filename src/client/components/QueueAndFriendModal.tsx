@@ -39,6 +39,8 @@ function QueueSearchDialog({
   onCancel: () => void;
 }) {
   const [waitedMs, setWaitedMs] = useState(0);
+  const [botOfferAvailable, setBotOfferAvailable] = useState(false);
+  const [botAccepted, setBotAccepted] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -67,6 +69,8 @@ function QueueSearchDialog({
         if (cancelled) return;
         if (res.status === 'matched' && res.match) {
           onMatched(res.match);
+        } else if (res.status === 'bot-available') {
+          setBotOfferAvailable(true);
         }
       })
       .catch((err) => {
@@ -82,6 +86,8 @@ function QueueSearchDialog({
           if (cancelled) return;
           if (res.status === 'matched' && res.match) {
             onMatched(res.match);
+          } else if (res.status === 'bot-available') {
+            setBotOfferAvailable(true);
           }
         })
         .catch(() => {
@@ -97,21 +103,37 @@ function QueueSearchDialog({
     };
   }, [queue, userId, onMatched]);
 
-  const statusText =
-    waitedMs >= 8500
-      ? 'Locking in a matched Smart Bot opponent...'
-      : waitedMs >= 6000
-        ? 'Widening rating search across Reddit...'
-        : waitedMs >= 3000
-          ? 'Expanding skill range...'
-          : 'Searching for an online opponent...';
+  const targetSec =
+    queue === 'ranked'
+      ? Math.round(MATCHMAKING_CONFIG.rankedBotOfferWaitMs / 1000)
+      : Math.round(MATCHMAKING_CONFIG.botFallbackWaitMs / 1000);
+
+  const statusText = botOfferAvailable
+    ? 'No human opponents matched after 20s — ready to play a Smart Bot?'
+    : waitedMs >= targetSec * 650
+      ? 'Widening rating search across Reddit...'
+      : waitedMs >= 3000
+        ? 'Expanding skill range...'
+        : 'Searching for an online opponent...';
+
+  const handleAcceptBot = async () => {
+    setBotAccepted(true);
+    setError(null);
+    try {
+      const res = await apiClient.acceptBotMatch();
+      onMatched(res.match);
+    } catch (err) {
+      setBotAccepted(false);
+      setError(err instanceof Error ? err.message : 'Could not start bot match.');
+    }
+  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
       <div className="glass-bezel w-full max-w-sm">
         <div className="glass-chamber space-y-5 p-6 text-center">
           <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-accent/15 text-accent">
-            <Loader2 className="h-6 w-6 animate-spin" />
+            <Loader2 className={`h-6 w-6 ${botOfferAvailable ? '' : 'animate-spin'}`} />
           </div>
           <div className="space-y-1">
             <div className="eyebrow">{queue === 'ranked' ? 'Ranked 1v1' : 'Today’s 1v1'}</div>
@@ -121,7 +143,9 @@ function QueueSearchDialog({
 
           <div className="subtile rounded-xl px-4 py-2 font-mono text-lg font-extrabold text-ink">
             {(waitedMs / 1000).toFixed(1)}s
-            <span className="ml-2 text-xs font-semibold text-ink-3">/ 10.0s bot fallback</span>
+            <span className="ml-2 text-xs font-semibold text-ink-3">
+              / {targetSec}s {queue === 'ranked' ? 'human search' : 'bot offer'}
+            </span>
           </div>
 
           {error && (
@@ -130,16 +154,40 @@ function QueueSearchDialog({
             </div>
           )}
 
-          <button
-            type="button"
-            onClick={() => {
-              void apiClient.leaveQueue().catch(() => undefined);
-              onCancel();
-            }}
-            className="btn btn-secondary w-full"
-          >
-            Cancel Search
-          </button>
+          {botOfferAvailable ? (
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                disabled={botAccepted}
+                onClick={() => void handleAcceptBot()}
+                className="btn btn-primary w-full"
+              >
+                <Swords className="h-4 w-4" />
+                {botAccepted ? 'Starting vs Bot...' : 'Play vs Bot'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void apiClient.leaveQueue().catch(() => undefined);
+                  onCancel();
+                }}
+                className="btn btn-ghost w-full"
+              >
+                Cancel Search
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                void apiClient.leaveQueue().catch(() => undefined);
+                onCancel();
+              }}
+              className="btn btn-secondary w-full"
+            >
+              Cancel Search
+            </button>
+          )}
         </div>
       </div>
     </div>

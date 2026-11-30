@@ -18,10 +18,10 @@ describe('Bot presets and Smart Bot pace calibration', () => {
     expect(computeSmartBotMsPerLetter([150, 180])).toBeCloseTo(6300 / 26, 4);
   });
 
-  it('uses median of the last 5 normalized race times when 3+ exist', () => {
-    // Last 5 = [100, 500, 200, 300, 400] -> sorted [100, 200, 300, 400, 500] -> median 300
+  it('uses average of the last 5 normalized race times when 3+ exist', () => {
+    // Last 5 = [100, 500, 200, 300, 400] -> mean 300
     expect(computeSmartBotMsPerLetter([999, 100, 500, 200, 300, 400])).toBe(300);
-    // 4 elements [100, 200, 300, 400] -> avg of 200 & 300 = 250
+    // 4 elements [100, 200, 300, 400] -> mean 250
     expect(computeSmartBotMsPerLetter([100, 200, 300, 400])).toBe(250);
   });
 

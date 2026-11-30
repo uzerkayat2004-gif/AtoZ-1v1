@@ -1,8 +1,10 @@
-import { Moon, Sun, Volume2, X } from 'lucide-react';
+import { Flag, Moon, Sun, Volume2, VolumeX, X } from 'lucide-react';
+import { getCountryByCode } from '../../shared/countries';
 import type {
   AudioProfile,
   GameSettings,
   KeyLayoutMode,
+  PlayerProfile,
   ThemeMode,
 } from '../../shared/types';
 import { soundEngine } from '../engine/soundEngine';
@@ -18,6 +20,8 @@ type SettingsModalProps = {
   onChangeLayout: (layout: KeyLayoutMode) => void;
   settings: GameSettings;
   onUpdateSetting: <K extends keyof GameSettings>(key: K, value: GameSettings[K]) => void;
+  profile: PlayerProfile | null;
+  onOpenCountryPicker: () => void;
 };
 
 const AUDIO_OPTIONS: Array<{ value: AudioProfile; label: string }> = [
@@ -58,6 +62,36 @@ function CreamySwitch({
   );
 }
 
+function VolumeRow({
+  label,
+  value,
+  disabled,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  disabled?: boolean | undefined;
+  onChange: (next: number) => void;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-3">
+      <span className="w-16 text-xs font-bold text-ink-2">{label}</span>
+      <input
+        type="range"
+        min={0}
+        max={100}
+        disabled={disabled}
+        value={Math.round(value * 100)}
+        onChange={(e) => onChange(Number(e.target.value) / 100)}
+        className="h-1.5 flex-1 cursor-pointer accent-[var(--color-accent)] disabled:opacity-45"
+      />
+      <span className="w-9 text-right font-mono text-[11px] font-bold text-ink-3">
+        {Math.round(value * 100)}%
+      </span>
+    </div>
+  );
+}
+
 export function SettingsModal({
   open,
   onClose,
@@ -69,8 +103,12 @@ export function SettingsModal({
   onChangeLayout,
   settings,
   onUpdateSetting,
+  profile,
+  onOpenCountryPicker,
 }: SettingsModalProps) {
   if (!open) return null;
+
+  const country = getCountryByCode(profile?.countryCode);
 
   return (
     <div
@@ -79,8 +117,8 @@ export function SettingsModal({
       aria-modal="true"
       aria-label="Settings"
     >
-      <div className="glass-bezel w-full max-w-md">
-        <div className="glass-chamber space-y-4 p-4 sm:p-5">
+      <div className="glass-bezel max-h-[90dvh] w-full max-w-md overflow-y-auto">
+        <div className="glass-chamber space-y-3.5 p-4 sm:p-5">
           <div className="flex items-center justify-between">
             <h2 className="text-lg font-extrabold text-ink">Settings</h2>
             <button
@@ -93,8 +131,8 @@ export function SettingsModal({
             </button>
           </div>
 
-          <div className="space-y-3">
-            <div className="flex items-center justify-between rounded-xl border border-line px-3 py-2.5">
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between rounded-xl border border-line px-3 py-2">
               <span className="text-sm font-semibold text-ink">Appearance</span>
               <button type="button" onClick={onToggleTheme} className="btn btn-secondary btn-sm">
                 {theme === 'dark' ? (
@@ -111,11 +149,49 @@ export function SettingsModal({
               </button>
             </div>
 
-            <div className="space-y-1.5 rounded-xl border border-line p-3">
-              <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-ink-3">
-                <Volume2 className="h-3.5 w-3.5" />
-                Switch Sound
+            {profile && (
+              <div className="flex items-center justify-between rounded-xl border border-line px-3 py-2">
+                <span className="flex items-center gap-2 text-sm font-semibold text-ink">
+                  <Flag className="h-3.5 w-3.5 text-accent" />
+                  Country Flag
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenCountryPicker();
+                  }}
+                  className="btn btn-secondary btn-sm"
+                >
+                  <span>{country.flag}</span>
+                  <span>{country.name}</span>
+                </button>
               </div>
+            )}
+
+            <div className="space-y-2 rounded-xl border border-line p-3">
+              <div className="flex items-center justify-between">
+                <span className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-ink-3">
+                  {settings.masterMuted ? (
+                    <VolumeX className="h-3.5 w-3.5 text-danger" />
+                  ) : (
+                    <Volume2 className="h-3.5 w-3.5" />
+                  )}
+                  Audio Mixer
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onUpdateSetting('masterMuted', !settings.masterMuted)}
+                  className={`cursor-pointer rounded-lg px-2 py-0.5 font-mono text-[11px] font-bold ${
+                    settings.masterMuted
+                      ? 'bg-danger/15 text-danger'
+                      : 'bg-black/5 text-ink-2 dark:bg-white/8'
+                  }`}
+                >
+                  {settings.masterMuted ? 'Muted' : 'Mute All'}
+                </button>
+              </div>
+
               <div className="grid grid-cols-4 gap-1">
                 {AUDIO_OPTIONS.map((opt) => (
                   <button
@@ -137,6 +213,27 @@ export function SettingsModal({
                     {opt.label}
                   </button>
                 ))}
+              </div>
+
+              <div className="space-y-1.5 pt-1">
+                <VolumeRow
+                  label="SFX"
+                  value={settings.sfxVolume}
+                  disabled={settings.masterMuted}
+                  onChange={(v) => onUpdateSetting('sfxVolume', v)}
+                />
+                <VolumeRow
+                  label="Voice"
+                  value={settings.voiceVolume}
+                  disabled={settings.masterMuted || !settings.voiceEnabled}
+                  onChange={(v) => onUpdateSetting('voiceVolume', v)}
+                />
+                <VolumeRow
+                  label="Music"
+                  value={settings.musicVolume}
+                  disabled={settings.masterMuted}
+                  onChange={(v) => onUpdateSetting('musicVolume', v)}
+                />
               </div>
             </div>
 
@@ -164,19 +261,34 @@ export function SettingsModal({
 
             <div className="space-y-1 rounded-xl border border-line p-2">
               <CreamySwitch
-                label="Show rival progress bar"
+                label="Voice lines"
+                checked={settings.voiceEnabled}
+                onChange={(v) => onUpdateSetting('voiceEnabled', v)}
+              />
+              <CreamySwitch
+                label="Voice captions"
+                checked={settings.captionsEnabled}
+                onChange={(v) => onUpdateSetting('captionsEnabled', v)}
+              />
+              <CreamySwitch
+                label="Show solo ghost lanes"
+                checked={settings.showGhosts}
+                onChange={(v) => onUpdateSetting('showGhosts', v)}
+              />
+              <CreamySwitch
+                label="Show rival progress bar in 1v1"
                 checked={settings.showRivalGhost}
                 onChange={(v) => onUpdateSetting('showRivalGhost', v)}
               />
               <CreamySwitch
-                label="Key release acoustic tick"
-                checked={settings.keyUpSound}
-                onChange={(v) => onUpdateSetting('keyUpSound', v)}
-              />
-              <CreamySwitch
-                label="Live speed & accuracy HUD"
+                label="Show live accuracy & errors"
                 checked={settings.showLiveStats}
                 onChange={(v) => onUpdateSetting('showLiveStats', v)}
+              />
+              <CreamySwitch
+                label="Floating letter background"
+                checked={settings.showAmbientBg}
+                onChange={(v) => onUpdateSetting('showAmbientBg', v)}
               />
             </div>
           </div>

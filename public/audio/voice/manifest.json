@@ -1,0 +1,389 @@
+{
+  "voice": "Puck",
+  "entries": [
+    {
+      "category": "taunt_start",
+      "file": "/audio/voice/taunt_start/1.mp3",
+      "caption": "Think you're faster? Prove it.",
+      "available": false
+    },
+    {
+      "category": "taunt_start",
+      "file": "/audio/voice/taunt_start/2.mp3",
+      "caption": "If you think you can beat me, let's go.",
+      "available": false
+    },
+    {
+      "category": "taunt_start",
+      "file": "/audio/voice/taunt_start/3.mp3",
+      "caption": "Let's see what those thumbs can do.",
+      "available": false
+    },
+    {
+      "category": "taunt_start",
+      "file": "/audio/voice/taunt_start/4.mp3",
+      "caption": "Typing gloves on. Let's run it.",
+      "available": false
+    },
+    {
+      "category": "taunt_start",
+      "file": "/audio/voice/taunt_start/5.mp3",
+      "caption": "Hope you stretched. You're gonna need it.",
+      "available": false
+    },
+    {
+      "category": "roast_solo_fail",
+      "file": "/audio/voice/roast_solo_fail/1.mp3",
+      "caption": "Bro can't even beat the clock. How you gonna beat a player?",
+      "available": false
+    },
+    {
+      "category": "roast_solo_fail",
+      "file": "/audio/voice/roast_solo_fail/2.mp3",
+      "caption": "The alphabet has twenty-six letters. You knew like nineteen.",
+      "available": false
+    },
+    {
+      "category": "roast_solo_fail",
+      "file": "/audio/voice/roast_solo_fail/3.mp3",
+      "caption": "Skill issue. Massive skill issue.",
+      "available": false
+    },
+    {
+      "category": "roast_solo_fail",
+      "file": "/audio/voice/roast_solo_fail/4.mp3",
+      "caption": "The timer won. The timer doesn't even have hands.",
+      "available": false
+    },
+    {
+      "category": "roast_solo_fail",
+      "file": "/audio/voice/roast_solo_fail/5.mp3",
+      "caption": "Were you typing or sending a voice note?",
+      "available": false
+    },
+    {
+      "category": "roast_solo_fail",
+      "file": "/audio/voice/roast_solo_fail/6.mp3",
+      "caption": "That wasn't a run. That was a walk.",
+      "available": false
+    },
+    {
+      "category": "roast_solo_fail",
+      "file": "/audio/voice/roast_solo_fail/7.mp3",
+      "caption": "Kindergarten called. They want their alphabet back.",
+      "available": false
+    },
+    {
+      "category": "roast_solo_fail",
+      "file": "/audio/voice/roast_solo_fail/8.mp3",
+      "caption": "So close! Just kidding. Not close at all.",
+      "available": false
+    },
+    {
+      "category": "roast_solo_fail",
+      "file": "/audio/voice/roast_solo_fail/9.mp3",
+      "caption": "Even a flip phone types faster than that.",
+      "available": false
+    },
+    {
+      "category": "roast_solo_fail",
+      "file": "/audio/voice/roast_solo_fail/10.mp3",
+      "caption": "Don't worry, the clock won't tell anyone. I will, though.",
+      "available": false
+    },
+    {
+      "category": "roast_lost_bot",
+      "file": "/audio/voice/roast_lost_bot/1.mp3",
+      "caption": "You lost to a bot. A bot, bro.",
+      "available": false
+    },
+    {
+      "category": "roast_lost_bot",
+      "file": "/audio/voice/roast_lost_bot/2.mp3",
+      "caption": "The robot didn't even try. It was on low battery.",
+      "available": false
+    },
+    {
+      "category": "roast_lost_bot",
+      "file": "/audio/voice/roast_lost_bot/3.mp3",
+      "caption": "Beep boop. That's bot for 'get good.'",
+      "available": false
+    },
+    {
+      "category": "roast_lost_bot",
+      "file": "/audio/voice/roast_lost_bot/4.mp3",
+      "caption": "Lost to a toaster with Wi-Fi. Incredible.",
+      "available": false
+    },
+    {
+      "category": "roast_lost_bot",
+      "file": "/audio/voice/roast_lost_bot/5.mp3",
+      "caption": "The bot's putting this on its resume.",
+      "available": false
+    },
+    {
+      "category": "roast_lost_bot",
+      "file": "/audio/voice/roast_lost_bot/6.mp3",
+      "caption": "Bro, the bot was lagging and still won.",
+      "available": false
+    },
+    {
+      "category": "roast_lost_bot",
+      "file": "/audio/voice/roast_lost_bot/7.mp3",
+      "caption": "Humanity was counting on you. Humanity is disappointed.",
+      "available": false
+    },
+    {
+      "category": "roast_lost_bot",
+      "file": "/audio/voice/roast_lost_bot/8.mp3",
+      "caption": "Imagine losing to code. Couldn't be me. It's you, though.",
+      "available": false
+    },
+    {
+      "category": "roast_lost_player",
+      "file": "/audio/voice/roast_lost_player/1.mp3",
+      "caption": "You got cooked. Medium rare.",
+      "available": false
+    },
+    {
+      "category": "roast_lost_player",
+      "file": "/audio/voice/roast_lost_player/2.mp3",
+      "caption": "GG. Mostly G for them.",
+      "available": false
+    },
+    {
+      "category": "roast_lost_player",
+      "file": "/audio/voice/roast_lost_player/3.mp3",
+      "caption": "That's an L. Twenty-six letters and you picked L.",
+      "available": false
+    },
+    {
+      "category": "roast_lost_player",
+      "file": "/audio/voice/roast_lost_player/4.mp3",
+      "caption": "They typed the alphabet. You typed a cry for help.",
+      "available": false
+    },
+    {
+      "category": "roast_lost_player",
+      "file": "/audio/voice/roast_lost_player/5.mp3",
+      "caption": "Rematch? Or do you need a minute to stretch those thumbs?",
+      "available": false
+    },
+    {
+      "category": "roast_lost_player",
+      "file": "/audio/voice/roast_lost_player/6.mp3",
+      "caption": "Your keyboard wants a new owner.",
+      "available": false
+    },
+    {
+      "category": "roast_lost_player",
+      "file": "/audio/voice/roast_lost_player/7.mp3",
+      "caption": "Respectfully... that was embarrassing.",
+      "available": false
+    },
+    {
+      "category": "roast_lost_player",
+      "file": "/audio/voice/roast_lost_player/8.mp3",
+      "caption": "They didn't beat you. They deleted you.",
+      "available": false
+    },
+    {
+      "category": "roast_lost_player",
+      "file": "/audio/voice/roast_lost_player/9.mp3",
+      "caption": "Go practice on the bots. Oh wait, you lose to those too.",
+      "available": false
+    },
+    {
+      "category": "hype_win",
+      "file": "/audio/voice/hype_win/1.mp3",
+      "caption": "Too easy! Next!",
+      "available": false
+    },
+    {
+      "category": "hype_win",
+      "file": "/audio/voice/hype_win/2.mp3",
+      "caption": "Absolutely cooked them!",
+      "available": false
+    },
+    {
+      "category": "hype_win",
+      "file": "/audio/voice/hype_win/3.mp3",
+      "caption": "Fingers of a god!",
+      "available": false
+    },
+    {
+      "category": "hype_win",
+      "file": "/audio/voice/hype_win/4.mp3",
+      "caption": "Go tell them who the boss is!",
+      "available": false
+    },
+    {
+      "category": "hype_win",
+      "file": "/audio/voice/hype_win/5.mp3",
+      "caption": "Clean. Sweep. Done.",
+      "available": false
+    },
+    {
+      "category": "hype_win",
+      "file": "/audio/voice/hype_win/6.mp3",
+      "caption": "They're still on letter M. Legendary.",
+      "available": false
+    },
+    {
+      "category": "hype_win",
+      "file": "/audio/voice/hype_win/7.mp3",
+      "caption": "Keyboard's on fire! Somebody call the fire department!",
+      "available": false
+    },
+    {
+      "category": "hype_win",
+      "file": "/audio/voice/hype_win/8.mp3",
+      "caption": "That's what we call a typing diff.",
+      "available": false
+    },
+    {
+      "category": "hype_pb",
+      "file": "/audio/voice/hype_pb/1.mp3",
+      "caption": "New personal best! Past you is shaking.",
+      "available": false
+    },
+    {
+      "category": "hype_pb",
+      "file": "/audio/voice/hype_pb/2.mp3",
+      "caption": "You just beat your own record. Who even are you?",
+      "available": false
+    },
+    {
+      "category": "hype_pb",
+      "file": "/audio/voice/hype_pb/3.mp3",
+      "caption": "PB! Screenshot that right now.",
+      "available": false
+    },
+    {
+      "category": "hype_pb",
+      "file": "/audio/voice/hype_pb/4.mp3",
+      "caption": "Your old self just got retired.",
+      "available": false
+    },
+    {
+      "category": "hype_pb",
+      "file": "/audio/voice/hype_pb/5.mp3",
+      "caption": "Faster than ever. Keep cooking.",
+      "available": false
+    },
+    {
+      "category": "hype_top5",
+      "file": "/audio/voice/hype_top5/1.mp3",
+      "caption": "Top five today! The leaderboard knows your name.",
+      "available": false
+    },
+    {
+      "category": "hype_top5",
+      "file": "/audio/voice/hype_top5/2.mp3",
+      "caption": "Top five! The crown is right there.",
+      "available": false
+    },
+    {
+      "category": "hype_top5",
+      "file": "/audio/voice/hype_top5/3.mp3",
+      "caption": "You're top five. Now go take number one.",
+      "available": false
+    },
+    {
+      "category": "hype_rank1",
+      "file": "/audio/voice/hype_rank1/1.mp3",
+      "caption": "Number one! Bow down, everyone.",
+      "available": false
+    },
+    {
+      "category": "hype_rank1",
+      "file": "/audio/voice/hype_rank1/2.mp3",
+      "caption": "King of the alphabet today!",
+      "available": false
+    },
+    {
+      "category": "hype_rank1",
+      "file": "/audio/voice/hype_rank1/3.mp3",
+      "caption": "Number one! Come dethrone me. I dare you.",
+      "available": false
+    },
+    {
+      "category": "hype_rank1",
+      "file": "/audio/voice/hype_rank1/4.mp3",
+      "caption": "The crown is yours. Guard it.",
+      "available": false
+    },
+    {
+      "category": "hype_streak",
+      "file": "/audio/voice/hype_streak/1.mp3",
+      "caption": "Streak's alive! Don't you dare break it.",
+      "available": false
+    },
+    {
+      "category": "hype_streak",
+      "file": "/audio/voice/hype_streak/2.mp3",
+      "caption": "Another day, another W. Streak's on fire!",
+      "available": false
+    },
+    {
+      "category": "hype_streak",
+      "file": "/audio/voice/hype_streak/3.mp3",
+      "caption": "Consistency king! See you tomorrow.",
+      "available": false
+    },
+    {
+      "category": "rank_up",
+      "file": "/audio/voice/rank_up/1.mp3",
+      "caption": "Promoted to Silver!",
+      "available": false
+    },
+    {
+      "category": "rank_up",
+      "file": "/audio/voice/rank_up/2.mp3",
+      "caption": "Promoted to Gold!",
+      "available": false
+    },
+    {
+      "category": "rank_up",
+      "file": "/audio/voice/rank_up/3.mp3",
+      "caption": "Promoted to Platinum!",
+      "available": false
+    },
+    {
+      "category": "rank_up",
+      "file": "/audio/voice/rank_up/4.mp3",
+      "caption": "Promoted to Diamond! Now we're talking.",
+      "available": false
+    },
+    {
+      "category": "rank_up",
+      "file": "/audio/voice/rank_up/5.mp3",
+      "caption": "Master! The keyboard fears you.",
+      "available": false
+    },
+    {
+      "category": "rank_up",
+      "file": "/audio/voice/rank_up/6.mp3",
+      "caption": "Grandmaster! Absolute legend.",
+      "available": false
+    },
+    {
+      "category": "rank_down",
+      "file": "/audio/voice/rank_down/1.mp3",
+      "caption": "Demoted. Pack your bags.",
+      "available": false
+    },
+    {
+      "category": "rank_down",
+      "file": "/audio/voice/rank_down/2.mp3",
+      "caption": "Down you go. Climb back up, soldier.",
+      "available": false
+    },
+    {
+      "category": "rank_down",
+      "file": "/audio/voice/rank_down/3.mp3",
+      "caption": "Rank down. The ladder is slippery, huh?",
+      "available": false
+    }
+  ]
+}

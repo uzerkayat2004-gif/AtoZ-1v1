@@ -7,7 +7,9 @@ import {
 import type {
   DailyMetadata,
   DuelChallengeSpec,
+  DuelDailyKind,
   SoloChallengeSpec,
+  SoloDailyKind,
 } from './types';
 
 const MONTHS_SHORT = [
@@ -207,16 +209,81 @@ export function getDuelChallengeForDay(dayKey: string): DuelChallengeSpec {
   };
 }
 
-export function getDailyMetadata(dayKey: string): DailyMetadata {
+export const SOLO_TROLL_BANK: Record<SoloDailyKind, readonly [string, string, string]> = {
+  'beat-the-clock': [
+    "A to Z in {limit} seconds. Your thumbs aren't ready.",
+    '{limit} seconds. 26 letters. Zero excuses.',
+    'The clock is undefeated. Be the first.',
+  ],
+  'random-letters': [
+    'We shuffled the alphabet. Good luck, keyboard warrior.',
+    "Your muscle memory can't save you today.",
+    'Random letters. Random tears.',
+  ],
+  reverse: [
+    "Z to A. Yes, backwards. No, you can't.",
+    'Say the alphabet backwards. Now type it faster.',
+    'Backwards day. Your brain is not invited.',
+  ],
+  'triple-run': [
+    '78 letters, 30 seconds. Bet you choke at the second Q.',
+    'A to Z three times. Your fingers will file a complaint.',
+    'Three runs, zero breaks, one crown.',
+  ],
+};
+
+export const DUEL_HOOK_BANK: Record<DuelDailyKind, string> = {
+  'random-letters': "Think you're fast? 1v1 me.",
+  'double-atoz': '52 letters. Loser types in silence.',
+  reverse: 'Backwards duel. Who folds first?',
+  'win-streak': "3 wins in a row or you're bot food.",
+};
+
+export function pickSoloTrollLine(solo: SoloChallengeSpec, dayNumber: number): string {
+  const bank = SOLO_TROLL_BANK[solo.kind];
+  const idx = ((dayNumber % bank.length) + bank.length) % bank.length;
+  const raw = bank[idx] ?? bank[0];
+  const limitSecs = String(Math.round(solo.limitMs / 1000));
+  return raw.replace(/\{limit\}/g, limitSecs);
+}
+
+export function buildDailyPostTitle(params: {
+  postNumber: number;
+  trollLine: string;
+  soloName: string;
+  duelName: string;
+}): string {
+  const dayNum = Math.max(1, Math.floor(params.postNumber));
+  const full = `AtoZ Day ${dayNum}: ${params.trollLine} • ${params.soloName} + ${params.duelName}`;
+  if (full.length <= 300) return full;
+  return `${full.slice(0, 297)}...`;
+}
+
+export function getDailyMetadata(dayKey: string, postNumber?: number | undefined): DailyMetadata {
   const solo = getSoloChallengeForDay(dayKey);
   const duel = getDuelChallengeForDay(dayKey);
   const formattedDate = formatUtcPostDate(dayKey);
+  const dayNumber = getDayNumber(dayKey);
+  const resolvedPostNumber =
+    typeof postNumber === 'number' && Number.isFinite(postNumber) && postNumber >= 1
+      ? Math.floor(postNumber)
+      : Math.max(1, dayNumber + 1);
+  const trollLine = pickSoloTrollLine(solo, dayNumber);
+  const duelHook = DUEL_HOOK_BANK[duel.kind];
   return {
     dayKey,
     monthKey: getUtcMonthKey(dayKey),
-    dayNumber: getDayNumber(dayKey),
+    dayNumber,
+    postNumber: resolvedPostNumber,
     formattedDate,
-    postTitle: `AtoZ Daily: ${solo.name} + ${duel.name}, ${formattedDate}`,
+    postTitle: buildDailyPostTitle({
+      postNumber: resolvedPostNumber,
+      trollLine,
+      soloName: solo.name,
+      duelName: duel.name,
+    }),
+    trollLine,
+    duelHook,
     solo,
     duel,
   };

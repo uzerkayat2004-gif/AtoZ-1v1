@@ -22,21 +22,16 @@ describe('Sequence generation & typing engine', () => {
     expect([...shuffled].sort().join('')).toBe(ALPHABET.join(''));
   });
 
-  it('applies 300ms false-start lockout when typing during countdown', () => {
-    let state = createTypingState(ALPHABET, 'countdown');
-    const fsOutcome = processTypingKey(state, 'a', 500);
-    expect(fsOutcome.type).toBe('false-start');
-    if (fsOutcome.type !== 'false-start') throw new Error('expected false-start');
-    state = fsOutcome.state;
-    expect(state.falseStarted).toBe(true);
+  it('ignores keys pressed before GO in ready or countdown phases with zero mistakes', () => {
+    const readyState = createTypingState(ALPHABET, 'ready');
+    expect(processTypingKey(readyState, 'a', 100)).toEqual({ type: 'ignored' });
 
-    const started = beginRace(state, 1000);
-    expect(started.stunnedUntilMs).toBe(1000 + FALSE_START_STUN_MS);
+    const countdownState = createTypingState(ALPHABET, 'countdown');
+    expect(processTypingKey(countdownState, 'a', 500)).toEqual({ type: 'ignored' });
+    expect(countdownState.mistakes).toBe(0);
 
-    const locked = processTypingKey(started, 'a', 1150);
-    expect(locked.type).toBe('stunned-locked');
-
-    const unlocked = processTypingKey(started, 'a', 1301);
+    const started = beginRace(countdownState, 1000);
+    const unlocked = processTypingKey(started, 'a', 1050);
     expect(unlocked.type).toBe('hit');
   });
 

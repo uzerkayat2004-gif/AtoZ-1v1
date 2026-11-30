@@ -5,6 +5,7 @@ import type {
   KeyLayoutMode,
   ThemeMode,
 } from '../../shared/types';
+import { soundEngine } from '../engine/soundEngine';
 
 const KEYS = {
   theme: 'atoz:ui:theme',
@@ -63,10 +64,17 @@ function detectDefaultAudio(): AudioProfile {
 }
 
 const DEFAULT_SETTINGS: GameSettings = {
-  showAmbientBg: false,
+  showAmbientBg: true,
   showRivalGhost: true,
-  keyUpSound: true,
+  showGhosts: true,
+  keyUpSound: false,
   showLiveStats: true,
+  sfxVolume: 0.85,
+  voiceVolume: 0.9,
+  musicVolume: 0.75,
+  masterMuted: false,
+  voiceEnabled: true,
+  captionsEnabled: true,
 };
 
 function detectDefaultSettings(): GameSettings {
@@ -103,6 +111,24 @@ export function useUiPrefs() {
     applyThemeClass(theme);
     writeStorage(KEYS.theme, theme);
   }, [theme]);
+
+  useEffect(() => {
+    soundEngine.configureMix({
+      sfxVolume: settings.sfxVolume,
+      voiceVolume: settings.voiceVolume,
+      musicVolume: settings.musicVolume,
+      masterMuted: settings.masterMuted,
+      voiceEnabled: settings.voiceEnabled,
+      captionsEnabled: settings.captionsEnabled,
+    });
+  }, [
+    settings.captionsEnabled,
+    settings.masterMuted,
+    settings.musicVolume,
+    settings.sfxVolume,
+    settings.voiceEnabled,
+    settings.voiceVolume,
+  ]);
 
   const toggleTheme = useCallback(() => {
     setThemeState((prev) => (prev === 'dark' ? 'light' : 'dark'));

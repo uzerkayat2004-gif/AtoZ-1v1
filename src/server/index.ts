@@ -3,6 +3,7 @@ import { serve } from '@hono/node-server';
 import type { UiResponse } from '@devvit/web/shared';
 import { type TaskResponse, context, createServer, getServerPort } from '@devvit/web/server';
 import { ensureTodaysDailyPost } from './core/post';
+import { applyRankedDecaySweep } from './core/redisStore';
 import { api } from './routes/api';
 import { forms } from './routes/forms';
 import { menu } from './routes/menu';
@@ -28,6 +29,7 @@ internal.post('/daily-post', async (c) => {
 
   try {
     const result = await ensureTodaysDailyPost();
+    await applyRankedDecaySweep().catch(() => 0);
     if (isSchedulerTask) {
       return c.json<TaskResponse>({}, 200);
     }

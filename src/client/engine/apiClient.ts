@@ -5,11 +5,15 @@ import type {
   InitPayload,
   KeyLogEntry,
   LeaderboardResponse,
+  MatchEmote,
   MatchState,
+  PlayerProfile,
   QueueStatusResponse,
   QueueType,
   RaceStartRequest,
   RaceStartResponse,
+  RankedStanding,
+  RankingScope,
   ShareRequest,
   ShareResponse,
   SoloFinishRequest,
@@ -116,11 +120,43 @@ export const apiClient = {
       2
     );
   },
+  getScopedBoard(params: {
+    tab: BoardTabId;
+    dayKey: string;
+    scope?: RankingScope | undefined;
+    filter?: string | undefined;
+  }): Promise<LeaderboardResponse> {
+    const qs = new URLSearchParams({
+      tab: params.tab,
+      dayKey: params.dayKey,
+    });
+    if (params.scope) qs.set('scope', params.scope);
+    if (params.filter) qs.set('filter', params.filter);
+    return fetchJson<LeaderboardResponse>(
+      `/api/boards?${qs.toString()}`,
+      { cache: 'no-store' },
+      2
+    );
+  },
+  updateCountry(countryCode: string): Promise<{ profile: PlayerProfile; standing: RankedStanding }> {
+    return fetchJson<{ profile: PlayerProfile; standing: RankedStanding }>('/api/profile/country', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ countryCode }),
+    });
+  },
   startRace(body: RaceStartRequest): Promise<RaceStartResponse> {
     return fetchJson<RaceStartResponse>('/api/race/start', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
+    });
+  },
+  triggerRaceGo(raceId: string): Promise<{ serverStartAt: number }> {
+    return fetchJson<{ serverStartAt: number }>('/api/race/go', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ raceId }),
     });
   },
   finishSoloRace(body: SoloFinishRequest): Promise<SoloFinishResponse> {
@@ -143,6 +179,13 @@ export const apiClient = {
   },
   getQueueStatus(): Promise<QueueStatusResponse> {
     return fetchJson<QueueStatusResponse>('/api/queue/status', { cache: 'no-store' });
+  },
+  acceptBotMatch(): Promise<{ match: MatchState }> {
+    return fetchJson<{ match: MatchState }>('/api/queue/accept-bot', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
   },
   leaveQueue(): Promise<{ ok: boolean }> {
     return fetchJson<{ ok: boolean }>('/api/queue/leave', {
@@ -215,6 +258,32 @@ export const apiClient = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ matchId }),
     });
+  },
+  readyMatch(matchId: string): Promise<{ match: MatchState; serverNow: number }> {
+    return fetchJson<{ match: MatchState; serverNow: number }>('/api/match/ready', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ matchId }),
+    });
+  },
+  sendEmote(matchId: string, emote: MatchEmote): Promise<{ ok: boolean }> {
+    return fetchJson<{ ok: boolean }>('/api/match/emote', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ matchId, emote }),
+    });
+  },
+  requestRematch(
+    matchId: string
+  ): Promise<{ match: MatchState; rematchMatch?: MatchState | undefined; serverNow: number }> {
+    return fetchJson<{ match: MatchState; rematchMatch?: MatchState | undefined; serverNow: number }>(
+      '/api/match/rematch',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ matchId }),
+      }
+    );
   },
   shareResult(body: ShareRequest): Promise<ShareResponse> {
     return fetchJson<ShareResponse>('/api/share', {

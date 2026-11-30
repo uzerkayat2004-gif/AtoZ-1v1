@@ -39,11 +39,36 @@ export type TierName =
   | 'Master'
   | 'Grandmaster';
 
+export type Continent =
+  | 'Asia'
+  | 'Europe'
+  | 'North America'
+  | 'South America'
+  | 'Africa'
+  | 'Oceania';
+
+export type ContinentCode = 'AS' | 'EU' | 'NA' | 'SA' | 'AF' | 'OC';
+
+export type CountryInfo = {
+  code: string;
+  name: string;
+  flag: string;
+  continent: Continent;
+  continentCode: ContinentCode;
+};
+
 export type GameSettings = {
   showAmbientBg: boolean;
   showRivalGhost: boolean;
+  showGhosts: boolean;
   keyUpSound: boolean;
   showLiveStats: boolean;
+  sfxVolume: number;
+  voiceVolume: number;
+  musicVolume: number;
+  masterMuted: boolean;
+  voiceEnabled: boolean;
+  captionsEnabled: boolean;
 };
 
 /**
@@ -80,8 +105,11 @@ export type DailyMetadata = {
   dayKey: string;
   monthKey: string;
   dayNumber: number;
+  postNumber: number;
   formattedDate: string;
   postTitle: string;
+  trollLine: string;
+  duelHook: string;
   solo: SoloChallengeSpec;
   duel: DuelChallengeSpec;
 };
@@ -90,14 +118,21 @@ export type PlayerProfile = {
   userId: string;
   username: string;
   snoovatarUrl: string | null;
+  countryCode: string;
+  countryUpdatedAt: number;
+  countryChosen: boolean;
   rating: number;
   rankedWins: number;
   rankedLosses: number;
+  rankedWinStreak: number;
+  lastRankedAt: number;
   sprintPbMs: number | null;
+  pbOffsetsMs: number[] | null;
   recentTimes: number[];
   streak: number;
   bestStreak: number;
   lastStreakDay: string | null;
+  letterStats: Record<string, { totalMs: number; count: number }>;
   createdAt: number;
 };
 
@@ -120,14 +155,45 @@ export type BoardTabId =
   | 'ranked'
   | 'sprint';
 
+export type RankingScope = 'world' | 'continent' | 'country';
+
+export type MatchEmote = '😂' | '🔥' | '😤' | '👋';
+
+export type GhostRun = {
+  userId: string;
+  username: string;
+  snoovatarUrl: string | null;
+  totalMs: number;
+  offsetsMs: number[];
+  isBot?: boolean | undefined;
+  isOwnPb?: boolean | undefined;
+};
+
+export type RankedStanding = {
+  worldRank: number | null;
+  worldTotal: number;
+  continentRank: number | null;
+  continentTotal: number;
+  countryRank: number | null;
+  countryTotal: number;
+  continentCode: ContinentCode;
+  continentName: Continent;
+  countryCode: string;
+  countryName: string;
+  countryFlag: string;
+};
+
 export type LeaderboardRow = {
   rank: number;
   userId: string;
   username: string;
   snoovatarUrl: string | null;
+  countryCode?: string | undefined;
   score: number;
   displayValue: string;
   rating: number;
+  rankedWins?: number | undefined;
+  rankedLosses?: number | undefined;
   isCurrentUser: boolean;
 };
 
@@ -135,6 +201,8 @@ export type LeaderboardResponse = {
   tab: BoardTabId;
   dayKey: string;
   monthKey: string;
+  scope?: RankingScope | undefined;
+  filterCode?: string | undefined;
   rows: LeaderboardRow[];
   totalPlayers: number;
   currentUserRow: LeaderboardRow | null;
@@ -175,6 +243,11 @@ export type InitPayload = {
   todayPostId: string | null;
   todayPostUrl: string | null;
   subredditName: string | null;
+  postNumber: number;
+  racedTodayCount: number;
+  liveDuelsCount: number;
+  topGhosts: GhostRun[];
+  rankedStanding: RankedStanding | null;
   daily: DailyMetadata;
   postDaily: DailyMetadata;
   profile: PlayerProfile | null;
@@ -193,11 +266,14 @@ export type RaceStartResponse = {
   mode: 'solo-daily' | 'sprint';
   dayKey: string;
   sequence: string[];
-  serverStartAt: number;
+  serverStartAt: number | null;
   limitMs: number | null;
   runs: number;
   isPractice: boolean;
   challengeName: string;
+  postNumber: number;
+  ghosts: GhostRun[];
+  pbOffsetsMs: number[] | null;
 };
 
 export type SoloFinishRequest = {
@@ -228,6 +304,10 @@ export type SoloFinishResponse = {
   percentileFaster: number | null;
   streak: number;
   bestStreak: number;
+  ghostsBeaten: number;
+  ghostsTotal: number;
+  enteredTop5Today?: boolean | undefined;
+  tookRank1Today?: boolean | undefined;
   canShare: boolean;
   sharedToday: boolean;
   profile: PlayerProfile;
@@ -237,6 +317,7 @@ export type QueueParticipant = {
   userId: string;
   username: string;
   snoovatarUrl: string | null;
+  countryCode?: string | undefined;
   rating: number;
   isBot: boolean;
   recentTimes?: number[] | undefined;
@@ -279,9 +360,26 @@ export type BotRoundSchedule = {
 
 export type MatchMode = 'duel-daily' | 'ranked' | 'friend';
 
+export type EloChangeSummary = {
+  before: number;
+  after: number;
+  delta: number;
+  matchesBefore: number;
+  matchesAfter: number;
+  placedBefore: boolean;
+  placedAfter: boolean;
+  tierBefore: TierName;
+  tierAfter: TierName;
+  promoted: boolean;
+  demoted: boolean;
+  botHalfK?: boolean | undefined;
+  botCutoffZero?: boolean | undefined;
+};
+
 export type MatchState = {
   matchId: string;
   dayKey: string;
+  postNumber?: number | undefined;
   mode: MatchMode;
   queueOrigin: QueueType | 'friend';
   unrankedBotFallback: boolean;
@@ -291,9 +389,11 @@ export type MatchState = {
   runs: number;
   letterCount: number;
   roundLimitMs: number;
-  status: 'countdown' | 'racing' | 'round-over' | 'finished';
+  status: 'ready-check' | 'countdown' | 'racing' | 'round-over' | 'finished' | 'cancelled';
   players: [QueueParticipant, QueueParticipant];
   playerIds: [string, string];
+  readyBy: Record<string, boolean>;
+  readyDeadlineAt: number;
   scores: Record<string, number>;
   currentRound: number;
   roundStartAt: number;
@@ -303,7 +403,7 @@ export type MatchState = {
   roundHistory: MatchRoundSummary[];
   winnerUserId: string | null;
   botSchedules?: Record<number, BotRoundSchedule> | undefined;
-  eloChanges?: Record<string, { before: number; after: number; delta: number }> | undefined;
+  eloChanges?: Record<string, EloChangeSummary> | undefined;
   streakUpdate?: { streak: number; bestStreak: number } | undefined;
   dailyCompletedBy?: Record<
     string,
@@ -316,6 +416,9 @@ export type MatchState = {
       streakClean: boolean;
     }
   > | undefined;
+  rematchVotes?: Record<string, boolean> | undefined;
+  rematchDeadlineAt?: number | undefined;
+  rematchMatchId?: string | undefined;
   lastHeartbeatAt: Record<string, number>;
   lastProgressAt: Record<string, number>;
   lastProgressIndex: Record<string, number>;
@@ -325,7 +428,7 @@ export type MatchState = {
 };
 
 export type QueueStatusResponse = {
-  status: 'idle' | 'queued' | 'matched';
+  status: 'idle' | 'queued' | 'bot-available' | 'matched';
   queue: QueueType | null;
   waitedMs: number;
   match?: MatchState | undefined;
@@ -351,6 +454,15 @@ export type RealtimeUserEvent =
 
 export type RealtimeMatchEvent =
   | { type: 'match_found'; match: MatchState }
+  | { type: 'player_ready'; matchId: string; userId: string; match: MatchState }
+  | {
+      type: 'countdown_start';
+      matchId: string;
+      round: number;
+      serverStartAt: number;
+      match: MatchState;
+    }
+  | { type: 'match_cancelled'; matchId: string; reason: string; match: MatchState }
   | {
       type: 'round_ready';
       matchId: string;
@@ -361,6 +473,15 @@ export type RealtimeMatchEvent =
       runs: number;
     }
   | { type: 'progress'; matchId: string; round: number; userId: string; index: number }
+  | {
+      type: 'match_emote';
+      matchId: string;
+      userId: string;
+      emote: MatchEmote;
+      sentAt: number;
+    }
+  | { type: 'rematch_update'; matchId: string; match: MatchState }
+  | { type: 'rematch_ready'; matchId: string; newMatch: MatchState }
   | { type: 'round_result'; matchId: string; summary: MatchRoundSummary; match: MatchState }
   | { type: 'match_result'; matchId: string; match: MatchState }
   | { type: 'opponent_left'; matchId: string; userId: string; match: MatchState };

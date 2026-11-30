@@ -1,6 +1,6 @@
 import './index.css';
 
-import { StrictMode, useCallback, useEffect, useState } from 'react';
+import { StrictMode, useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   getShareData,
@@ -10,32 +10,75 @@ import {
   showToast,
 } from '@devvit/web/client';
 import { isT3 } from '@devvit/shared-types/tid.js';
-import { Loader2, RefreshCw } from 'lucide-react';
+import { Loader2, MessageSquareQuote, RefreshCw } from 'lucide-react';
 import type {
-  BoardTabId,
   BotPreset,
   InitPayload,
+  KeyLogEntry,
   MatchState,
+  PlayerProfile,
   QueueType,
   RaceStartResponse,
   SequenceMode,
   SeriesFormat,
   SoloFinishResponse,
 } from '../shared/types';
+import { AmbientAlphabetBg } from './components/AmbientAlphabetBg';
 import { BoardsView } from './components/BoardsView';
+import { CountryPickerModal } from './components/CountryPickerModal';
 import { FriendDuelModal, QueueOverlay } from './components/QueueAndFriendModal';
 import { SettingsModal } from './components/SettingsModal';
 import { apiClient, syncServerClock } from './engine/apiClient';
+import { soundEngine, type ActiveVoiceCaption } from './engine/soundEngine';
 import { useUiPrefs } from './hooks/useUiPrefs';
 import { ArenaView, type ArenaSession } from './views/ArenaView';
-import { HomeView } from './views/HomeView';
+import { HomeView, type ShellNavTab } from './views/HomeView';
 import { ResultView, type AnyResultPayload } from './views/ResultView';
 
 type ScreenState =
   | { kind: 'home' }
-  | { kind: 'boards'; tab: BoardTabId }
   | { kind: 'arena'; session: ArenaSession }
   | { kind: 'result'; payload: AnyResultPayload };
+
+type LaunchIntent = {
+  tab?: 'today' | '1v1';
+  autoStartSolo?: boolean;
+};
+
+function consumeLaunchIntent(): LaunchIntent | null {
+  try {
+    const raw = window.localStorage.getItem('atoz:ui:launchIntent');
+    if (!raw) return null;
+    window.localStorage.removeItem('atoz:ui:launchIntent');
+    return JSON.parse(raw) as LaunchIntent;
+  } catch {
+    return null;
+  }
+}
+
+function createGuestProfile(): PlayerProfile {
+  return {
+    userId: 'guest',
+    username: 'Player',
+    snoovatarUrl: null,
+    countryCode: 'US',
+    countryUpdatedAt: 0,
+    countryChosen: false,
+    rating: 1000,
+    rankedWins: 0,
+    rankedLosses: 0,
+    rankedWinStreak: 0,
+    lastRankedAt: 0,
+    sprintPbMs: null,
+    pbOffsetsMs: null,
+    recentTimes: [],
+    streak: 0,
+    bestStreak: 0,
+    lastStreakDay: null,
+    letterStats: {},
+    createdAt: 0,
+  };
+}
 
 export function App() {
   const {
@@ -51,12 +94,19 @@ export function App() {
     dismissFirstRaceHint,
   } = useUiPrefs();
 
+  const [initialLaunchIntent] = useState<LaunchIntent | null>(() => consumeLaunchIntent());
+  const [homeTab, setHomeTab] = useState<ShellNavTab>(() =>
+    initialLaunchIntent?.tab === '1v1' ? '1v1' : 'today'
+  );
   const [init, setInit] = useState<InitPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [screen, setScreen] = useState<ScreenState>({ kind: 'home' });
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [countryPickerOpen, setCountryPickerOpen] = useState(false);
+  const [pendingRankedQueue, setPendingRankedQueue] = useState(false);
   const [activeQueue, setActiveQueue] = useState<QueueType | null>(null);
+  const [voiceCaption, setVoiceCaption] = useState<ActiveVoiceCaption | null>(null);
   const [friendOpen, setFriendOpen] = useState(() => {
     try {
       const data = getShareData()?.trim().toUpperCase();
@@ -79,6 +129,9 @@ export function App() {
       return undefined;
     }
   });
+  const [resultSeq, setResultSeq] = useState(0);
+
+  const autoLaunchRanRef = useRef(false);
 
   const refreshInit = useCallback(async () => {
     try {
@@ -95,6 +148,18 @@ export function App() {
     }
   }, []);
 
+  const handleRequireLogin = useCallback(() => {
+    try {
+      showLoginPrompt();
+    } catch {
+      showToast('Please log in to Reddit to play!');
+    }
+  }, []);
+
+  useEffect(() => {
+    return soundEngine.subscribeCaptions(setVoiceCaption);
+  }, []);
+
   useEffect(() => {
     let active = true;
     void syncServerClock()
@@ -103,6 +168,29 @@ export function App() {
         if (!active) return;
         setLoadError(null);
         setInit(data);
+        if (
+          initialLaunchIntent?.autoStartSolo &&
+          !data.isPastDayPost &&
+          !autoLaunchRanRef.current
+        ) {
+          autoLaunchRanRef.current = true;
+          if (data.profile) {
+            void apiClient
+              .startRace({ mode: 'solo-daily' })
+              .then((race) => {
+                if (!active) return;
+                setScreen({
+                  kind: 'arena',
+                  session: { kind: 'solo', race, viewer: data.profile ?? null },
+                });
+              })
+              .catch((err) => {
+                showToast(err instanceof Error ? err.message : 'Unable to start race');
+              });
+          } else {
+            handleRequireLogin();
+          }
+        }
       })
       .catch((err) => {
         if (!active) return;
@@ -111,7 +199,12 @@ export function App() {
       .finally(() => {
         if (active) setLoading(false);
       });
+    return () => {
+      active = false;
+    };
+  }, [handleRequireLogin, initialLaunchIntent?.autoStartSolo]);
 
+  useEffect(() => {
     const onFocus = () => {
       if (screen.kind !== 'arena') {
         void refreshInit();
@@ -119,18 +212,9 @@ export function App() {
     };
     window.addEventListener('focus', onFocus);
     return () => {
-      active = false;
       window.removeEventListener('focus', onFocus);
     };
   }, [refreshInit, screen.kind]);
-
-  const handleRequireLogin = useCallback(() => {
-    try {
-      showLoginPrompt();
-    } catch {
-      showToast('Please log in to Reddit to play!');
-    }
-  }, []);
 
   const launchSoloRace = useCallback(
     async (mode: 'solo-daily' | 'sprint') => {
@@ -149,7 +233,8 @@ export function App() {
   );
 
   const handleSoloComplete = useCallback(
-    (data: SoloFinishResponse, race: RaceStartResponse) => {
+    (data: SoloFinishResponse, race: RaceStartResponse, keyLog: KeyLogEntry[]) => {
+      setResultSeq((s) => s + 1);
       setScreen({
         kind: 'result',
         payload: {
@@ -158,11 +243,15 @@ export function App() {
           challengeName: race.challengeName,
           data,
           dayKey: race.dayKey,
+          postNumber: race.postNumber ?? init?.postNumber ?? 1,
+          sequence: race.sequence,
+          keyLog,
+          viewer: data.profile ?? init?.profile ?? null,
         },
       });
       void refreshInit();
     },
-    [refreshInit]
+    [init?.postNumber, init?.profile, refreshInit]
   );
 
   const handleLiveMatchFound = useCallback(
@@ -190,9 +279,25 @@ export function App() {
   );
 
   const handleLiveMatchComplete = useCallback(
-    (finalMatch: MatchState) => {
+    (
+      finalMatch: MatchState,
+      reason?: 'cancelled' | 'finished',
+      lastRoundKeyLog?: KeyLogEntry[],
+      lastRoundSequence?: string[]
+    ) => {
+      if (reason === 'cancelled' || finalMatch.status === 'cancelled') {
+        setScreen({ kind: 'home' });
+        setHomeTab('1v1');
+        showToast({ appearance: 'neutral', text: "Opponent didn't show up" });
+        if (finalMatch.queueOrigin === 'ranked' || finalMatch.queueOrigin === 'duel-daily') {
+          setActiveQueue(finalMatch.queueOrigin);
+        }
+        return;
+      }
+
       const viewerId = init?.profile?.userId ?? finalMatch.playerIds[0];
       const streakAfter = finalMatch.streakUpdate?.streak ?? init?.profile?.streak ?? 0;
+      setResultSeq((s) => s + 1);
       setScreen({
         kind: 'result',
         payload: {
@@ -200,30 +305,33 @@ export function App() {
           match: finalMatch,
           viewerUserId: viewerId,
           streakAfter,
+          postNumber: finalMatch.postNumber ?? init?.postNumber ?? 1,
+          lastRoundSequence,
+          lastRoundKeyLog,
         },
       });
       void refreshInit();
     },
-    [init?.profile?.streak, init?.profile?.userId, refreshInit]
+    [init?.postNumber, init?.profile?.streak, init?.profile?.userId, refreshInit]
   );
+
+  const handleStartRanked = useCallback(() => {
+    if (!init?.profile) {
+      handleRequireLogin();
+      return;
+    }
+    if (!init.profile.countryChosen) {
+      setPendingRankedQueue(true);
+      setCountryPickerOpen(true);
+      return;
+    }
+    setActiveQueue('ranked');
+  }, [handleRequireLogin, init]);
 
   const handleStartBotDojo = useCallback(
     (bot: BotPreset, sequenceMode: SequenceMode, seriesFormat: SeriesFormat) => {
       setLastDojo({ bot, sequenceMode, seriesFormat });
-      const fallbackViewer = init?.profile ?? {
-        userId: 'guest',
-        username: 'Player',
-        snoovatarUrl: null,
-        rating: 1000,
-        rankedWins: 0,
-        rankedLosses: 0,
-        sprintPbMs: null,
-        recentTimes: [],
-        streak: 0,
-        bestStreak: 0,
-        lastStreakDay: null,
-        createdAt: Date.now(),
-      };
+      const fallbackViewer = init?.profile ?? createGuestProfile();
       setScreen({
         kind: 'arena',
         session: {
@@ -235,7 +343,7 @@ export function App() {
         },
       });
     },
-    [init]
+    [init?.profile]
   );
 
   const handleRefreshBoards = useCallback(async () => {
@@ -297,27 +405,32 @@ export function App() {
   if (init.isPastDayPost) {
     return (
       <div className="dot-matrix min-h-dvh bg-[var(--color-bg)] text-ink">
-        <BoardsView
-          boards={init.boards}
-          activeTab={screen.kind === 'boards' ? screen.tab : 'today-solo'}
-          onSelectTab={(tab) => setScreen({ kind: 'boards', tab })}
-          archiveDateLabel={init.postDaily.formattedDate}
-          onPlayToday={handlePlayTodayNavigation}
-          onRefresh={() => void handleRefreshBoards()}
-          refreshing={refreshingBoards}
-        />
-        {init.todayPostUrl && (
-          <div className="mx-auto max-w-3xl px-4 pb-6 text-center text-xs text-ink-3">
-            Today&apos;s post link:{' '}
-            <button
-              type="button"
-              onClick={handlePlayTodayNavigation}
-              className="cursor-pointer font-semibold text-accent underline"
-            >
-              {init.todayPostUrl}
-            </button>
-          </div>
-        )}
+        <AmbientAlphabetBg theme={theme} hidden={!settings.showAmbientBg} />
+        <div className="relative z-10">
+          <BoardsView
+            boards={init.boards}
+            dayKey={init.postDayKey}
+            profile={init.profile}
+            rankedStanding={init.rankedStanding}
+            initialTab="daily"
+            archiveDateLabel={init.postDaily.formattedDate}
+            onPlayToday={handlePlayTodayNavigation}
+            onRefresh={() => void handleRefreshBoards()}
+            refreshing={refreshingBoards}
+          />
+          {init.todayPostUrl && (
+            <div className="mx-auto max-w-3xl px-4 pb-6 text-center text-xs text-ink-3">
+              Today&apos;s post link:{' '}
+              <button
+                type="button"
+                onClick={handlePlayTodayNavigation}
+                className="cursor-pointer font-semibold text-accent underline"
+              >
+                {init.todayPostUrl}
+              </button>
+            </div>
+          )}
+        </div>
       </div>
     );
   }
@@ -326,119 +439,129 @@ export function App() {
     Boolean(init.profile) && (friendOpen || Boolean(sharedRoomCode && screen.kind === 'home'));
 
   return (
-    <div className="dot-matrix min-h-dvh bg-[var(--color-bg)] text-ink">
-      {screen.kind === 'home' && (
-        <HomeView
-          init={init}
-          theme={theme}
-          onToggleTheme={toggleTheme}
-          onOpenSettings={() => setSettingsOpen(true)}
-          onOpenBoards={() => setScreen({ kind: 'boards', tab: 'today-solo' })}
-          onStartSoloDaily={() => void launchSoloRace('solo-daily')}
-          onStartDuelDaily={() => setActiveQueue('duel-daily')}
-          onStartRanked={() => setActiveQueue('ranked')}
-          onOpenFriendDuel={() => setFriendOpen(true)}
-          onStartSprint={() => void launchSoloRace('sprint')}
-          onStartBotDojo={handleStartBotDojo}
-          onRequireLogin={handleRequireLogin}
-        />
+    <div className="dot-matrix relative min-h-dvh bg-[var(--color-bg)] text-ink">
+      <AmbientAlphabetBg
+        theme={theme}
+        hidden={!settings.showAmbientBg}
+        dimmed={screen.kind === 'arena'}
+      />
+
+      {/* 2s Voice / Roast / Hype Caption Speech Bubble */}
+      {voiceCaption && settings.captionsEnabled && (
+        <div className="pointer-events-none fixed left-1/2 top-3 z-50 w-full max-w-sm -translate-x-1/2 px-3">
+          <div className="flex items-center gap-2 rounded-2xl border border-accent/35 bg-[var(--color-surface)]/95 px-3.5 py-2 text-xs font-bold text-ink shadow-xl backdrop-blur-md">
+            <MessageSquareQuote className="h-4 w-4 shrink-0 text-accent" />
+            <span>{voiceCaption.caption}</span>
+          </div>
+        </div>
       )}
 
-      {screen.kind === 'boards' && (
-        <BoardsView
-          boards={init.boards}
-          activeTab={screen.tab}
-          onSelectTab={(tab) => setScreen({ kind: 'boards', tab })}
-          onRefresh={() => void handleRefreshBoards()}
-          refreshing={refreshingBoards}
-          onBack={() => setScreen({ kind: 'home' })}
-        />
-      )}
+      <div className="relative z-10">
+        {screen.kind === 'home' && (
+          <HomeView
+            init={init}
+            activeTab={homeTab}
+            onSelectTab={setHomeTab}
+            theme={theme}
+            onToggleTheme={toggleTheme}
+            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenCountryPicker={() => setCountryPickerOpen(true)}
+            onRefreshBoards={() => void handleRefreshBoards()}
+            refreshingBoards={refreshingBoards}
+            onStartSoloDaily={() => void launchSoloRace('solo-daily')}
+            onStartDuelDaily={() => setActiveQueue('duel-daily')}
+            onStartRanked={handleStartRanked}
+            onOpenFriendDuel={() => setFriendOpen(true)}
+            onStartSprint={() => void launchSoloRace('sprint')}
+            onStartBotDojo={handleStartBotDojo}
+            onRequireLogin={handleRequireLogin}
+          />
+        )}
 
-      {screen.kind === 'arena' && (
-        <ArenaView
-          session={screen.session}
-          settings={settings}
-          theme={theme}
-          onToggleTheme={toggleTheme}
-          audioProfile={audioProfile}
-          onChangeAudio={setAudioProfile}
-          keyLayout={keyLayout}
-          onChangeLayout={setKeyLayout}
-          showFirstRaceHint={!firstRaceHintSeen}
-          onDismissHint={dismissFirstRaceHint}
-          onSoloComplete={handleSoloComplete}
-          onLiveMatchComplete={handleLiveMatchComplete}
-          onDojoComplete={(summary) => {
-            if (screen.session.kind !== 'bot-dojo') return;
-            setScreen({
-              kind: 'result',
-              payload: {
-                kind: 'dojo',
-                botName: screen.session.bot.name,
-                botElo: screen.session.bot.elo,
-                ...summary,
-              },
-            });
-          }}
-          onExitArena={() => {
-            setScreen({ kind: 'home' });
-            void refreshInit();
-          }}
-        />
-      )}
+        {screen.kind === 'arena' && (
+          <ArenaView
+            session={screen.session}
+            settings={settings}
+            theme={theme}
+            onToggleTheme={toggleTheme}
+            audioProfile={audioProfile}
+            onChangeAudio={setAudioProfile}
+            keyLayout={keyLayout}
+            onChangeLayout={setKeyLayout}
+            showFirstRaceHint={!firstRaceHintSeen}
+            onDismissHint={dismissFirstRaceHint}
+            onSoloComplete={handleSoloComplete}
+            onLiveMatchComplete={handleLiveMatchComplete}
+            onDojoComplete={(summary) => {
+              if (screen.session.kind !== 'bot-dojo') return;
+              setResultSeq((s) => s + 1);
+              setScreen({
+                kind: 'result',
+                payload: {
+                  kind: 'dojo',
+                  botName: screen.session.bot.name,
+                  botElo: screen.session.bot.elo,
+                  ...summary,
+                },
+              });
+            }}
+            onExitArena={() => {
+              setScreen({ kind: 'home' });
+              void refreshInit();
+            }}
+          />
+        )}
 
-      {screen.kind === 'result' && (
-        <ResultView
-          result={screen.payload}
-          onPlayAgain={() => {
-            if (screen.payload.kind === 'solo') {
-              void launchSoloRace(screen.payload.mode);
-            } else if (screen.payload.kind === 'dojo') {
-              if (lastDojo) {
-                handleStartBotDojo(lastDojo.bot, lastDojo.sequenceMode, lastDojo.seriesFormat);
-              } else {
-                setScreen({ kind: 'home' });
-              }
-            } else {
-              const mode = screen.payload.match.mode;
-              if (mode === 'duel-daily') setActiveQueue('duel-daily');
-              else if (mode === 'ranked') setActiveQueue('ranked');
-              else setFriendOpen(true);
-            }
-          }}
-          onNextOpponent={
-            screen.payload.kind === 'match' &&
-            (screen.payload.match.mode === 'duel-daily' ||
-              screen.payload.match.mode === 'ranked')
-              ? () => {
-                  const q: QueueType =
-                    screen.payload.kind === 'match' && screen.payload.match.mode === 'ranked'
-                      ? 'ranked'
-                      : 'duel-daily';
+        {screen.kind === 'result' && (
+          <ResultView
+            key={resultSeq}
+            result={screen.payload}
+            theme={theme}
+            audioProfile={audioProfile}
+            onRematchReady={(newMatch) => void handleLiveMatchFound(newMatch)}
+            onPlayAgain={() => {
+              if (screen.payload.kind === 'solo') {
+                void launchSoloRace(screen.payload.mode);
+              } else if (screen.payload.kind === 'dojo') {
+                if (lastDojo) {
+                  handleStartBotDojo(lastDojo.bot, lastDojo.sequenceMode, lastDojo.seriesFormat);
+                } else {
                   setScreen({ kind: 'home' });
-                  setActiveQueue(q);
                 }
-              : undefined
-          }
-          onOpenBoards={() => {
-            const targetTab: BoardTabId =
-              screen.payload.kind === 'solo'
-                ? screen.payload.mode === 'sprint'
-                  ? 'sprint'
-                  : 'today-solo'
-                : screen.payload.kind === 'match' && screen.payload.match.mode === 'ranked'
-                  ? 'ranked'
-                  : 'today-1v1';
-            setScreen({ kind: 'boards', tab: targetTab });
-            void handleRefreshBoards();
-          }}
-          onBackHome={() => {
-            setScreen({ kind: 'home' });
-            void refreshInit();
-          }}
-        />
-      )}
+              } else {
+                const mode = screen.payload.match.mode;
+                if (mode === 'duel-daily') setActiveQueue('duel-daily');
+                else if (mode === 'ranked') setActiveQueue('ranked');
+                else setFriendOpen(true);
+              }
+            }}
+            onNextOpponent={
+              screen.payload.kind === 'match' &&
+              (screen.payload.match.mode === 'duel-daily' ||
+                screen.payload.match.mode === 'ranked')
+                ? () => {
+                    const q: QueueType =
+                      screen.payload.kind === 'match' && screen.payload.match.mode === 'ranked'
+                        ? 'ranked'
+                        : 'duel-daily';
+                    setScreen({ kind: 'home' });
+                    setHomeTab('1v1');
+                    setActiveQueue(q);
+                  }
+                : undefined
+            }
+            onOpenBoards={() => {
+              setScreen({ kind: 'home' });
+              setHomeTab('rankings');
+              void handleRefreshBoards();
+            }}
+            onBackHome={() => {
+              setScreen({ kind: 'home' });
+              void refreshInit();
+            }}
+          />
+        )}
+      </div>
 
       {init.profile && (
         <>
@@ -460,6 +583,25 @@ export function App() {
               setSharedRoomCode(undefined);
             }}
           />
+
+          <CountryPickerModal
+            open={countryPickerOpen}
+            profile={init.profile}
+            onSaved={(updatedProfile, updatedStanding) => {
+              setInit((prev) =>
+                prev ? { ...prev, profile: updatedProfile, rankedStanding: updatedStanding } : prev
+              );
+              setCountryPickerOpen(false);
+              if (pendingRankedQueue) {
+                setPendingRankedQueue(false);
+                setActiveQueue('ranked');
+              }
+            }}
+            onClose={() => {
+              setCountryPickerOpen(false);
+              setPendingRankedQueue(false);
+            }}
+          />
         </>
       )}
 
@@ -474,6 +616,8 @@ export function App() {
         onChangeLayout={setKeyLayout}
         settings={settings}
         onUpdateSetting={updateSetting}
+        profile={init.profile}
+        onOpenCountryPicker={() => setCountryPickerOpen(true)}
       />
     </div>
   );

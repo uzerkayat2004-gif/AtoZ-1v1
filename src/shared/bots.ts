@@ -115,7 +115,7 @@ export function pickRivalForElo(elo: number): BotPreset {
 
 /**
  * Normalizes recent player times and returns per-letter pace in ms/letter.
- * Uses the median of the last 5 recent normalized times if >= 3 exist,
+ * Uses the mean of the last 5 recent normalized times if >= 3 exist,
  * otherwise falls back to Silver preset pace (6300ms per 26 letters).
  */
 export function computeSmartBotMsPerLetter(recentTimesMsPerLetter: readonly number[]): number {
@@ -125,14 +125,8 @@ export function computeSmartBotMsPerLetter(recentTimesMsPerLetter: readonly numb
   }
 
   const windowSlice = valid.slice(-SMART_BOT_CONFIG.recentWindowSize);
-  const sorted = [...windowSlice].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  if (sorted.length % 2 === 1) {
-    return sorted[mid] ?? SMART_BOT_CONFIG.defaultSilverTargetMs / GAME_CONFIG.alphabetLength;
-  }
-  const low = sorted[mid - 1] ?? 0;
-  const high = sorted[mid] ?? 0;
-  return (low + high) / 2;
+  const total = windowSlice.reduce((sum, v) => sum + v, 0);
+  return total / windowSlice.length;
 }
 
 export type BotScheduleParams = {

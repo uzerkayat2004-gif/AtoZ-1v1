@@ -1,4 +1,4 @@
-import { useState, type MouseEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -6,16 +6,33 @@ import {
   Check,
   Crown,
   Flame,
+  Image as ImageIcon,
   RotateCcw,
   Share2,
+  Sparkles,
+  Swords,
   Trophy,
+  X,
 } from 'lucide-react';
-import { canRunAsUser, showToast } from '@devvit/web/client';
-import { getTierInfo } from '../../shared/elo';
-import type { MatchState, SoloFinishResponse } from '../../shared/types';
+import { canRunAsUser, connectRealtime, showToast } from '@devvit/web/client';
+import { LIVE_MATCH_CONFIG, MATCH_EMOTES, getMatchRealtimeChannel } from '../../shared/config';
+import { formatPlacementLabel, getTierInfo, isPlaced } from '../../shared/elo';
+import { analyzeKeyLogHeatmap } from '../../shared/ghosts';
+import type {
+  AudioProfile,
+  KeyLogEntry,
+  MatchEmote,
+  MatchState,
+  PlayerProfile,
+  RealtimeMatchEvent,
+  SoloFinishResponse,
+  ThemeMode,
+} from '../../shared/types';
 import { AvatarBadge } from '../components/AvatarBadge';
 import { TierBadge } from '../components/TierBadge';
-import { apiClient } from '../engine/apiClient';
+import { apiClient, getServerNowMs } from '../engine/apiClient';
+import { copyShareCardOrText } from '../engine/shareCard';
+import { soundEngine } from '../engine/soundEngine';
 import { formatLimitSeconds, formatMs } from '../engine/typingEngine';
 
 export type SoloResultPayload = {
@@ -24,6 +41,10 @@ export type SoloResultPayload = {
   challengeName: string;
   data: SoloFinishResponse;
   dayKey: string;
+  postNumber: number;
+  sequence?: string[] | undefined;
+  keyLog?: KeyLogEntry[] | undefined;
+  viewer?: PlayerProfile | null | undefined;
 };
 
 export type MatchResultPayload = {
@@ -31,6 +52,9 @@ export type MatchResultPayload = {
   match: MatchState;
   viewerUserId: string;
   streakAfter: number;
+  postNumber: number;
+  lastRoundSequence?: string[] | undefined;
+  lastRoundKeyLog?: KeyLogEntry[] | undefined;
 };
 
 export type DojoResultPayload = {
@@ -51,6 +75,9 @@ export type AnyResultPayload =
 
 type ResultViewProps = {
   result: AnyResultPayload;
+  theme: ThemeMode;
+  audioProfile: AudioProfile;
+  onRematchReady?: ((newMatch: MatchState) => void) | undefined;
   onPlayAgain: () => void;
   onNextOpponent?: (() => void) | undefined;
   onOpenBoards: () => void;
@@ -59,6 +86,9 @@ type ResultViewProps = {
 
 export function ResultView({
   result,
+  theme,
+  audioProfile,
+  onRematchReady,
   onPlayAgain,
   onNextOpponent,
   onOpenBoards,
@@ -67,9 +97,175 @@ export function ResultView({
   const [sharing, setSharing] = useState(false);
   const [sharedComment, setSharedComment] = useState<string | null>(null);
   const [shareError, setShareError] = useState<string | null>(null);
+  const [cardCopyMsg, setCardCopyMsg] = useState<string | null>(null);
+  const [copyingCard, setCopyingCard] = useState(false);
+
+  const [pbShake, setPbShake] = useState(
+    () => result.kind === 'solo' && result.data.isNewPb && result.data.passed
+  );
+  const [promoModalOpen, setPromoModalOpen] = useState(() =>
+    result.kind === 'match'
+      ? Boolean(result.match.eloChanges?.[result.viewerUserId]?.promoted)
+      : false
+  );
+
+  const initialMatch = result.kind === 'match' ? result.match : null;
+  const [liveMatch, setLiveMatch] = useState<MatchState | null>(initialMatch);
+  const [rematchRequested, setRematchRequested] = useState(false);
+  const [rematchLeftSec, setRematchLeftSec] = useState<number>(() =>
+    initialMatch?.rematchDeadlineAt
+      ? Math.max(0, Math.ceil((initialMatch.rematchDeadlineAt - getServerNowMs()) / 1000))
+      : Math.round(LIVE_MATCH_CONFIG.rematchWindowMs / 1000)
+  );
+  const [activeEmotes, setActiveEmotes] = useState<
+    Record<string, { emote: MatchEmote; seq: number }>
+  >({});
+  const [emoteCoolingDown, setEmoteCoolingDown] = useState(false);
+
+  const matchEloSummary =
+    result.kind === 'match' ? result.match.eloChanges?.[result.viewerUserId] : undefined;
+  const eloBeforePct = matchEloSummary ? getTierInfo(matchEloSummary.before).progressPct : 0;
+  const eloAfterPct = matchEloSummary ? getTierInfo(matchEloSummary.after).progressPct : 0;
+  const [animatedBarPct, setAnimatedBarPct] = useState(eloBeforePct);
+
+  const effectsRanRef = useRef(false);
+  const emoteSeqRef = useRef(0);
+  const rematchEnteredRef = useRef(false);
+
+  const showEmoteBubble = useCallback((userId: string, emote: MatchEmote) => {
+    const seq = ++emoteSeqRef.current;
+    setActiveEmotes((prev) => ({ ...prev, [userId]: { emote, seq } }));
+    window.setTimeout(() => {
+      setActiveEmotes((prev) => {
+        if (prev[userId]?.seq !== seq) return prev;
+        const copy = { ...prev };
+        delete copy[userId];
+        return copy;
+      });
+    }, 2200);
+  }, []);
+
+  // Trigger audio cues, PB jingle, tier bursts, and single-line voice priority on arrival
+  useEffect(() => {
+    if (effectsRanRef.current) return;
+    effectsRanRef.current = true;
+    soundEngine.preloadAfterFirstRace();
+
+    if (result.kind === 'solo') {
+      const { data, mode } = result;
+      if (data.isNewPb && data.passed) {
+        void soundEngine.playMusicJingle('pb');
+        window.setTimeout(() => setPbShake(false), 750);
+      }
+      soundEngine.triggerResultVoice({
+        tookRank1: data.tookRank1Today,
+        enteredTop5: data.enteredTop5Today,
+        isNewPb: data.isNewPb,
+        soloFailed: mode === 'solo-daily' && !data.passed,
+        keptStreak: data.streak,
+      });
+    } else if (result.kind === 'match') {
+      const { match, viewerUserId, streakAfter } = result;
+      const selfP = match.players.find((p) => p.userId === viewerUserId) ?? match.players[0];
+      const oppP = match.players.find((p) => p.userId !== selfP.userId) ?? match.players[1];
+      const won = match.winnerUserId === selfP.userId;
+      const eloChange = match.eloChanges?.[selfP.userId];
+      const streakTotal = match.streakUpdate?.streak ?? streakAfter;
+
+      if (eloChange) {
+        if (eloChange.delta !== 0) {
+          soundEngine.playEloDelta(eloChange.delta, audioProfile);
+        }
+        if (eloChange.promoted) {
+          soundEngine.playRankChange(true, audioProfile);
+        } else if (eloChange.demoted) {
+          soundEngine.playRankChange(false, audioProfile);
+        }
+      }
+
+      soundEngine.triggerResultVoice({
+        promotedTier: eloChange?.promoted ? eloChange.tierAfter : undefined,
+        demoted: eloChange?.demoted,
+        wonDuel: won,
+        lostToBot: !won && oppP.isBot,
+        lostToHuman: !won && !oppP.isBot,
+        keptStreak: streakTotal,
+      });
+    }
+  }, [audioProfile, result]);
+
+  // Smoothly animate Elo bar from before -> after
+  useEffect(() => {
+    if (result.kind !== 'match') return;
+    const raf = requestAnimationFrame(() => {
+      setAnimatedBarPct(eloAfterPct);
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [eloAfterPct, result.kind]);
+
+  // Post-match realtime for Rematch votes & Quick Emotes + countdown timer
+  useEffect(() => {
+    if (result.kind !== 'match') return;
+    const matchId = result.match.matchId;
+    const viewerUserId = result.viewerUserId;
+    let active = true;
+
+    const conn = connectRealtime({
+      channel: getMatchRealtimeChannel(matchId),
+      onMessage: (raw) => {
+        if (!active) return;
+        const msg = raw as RealtimeMatchEvent;
+        if (!msg) return;
+
+        if (msg.type === 'match_emote') {
+          if (msg.userId !== viewerUserId) {
+            showEmoteBubble(msg.userId, msg.emote);
+          }
+        } else if (msg.type === 'rematch_update') {
+          setLiveMatch(msg.match);
+        } else if (msg.type === 'rematch_ready' && !rematchEnteredRef.current) {
+          rematchEnteredRef.current = true;
+          onRematchReady?.(msg.newMatch);
+        }
+      },
+    });
+
+    const secTimer = window.setInterval(() => {
+      if (!active) return;
+      const deadline = liveMatch?.rematchDeadlineAt ?? result.match.rematchDeadlineAt ?? 0;
+      if (deadline > 0) {
+        const left = Math.max(0, Math.ceil((deadline - getServerNowMs()) / 1000));
+        setRematchLeftSec(left);
+      } else {
+        setRematchLeftSec(0);
+      }
+    }, 500);
+
+    return () => {
+      active = false;
+      window.clearInterval(secTimer);
+      void conn.disconnect();
+    };
+  }, [liveMatch?.rematchDeadlineAt, onRematchReady, result, showEmoteBubble]);
+
+  const soloHeatmap = useMemo(() => {
+    if (result.kind !== 'solo' || !result.sequence?.length || !result.keyLog?.length) return [];
+    return analyzeKeyLogHeatmap(result.sequence, result.keyLog).top3Slowest;
+  }, [result]);
+
+  const matchHeatmap = useMemo(() => {
+    if (
+      result.kind !== 'match' ||
+      !result.lastRoundSequence?.length ||
+      !result.lastRoundKeyLog?.length
+    ) {
+      return [];
+    }
+    return analyzeKeyLogHeatmap(result.lastRoundSequence, result.lastRoundKeyLog).top3Slowest;
+  }, [result]);
 
   if (result.kind === 'solo') {
-    const { data, challengeName, mode, dayKey } = result;
+    const { data, challengeName, mode, dayKey, postNumber, viewer } = result;
     const canShowShare =
       mode === 'solo-daily' &&
       data.passed &&
@@ -106,9 +302,33 @@ export function ResultView({
       }
     };
 
+    const handleCopyCard = async () => {
+      setCopyingCard(true);
+      try {
+        const res = await copyShareCardOrText({
+          username: data.profile?.username ?? viewer?.username ?? 'You',
+          snoovatarUrl: data.profile?.snoovatarUrl ?? viewer?.snoovatarUrl ?? null,
+          countryCode: data.profile?.countryCode ?? viewer?.countryCode,
+          challengeName,
+          timeMs: data.timeMs,
+          rankToday: data.rank,
+          totalPlayers: data.totalPlayers,
+          streak: data.streak,
+          ghostsBeaten: data.ghostsBeaten,
+          ghostsTotal: data.ghostsTotal,
+          postNumber,
+          theme,
+        });
+        setCardCopyMsg(res.message);
+        showToast({ appearance: 'success', text: res.message });
+      } finally {
+        setCopyingCard(false);
+      }
+    };
+
     return (
       <div className="mx-auto flex min-h-dvh w-full max-w-md items-center justify-center p-3 sm:p-5">
-        <div className="glass-bezel w-full">
+        <div className={`glass-bezel w-full ${pbShake ? 'animate-pb-shake' : ''}`}>
           <div className="glass-chamber dot-matrix space-y-4 p-5 text-center sm:p-6">
             <div className="space-y-1">
               <div
@@ -158,6 +378,12 @@ export function ResultView({
                 )}
               </div>
 
+              {data.ghostsTotal > 0 && (
+                <div className="pt-1 font-mono text-xs font-extrabold text-accent">
+                  You beat {data.ghostsBeaten} of {data.ghostsTotal} ghosts
+                </div>
+              )}
+
               {data.unverified && (
                 <div className="mt-2 inline-flex items-center gap-1.5 rounded-xl bg-amber-500/15 px-3 py-1 text-xs font-bold text-amber-700 dark:text-amber-300">
                   <AlertTriangle className="h-3.5 w-3.5" />
@@ -191,16 +417,52 @@ export function ResultView({
               </div>
             </div>
 
-            {canShowShare && (
+            {/* 3 Slowest Letters Callouts */}
+            {soloHeatmap.length > 0 && (
+              <div className="subtile rounded-2xl p-3 text-left">
+                <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-ink-3">
+                  Slowest Keys
+                </div>
+                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                  {soloHeatmap.map((item) => (
+                    <span
+                      key={`${item.letter}-${item.index}`}
+                      className="rounded-lg border border-amber-500/25 bg-amber-500/10 px-2 py-1 font-mono text-xs font-bold text-ink"
+                    >
+                      <strong>{item.letter}</strong> cost {(item.gapMs / 1000).toFixed(2)}s
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-col gap-2">
+              {canShowShare && (
+                <button
+                  type="button"
+                  disabled={sharing}
+                  onClick={(e) => void handleShare(e)}
+                  className="btn btn-secondary w-full"
+                >
+                  <Share2 className="h-4 w-4" />
+                  {sharing ? 'Sharing...' : 'Share my time'}
+                </button>
+              )}
               <button
                 type="button"
-                disabled={sharing}
-                onClick={(e) => void handleShare(e)}
+                disabled={copyingCard}
+                onClick={() => void handleCopyCard()}
                 className="btn btn-secondary w-full"
               >
-                <Share2 className="h-4 w-4" />
-                {sharing ? 'Sharing...' : 'Share my time'}
+                <ImageIcon className="h-4 w-4" />
+                {copyingCard ? 'Preparing card...' : 'Share Card'}
               </button>
+            </div>
+
+            {cardCopyMsg && (
+              <div className="rounded-xl bg-accent/12 px-3 py-2 text-xs font-semibold text-accent">
+                {cardCopyMsg}
+              </div>
             )}
 
             {(sharedComment || data.sharedToday) && (
@@ -286,7 +548,8 @@ export function ResultView({
   }
 
   // Live 1v1 Match result (duel-daily, ranked, friend)
-  const { match, viewerUserId, streakAfter } = result;
+  const match = liveMatch ?? result.match;
+  const { viewerUserId, streakAfter, postNumber } = result;
   const selfPlayer = match.players.find((p) => p.userId === viewerUserId) ?? match.players[0];
   const oppPlayer = match.players.find((p) => p.userId !== selfPlayer.userId) ?? match.players[1];
   const won = match.winnerUserId === selfPlayer.userId;
@@ -296,11 +559,16 @@ export function ResultView({
   const dailyMeta = match.dailyCompletedBy?.[selfPlayer.userId];
   const isWinStreakMode = match.mode === 'duel-daily' && match.duelKind === 'win-streak';
   const streakTotal = match.streakUpdate?.streak ?? streakAfter;
+  const afterInfo = eloChange ? getTierInfo(eloChange.after) : null;
 
   const canShareMatchDaily =
     match.mode === 'duel-daily' &&
     Boolean(dailyMeta && dailyMeta.officialTimeMs !== null) &&
     !sharedComment;
+
+  const canRematch = rematchLeftSec > 0 && !match.rematchMatchId;
+  const oppRematched = Boolean(match.rematchVotes?.[oppPlayer.userId]);
+  const selfRematched = rematchRequested || Boolean(match.rematchVotes?.[selfPlayer.userId]);
 
   const handleShareDuel = async (e: MouseEvent<HTMLButtonElement>) => {
     setSharing(true);
@@ -330,11 +598,115 @@ export function ResultView({
     }
   };
 
+  const handleCopyMatchCard = async () => {
+    setCopyingCard(true);
+    try {
+      const bestSelfMs = match.roundHistory
+        .map((r) => r.players[selfPlayer.userId]?.validTimeMs)
+        .filter((v): v is number => typeof v === 'number')
+        .sort((a, b) => a - b)[0];
+
+      const res = await copyShareCardOrText({
+        username: selfPlayer.username,
+        snoovatarUrl: selfPlayer.snoovatarUrl,
+        countryCode: selfPlayer.countryCode,
+        challengeName:
+          match.mode === 'ranked'
+            ? 'Ranked 1v1'
+            : match.mode === 'friend'
+              ? 'Friend Duel'
+              : 'Daily 1v1',
+        timeMs: bestSelfMs ?? dailyMeta?.officialTimeMs ?? null,
+        rankToday: dailyMeta?.rank,
+        totalPlayers: dailyMeta?.totalPlayers,
+        eloAfter: eloChange?.after,
+        eloDelta: eloChange?.delta,
+        rankedMatchesPlayed: eloChange?.matchesAfter,
+        streak: streakTotal,
+        postNumber,
+        theme,
+      });
+      setCardCopyMsg(res.message);
+      showToast({ appearance: 'success', text: res.message });
+    } finally {
+      setCopyingCard(false);
+    }
+  };
+
+  const handleSendResultEmote = async (emote: MatchEmote) => {
+    if (emoteCoolingDown) return;
+    soundEngine.unlockFromGesture();
+    setEmoteCoolingDown(true);
+    window.setTimeout(() => setEmoteCoolingDown(false), LIVE_MATCH_CONFIG.emoteCooldownMs);
+    showEmoteBubble(selfPlayer.userId, emote);
+    try {
+      await apiClient.sendEmote(match.matchId, emote);
+    } catch {
+      // Ignore transient error
+    }
+  };
+
+  const handleRematchClick = async () => {
+    if (!canRematch || selfRematched) return;
+    soundEngine.unlockFromGesture();
+    setRematchRequested(true);
+    try {
+      const res = await apiClient.requestRematch(match.matchId);
+      setLiveMatch(res.match);
+      if (res.rematchMatch && !rematchEnteredRef.current) {
+        rematchEnteredRef.current = true;
+        onRematchReady?.(res.rematchMatch);
+      }
+    } catch (err) {
+      setRematchRequested(false);
+      showToast({
+        appearance: 'neutral',
+        text: err instanceof Error ? err.message : 'Rematch window expired.',
+      });
+    }
+  };
+
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-md items-center justify-center p-3 sm:p-5">
+      {/* Full-screen Tier-Up celebration modal */}
+      {promoModalOpen && eloChange?.promoted && afterInfo && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-md">
+          <div className="card-glass relative w-full max-w-sm space-y-4 p-6 text-center shadow-2xl">
+            <button
+              type="button"
+              onClick={() => setPromoModalOpen(false)}
+              className="btn btn-ghost btn-sm absolute right-3 top-3 px-2"
+              aria-label="Close"
+            >
+              <X className="h-4 w-4" />
+            </button>
+            <div className="inline-flex items-center gap-1.5 font-mono text-xs font-extrabold uppercase tracking-wider text-win">
+              <Sparkles className="h-4 w-4" />
+              Rank Promotion!
+            </div>
+            <div className="flex justify-center">
+              <TierBadge tier={afterInfo.tier.name} labelOverride={afterInfo.label} size="lg" />
+            </div>
+            <h2 className="text-2xl font-extrabold text-ink">
+              Welcome to {afterInfo.label}!
+            </h2>
+            <p className="text-xs font-semibold text-ink-2">
+              {eloChange.after} Elo · Keep climbing toward the top!
+            </p>
+            <button
+              type="button"
+              onClick={() => setPromoModalOpen(false)}
+              className="btn btn-primary w-full"
+            >
+              Awesome!
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="glass-bezel w-full">
         <div className="glass-chamber dot-matrix space-y-4 p-5 text-center sm:p-6">
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <div
               className={`inline-flex items-center gap-1.5 font-mono text-xs font-extrabold uppercase tracking-wider ${
                 won ? 'text-win' : 'text-danger'
@@ -344,26 +716,47 @@ export function ResultView({
               {won ? 'Victory' : 'Defeat'} · {selfScore}–{oppScore}
             </div>
 
-            <div className="flex flex-wrap items-center justify-center gap-2">
-              <AvatarBadge
-                username={selfPlayer.username}
-                snoovatarUrl={selfPlayer.snoovatarUrl}
-                size="sm"
-              />
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              <div className="relative">
+                {activeEmotes[selfPlayer.userId] && (
+                  <span className="absolute -top-5 left-1/2 -translate-x-1/2 rounded-full border border-white/15 bg-[var(--color-surface)] px-2 py-0.5 text-sm shadow">
+                    {activeEmotes[selfPlayer.userId]?.emote}
+                  </span>
+                )}
+                <AvatarBadge
+                  username={selfPlayer.username}
+                  snoovatarUrl={selfPlayer.snoovatarUrl}
+                  size="sm"
+                />
+              </div>
               <span className="text-xs font-bold text-ink-2">vs</span>
-              <AvatarBadge
-                username={oppPlayer.username}
-                snoovatarUrl={oppPlayer.snoovatarUrl}
-                isBot={oppPlayer.isBot}
-                size="sm"
-              />
+              <div className="relative">
+                {activeEmotes[oppPlayer.userId] && (
+                  <span className="absolute -top-5 left-1/2 -translate-x-1/2 rounded-full border border-white/15 bg-[var(--color-surface)] px-2 py-0.5 text-sm shadow">
+                    {activeEmotes[oppPlayer.userId]?.emote}
+                  </span>
+                )}
+                <AvatarBadge
+                  username={oppPlayer.username}
+                  snoovatarUrl={oppPlayer.snoovatarUrl}
+                  isBot={oppPlayer.isBot}
+                  size="sm"
+                />
+              </div>
             </div>
 
-            {match.unrankedBotFallback && (
+            {oppPlayer.isBot && (
               <div className="inline-block rounded-full bg-amber-500/15 px-2.5 py-0.5 font-mono text-[11px] font-bold text-amber-700 dark:text-amber-300">
-                Unranked: practice vs bot
+                {match.unrankedBotFallback ? 'Unranked: vs Bot' : 'vs Bot'}
               </div>
             )}
+
+            {eloChange?.demoted && afterInfo && (
+              <div className="rounded-xl border border-danger/35 bg-rose-500/12 px-3 py-1.5 text-xs font-extrabold text-danger">
+                Demoted to {afterInfo.label}
+              </div>
+            )}
+
             {match.reason && (
               <div className="text-xs font-semibold text-ink-2">
                 {match.reason === 'opponent-disconnected' || match.reason === 'player-forfeit'
@@ -373,19 +766,54 @@ export function ResultView({
             )}
           </div>
 
-          {/* Elo / Win Streak / Official Daily Summary */}
-          {eloChange && (
-            <div className="subtile flex items-center justify-center gap-3 rounded-2xl px-4 py-3">
-              <TierBadge tier={getTierInfo(eloChange.after).tier.name} size="sm" />
-              <div className="text-left">
-                <div className="font-mono text-lg font-extrabold text-ink">{eloChange.after} Elo</div>
-                <div
-                  className={`font-mono text-xs font-extrabold ${
-                    eloChange.delta >= 0 ? 'text-win' : 'text-danger'
+          {/* Animated Elo Card */}
+          {eloChange && afterInfo && (
+            <div className="subtile space-y-2.5 rounded-2xl p-4 text-left">
+              <div className="flex items-center justify-between gap-2">
+                <TierBadge
+                  tier={afterInfo.tier.name}
+                  labelOverride={
+                    isPlaced(eloChange.matchesAfter)
+                      ? afterInfo.label
+                      : formatPlacementLabel(eloChange.matchesAfter - 1)
+                  }
+                  size="sm"
+                />
+                <span
+                  className={`font-mono text-2xl font-extrabold ${
+                    eloChange.delta > 0
+                      ? 'text-win'
+                      : eloChange.delta < 0
+                        ? 'text-danger animate-elo-shake'
+                        : 'text-ink-2'
                   }`}
                 >
-                  {eloChange.delta >= 0 ? `+${eloChange.delta}` : eloChange.delta} Ranked
-                </div>
+                  {eloChange.delta >= 0 ? `+${eloChange.delta}` : eloChange.delta} Elo
+                </span>
+              </div>
+
+              <div className="flex items-center justify-between font-mono text-xs font-bold text-ink-2">
+                <span>
+                  {isPlaced(eloChange.matchesAfter)
+                    ? `${eloChange.after} Elo`
+                    : `${eloChange.matchesAfter}/5 Placements`}
+                </span>
+                {eloChange.botCutoffZero && (
+                  <span className="text-[10px] text-amber-500">0 Elo vs Bot (1500+)</span>
+                )}
+                {!eloChange.botCutoffZero && eloChange.botHalfK && (
+                  <span className="text-[10px] text-ink-3">Half Elo vs Bot</span>
+                )}
+              </div>
+
+              <div className="h-2 w-full overflow-hidden rounded-full bg-black/10 dark:bg-white/10">
+                <div
+                  className="h-full rounded-full transition-all duration-700 ease-out"
+                  style={{
+                    width: `${animatedBarPct}%`,
+                    backgroundColor: afterInfo.tier.color,
+                  }}
+                />
               </div>
             </div>
           )}
@@ -425,6 +853,41 @@ export function ResultView({
             </div>
           )}
 
+          {/* Quick Emotes Strip */}
+          <div className="flex items-center justify-center gap-2">
+            {MATCH_EMOTES.map((emote) => (
+              <button
+                key={emote}
+                type="button"
+                disabled={emoteCoolingDown}
+                onClick={() => void handleSendResultEmote(emote)}
+                className="rounded-xl border border-black/8 bg-white/75 px-3 py-1 text-base transition hover:scale-110 active:scale-95 disabled:opacity-40 dark:border-white/10 dark:bg-white/5"
+                title={`Send ${emote}`}
+              >
+                {emote}
+              </button>
+            ))}
+          </div>
+
+          {/* 3 Slowest Letters */}
+          {matchHeatmap.length > 0 && (
+            <div className="subtile rounded-2xl p-3 text-left">
+              <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-ink-3">
+                Last Round Slowest Keys
+              </div>
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                {matchHeatmap.map((item) => (
+                  <span
+                    key={`${item.letter}-${item.index}`}
+                    className="rounded-lg border border-amber-500/25 bg-amber-500/10 px-2 py-1 font-mono text-xs font-bold text-ink"
+                  >
+                    <strong>{item.letter}</strong> cost {(item.gapMs / 1000).toFixed(2)}s
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Round-by-round breakdown */}
           {match.roundHistory.length > 0 && (
             <div className="subtile space-y-1.5 rounded-2xl p-3 text-left">
@@ -438,16 +901,21 @@ export function ResultView({
                 return (
                   <div
                     key={`${r.roundNumber}-${i}`}
-                    className="flex items-center justify-between text-xs font-mono"
+                    className="flex items-center justify-between font-mono text-xs"
                   >
                     <span className="font-bold text-ink-2">
                       R{r.roundNumber} {r.replayed ? '(Tie)' : ''}
                     </span>
                     <span className={`font-extrabold ${rWon ? 'text-win' : 'text-ink'}`}>
-                      You: {s?.validTimeMs ? formatMs(s.validTimeMs) : `${s?.cursor ?? 0}/${r.letterCount}`}
+                      You:{' '}
+                      {s?.validTimeMs
+                        ? formatMs(s.validTimeMs)
+                        : `${s?.cursor ?? 0}/${r.letterCount}`}
                     </span>
                     <span className="text-ink-2">
-                      {o?.validTimeMs ? formatMs(o.validTimeMs) : `${o?.cursor ?? 0}/${r.letterCount}`}
+                      {o?.validTimeMs
+                        ? formatMs(o.validTimeMs)
+                        : `${o?.cursor ?? 0}/${r.letterCount}`}
                     </span>
                   </div>
                 );
@@ -455,16 +923,33 @@ export function ResultView({
             </div>
           )}
 
-          {canShareMatchDaily && (
+          <div className="flex flex-col gap-2">
+            {canShareMatchDaily && (
+              <button
+                type="button"
+                disabled={sharing}
+                onClick={(e) => void handleShareDuel(e)}
+                className="btn btn-secondary w-full"
+              >
+                <Share2 className="h-4 w-4" />
+                {sharing ? 'Sharing...' : 'Share my time'}
+              </button>
+            )}
             <button
               type="button"
-              disabled={sharing}
-              onClick={(e) => void handleShareDuel(e)}
+              disabled={copyingCard}
+              onClick={() => void handleCopyMatchCard()}
               className="btn btn-secondary w-full"
             >
-              <Share2 className="h-4 w-4" />
-              {sharing ? 'Sharing...' : 'Share my time'}
+              <ImageIcon className="h-4 w-4" />
+              {copyingCard ? 'Preparing card...' : 'Share Card'}
             </button>
+          </div>
+
+          {cardCopyMsg && (
+            <div className="rounded-xl bg-accent/12 px-3 py-2 text-xs font-semibold text-accent">
+              {cardCopyMsg}
+            </div>
           )}
 
           {sharedComment && (
@@ -475,9 +960,26 @@ export function ResultView({
           {shareError && <div className="text-xs font-semibold text-danger">{shareError}</div>}
 
           <div className="flex flex-col gap-2">
+            {canRematch && onRematchReady && (
+              <button
+                type="button"
+                disabled={selfRematched}
+                onClick={() => void handleRematchClick()}
+                className="btn btn-primary w-full"
+              >
+                <Swords className="h-4 w-4" />
+                {selfRematched
+                  ? oppRematched
+                    ? 'Starting Rematch...'
+                    : `Rematch Requested (${rematchLeftSec}s)`
+                  : oppRematched
+                    ? `Accept Rematch (${rematchLeftSec}s)`
+                    : `Rematch (${rematchLeftSec}s)`}
+              </button>
+            )}
             {onNextOpponent && (
-              <button type="button" onClick={onNextOpponent} className="btn btn-primary w-full">
-                {isWinStreakMode ? 'Next Opponent' : 'Queue Again'}
+              <button type="button" onClick={onNextOpponent} className="btn btn-secondary w-full">
+                {isWinStreakMode ? 'Next Opponent' : 'Find New Opponent'}
                 <ArrowRight className="h-4 w-4" />
               </button>
             )}

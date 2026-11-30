@@ -1,6 +1,7 @@
 import { Suspense, lazy } from 'react';
 import { motion } from 'framer-motion';
 import type { KeyLayoutMode } from '../../shared/types';
+import type { RoundPhase } from '../../shared/typingEngine';
 
 const LazyMechanicalKeyboard3D = lazy(() =>
   import('./MechanicalKeyboard3D').then((m) => ({ default: m.MechanicalKeyboard3D }))
@@ -14,7 +15,7 @@ type KeyRibbonProps = {
   falseStarted: boolean;
   shakeKey: number;
   layoutMode: KeyLayoutMode;
-  phase: 'countdown' | 'racing' | 'finished';
+  phase: RoundPhase;
   stunRemainingRatio?: number | undefined;
   onLetterPress?: ((letter: string) => void) | undefined;
 };
@@ -36,7 +37,7 @@ function GridRibbon({
   falseStarted: boolean;
   shakeKey: number;
   twoRow: boolean;
-  phase: 'countdown' | 'racing' | 'finished';
+  phase: RoundPhase;
   stunRemainingRatio: number;
   onLetterPress?: ((letter: string) => void) | undefined;
 }) {
@@ -48,7 +49,11 @@ function GridRibbon({
   const finalStretch = phase === 'racing' && total - cursor <= 6;
 
   return (
-    <div className="space-y-3 sm:space-y-4">
+    <div
+      className={`space-y-2.5 sm:space-y-3 transition-opacity ${
+        phase === 'ready' ? 'pointer-events-none opacity-45' : 'opacity-100'
+      }`}
+    >
       <div
         className={`glass-bezel mx-auto max-w-5xl transition-shadow duration-300 ${
           finalStretch ? 'shadow-[0_24px_60px_-14px_rgba(91,76,255,0.28)]' : ''
@@ -135,14 +140,16 @@ function GridRibbon({
             </div>
           </div>
         ) : (
-          <div className="font-mono text-xs font-semibold text-ink-2">
-            {phase === 'countdown'
-              ? 'Wait for GO — tap or type in order'
-              : finalStretch
-                ? `FINAL STRETCH · ${cursor} / ${total}`
-                : totalRuns > 1
-                  ? `Run ${currentRunZero + 1}/${totalRuns} · ${cursor} / ${total}`
-                  : `${cursor} / ${total}`}
+          <div className="truncate whitespace-nowrap font-mono text-xs font-semibold text-ink-2">
+            {phase === 'ready'
+              ? 'Press SPACE / ENTER or tap START'
+              : phase === 'countdown'
+                ? 'Get ready — timer starts on GO!'
+                : finalStretch
+                  ? `FINAL STRETCH · ${cursor}/${total}`
+                  : totalRuns > 1
+                    ? `RUN ${currentRunZero + 1}/${totalRuns} · ${cursor}/${total}`
+                    : `${cursor}/${total}`}
           </div>
         )}
       </div>
@@ -168,13 +175,13 @@ export function KeyRibbon({
     const currentRun = Math.min(totalRuns, Math.floor(cursor / 26) + 1);
     const runPrefix = totalRuns > 1 ? `RUN ${currentRun}/${totalRuns} · ` : '';
     const spaceLabel =
-      phase === 'countdown'
-        ? 'HANDS READY — WAIT FOR GO!'
-        : stunned
-          ? falseStarted
-            ? 'TOO EARLY! FROZEN 0.30s'
-            : 'WRONG KEY! FROZEN 0.25s'
-          : `${runPrefix}TARGET: [ ${sequence[cursor] ?? 'Z'} ] · ${cursor} / ${total}`;
+      phase === 'ready'
+        ? 'PRESS START TO RACE'
+        : phase === 'countdown'
+          ? 'GET READY — WAIT FOR GO'
+          : stunned
+            ? 'WRONG KEY · 0.25s'
+            : `${runPrefix}[${sequence[cursor] ?? 'Z'}] · ${cursor}/${total}`;
 
     return (
       <Suspense
@@ -192,7 +199,11 @@ export function KeyRibbon({
           />
         }
       >
-        <div className="space-y-2.5">
+        <div
+          className={`space-y-2.5 transition-opacity ${
+            phase === 'ready' ? 'pointer-events-none opacity-45' : 'opacity-100'
+          }`}
+        >
           <LazyMechanicalKeyboard3D
             sequence={sequence}
             cursor={cursor}
