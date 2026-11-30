@@ -2,6 +2,7 @@ import { generateBotScheduleFromParams, pickSmartBotName } from './bots';
 import { parseDayKeyToUtcMs } from './calendar';
 import { GAME_CONFIG } from './config';
 import { buildBotGhostOffsets, extractOffsetsFromKeyLog, scaleGhostOffsets } from './ghosts';
+import { PAR_MS } from './par';
 import { hash32, mulberry32, seededRange } from './rng';
 import { ALPHABET } from './sequences';
 import type {
@@ -232,7 +233,7 @@ export function getCupBotDifficultyForRound(
   ) {
     return {
       difficulty: 'easy',
-      targetMs: 7800,
+      targetMs: 16_500,
       jitterRatio: 0.28,
       mistakeChance: 0.08,
     };
@@ -240,7 +241,7 @@ export function getCupBotDifficultyForRound(
   if (roundKind === 'r16' || roundKind === 'quarters') {
     return {
       difficulty: 'medium',
-      targetMs: roundKind === 'r16' ? 6000 : 5200,
+      targetMs: roundKind === 'r16' ? 14_500 : 13_200,
       jitterRatio: 0.22,
       mistakeChance: 0.055,
     };
@@ -248,15 +249,15 @@ export function getCupBotDifficultyForRound(
   if (roundKind === 'semis') {
     return {
       difficulty: 'hard',
-      targetMs: 4200,
+      targetMs: 12_000,
       jitterRatio: 0.16,
       mistakeChance: 0.035,
     };
   }
 
-  // Grand Final: close to the day's best human pace, with small human-like error (never perfect)
-  const rawBest = bestHumanMsToday && bestHumanMsToday > 2200 ? bestHumanMsToday : 3550;
-  const clampedTarget = Math.min(4400, Math.max(2950, Math.round(rawBest * 1.04)));
+  // Grand Final: competitive vs humans today, never faster than Classic par (11s)
+  const rawBest = bestHumanMsToday && bestHumanMsToday > PAR_MS.classic ? bestHumanMsToday : 11_200;
+  const clampedTarget = Math.max(PAR_MS.classic, Math.min(13_500, Math.round(rawBest * 1.04)));
   return {
     difficulty: 'very-hard',
     targetMs: clampedTarget,
@@ -273,7 +274,7 @@ export function buildBotRoundScheduleForCup(params: {
 }): BotRoundSchedule {
   const cfg = getCupBotDifficultyForRound(params.roundKind, params.bestHumanMsToday);
   const rng = mulberry32(hash32(`${params.seed}:cup-bot`));
-  const variance = seededRange(rng, 0.94, 1.07);
+  const variance = seededRange(rng, 0.96, 1.07);
   const schedule = generateBotScheduleFromParams({
     roundNumber: params.roundNumber,
     msPerLetter: (cfg.targetMs * variance) / GAME_CONFIG.alphabetLength,
@@ -281,8 +282,9 @@ export function buildBotRoundScheduleForCup(params: {
     sequenceMode: 'classic',
     jitterRatio: cfg.jitterRatio,
     mistakeChance: cfg.mistakeChance,
-    reactionDelayMinMs: 110,
-    reactionDelayMaxMs: 220,
+    reactionDelayMinMs: 140,
+    reactionDelayMaxMs: 260,
+    minTotalMs: Math.max(PAR_MS.classic, cfg.targetMs),
     seed: `${params.seed}:events`,
   });
 

@@ -4,7 +4,13 @@ import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { context, requestExpandedMode } from '@devvit/web/client';
 import { Clock, Crown, Flame, Play, Swords, Trophy } from 'lucide-react';
-import { formatUtcResetCountdown, getDailyMetadata, getUtcDayKey } from '../shared/calendar';
+import {
+  formatLocalAndUtcTime,
+  formatUtcResetCountdown,
+  getDailyMetadata,
+  getNextUtcResetMs,
+  getUtcDayKey,
+} from '../shared/calendar';
 import { formatRemainingTimeShort } from '../shared/cup';
 import {
   buildFeedPreviewGhosts,
@@ -115,7 +121,8 @@ export function Splash() {
     daily.solo.letterCount
   );
   const ghosts = buildFeedPreviewGhosts(mergedRealGhosts, daily.solo.letterCount, 3);
-  const resetCountdown = formatUtcResetCountdown(nowMs);
+  const resetCountdown = formatUtcResetCountdown(nowMs, false);
+  const resetZoneLabel = formatLocalAndUtcTime(getNextUtcResetMs(nowMs));
 
   const soloDone = Boolean(init?.soloStatus.completed && init.soloStatus.officialTimeMs !== null);
   const soloMs = init?.soloStatus.officialTimeMs ?? null;
@@ -160,7 +167,7 @@ export function Splash() {
     (duelsCount >= 1 ? ` · ${duelsCount} ${duelsCount === 1 ? 'duel' : 'duels'} live` : '');
 
   return (
-    <div className="dot-matrix flex min-h-dvh w-full flex-col justify-between gap-1 bg-[var(--color-bg)] px-3 py-1.5 text-ink sm:px-4 sm:py-2">
+    <div className="dot-matrix flex min-h-dvh w-full flex-col justify-between gap-0.5 bg-[var(--color-bg)] px-3 py-1 text-ink sm:px-4 sm:py-1.5">
       {/* Header + Tagline */}
       <div className="mx-auto w-full max-w-lg space-y-0.5">
         <div className="flex items-center justify-between gap-2">
@@ -184,8 +191,13 @@ export function Splash() {
             </span>
           </div>
         </div>
-        <p className="text-[11px] font-bold text-ink-2">
-          Type A to Z. Faster than everyone.
+        <p className="flex flex-wrap items-center justify-between gap-x-2 text-[11px] font-bold text-ink-2">
+          <span>Type A to Z. Faster than everyone.</span>
+          {!isPastPost && (
+            <span className="font-mono text-[10px] font-semibold text-ink-3">
+              Reset: {resetZoneLabel}
+            </span>
+          )}
         </p>
       </div>
 
@@ -273,7 +285,7 @@ export function Splash() {
 
       {/* King of the Post + #2/#3 */}
       <div className="mx-auto grid w-full max-w-lg grid-cols-1 gap-1.5 sm:grid-cols-[1.25fr_0.75fr]">
-        <div className="subtile flex items-center justify-between gap-2 rounded-2xl px-3 py-2">
+        <div className="subtile flex items-center justify-between gap-2 rounded-2xl px-3 py-1.5">
           {king ? (
             isViewerKing ? (
               <div className="flex w-full min-w-0 items-center justify-between gap-2">

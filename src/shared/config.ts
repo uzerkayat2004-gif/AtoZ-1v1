@@ -114,7 +114,7 @@ export const COUNTRY_CONFIG = {
 } as const;
 
 export const SMART_BOT_CONFIG = {
-  defaultSilverTargetMs: 6300,
+  defaultSilverTargetMs: 15_500,
   minRecentRacesForPersonalBasis: 3,
   recentWindowSize: 5,
   paceFactorMin: 0.92,

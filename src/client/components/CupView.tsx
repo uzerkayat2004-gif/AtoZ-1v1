@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bot,
+  ChevronDown,
+  ChevronRight,
   Clock,
   Crown,
+  HelpCircle,
   Play,
   RefreshCw,
   Share2,
@@ -10,6 +13,7 @@ import {
   Trophy,
   Users,
 } from 'lucide-react';
+import { formatLocalAndUtcTime } from '../../shared/calendar';
 import { formatRemainingTimeShort } from '../../shared/cup';
 import type {
   CupGroup,
@@ -40,18 +44,6 @@ type CupViewProps = {
   onPlayMatch: (match: CupMatch) => void;
   onRequireLogin: () => void;
 };
-
-function formatLocalWindowRange(startAt: number, endAt: number): string {
-  try {
-    const fmt = new Intl.DateTimeFormat(undefined, {
-      hour: 'numeric',
-      minute: '2-digit',
-    });
-    return `${fmt.format(new Date(startAt))} – ${fmt.format(new Date(endAt))}`;
-  } catch {
-    return `${new Date(startAt).toUTCString().slice(17, 22)}–${new Date(endAt).toUTCString().slice(17, 22)}`;
-  }
-}
 
 function PlayerNameChip({
   player,
@@ -258,6 +250,8 @@ export function CupView({
   const [nowMs, setNowMs] = useState(() => getServerNowMs());
   const [watchingMatch, setWatchingMatch] = useState<CupMatch | null>(null);
   const [mobileRoundIdx, setMobileRoundIdx] = useState(0);
+  const [showHowItWorks, setShowHowItWorks] = useState(false);
+  const [showFullBracket, setShowFullBracket] = useState(false);
   const mobileCarouselRef = useRef<HTMLDivElement | null>(null);
 
   const [shareOpen, setShareOpen] = useState(false);
@@ -395,6 +389,24 @@ export function CupView({
   const isViewerChampion = Boolean(
     viewerId && cup.champion && !cup.champion.isBot && cup.champion.userId === viewerId
   );
+  const noHumanInFinal = Boolean(
+    cup.champion?.isBot ||
+      (finalMatch && finalMatch.p1?.isBot && finalMatch.p2?.isBot)
+  );
+
+  const stageSteps: Array<{ key: string; label: string; active: boolean }> = [
+    { key: 'groups', label: 'Groups', active: cup.phase === 'groups' },
+    ...(cup.bracketSize === 16
+      ? [{ key: 'r16', label: 'R16', active: cup.phase === 'r16' }]
+      : []),
+    { key: 'quarters', label: 'Quarters', active: cup.phase === 'quarters' },
+    { key: 'semis', label: 'Semis', active: cup.phase === 'semis' },
+    {
+      key: 'final',
+      label: 'Final',
+      active: cup.phase === 'final' || cup.phase === 'finished',
+    },
+  ];
 
   return (
     <div className="flex w-full flex-col gap-4 px-1 py-2 sm:px-2 sm:py-3">
@@ -411,7 +423,7 @@ export function CupView({
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1.5 rounded-full border border-accent/35 bg-accent/10 px-3 py-1 font-mono text-xs font-extrabold text-accent">
             <Clock className="h-3.5 w-3.5" />
-            {cup.phaseLabel} · {timeLeftText}
+            {cup.phase === 'joining' ? 'Sign-ups open' : cup.phaseLabel} · {timeLeftText}
           </span>
 
           <button
@@ -425,22 +437,51 @@ export function CupView({
         </div>
       </div>
 
-      {/* Champion Banner / Bots Took the Cup Banner */}
-      {cup.champion && (
-        <div className="glass-bezel">
+      {/* 1. Stage Strip: Groups > Quarters > Semis > Final */}
+      <div
+        className="card flex flex-wrap items-center justify-between gap-2 rounded-2xl px-3 py-2.5"
+        data-testid="cup-stage-strip"
+      >
+        <div className="flex flex-wrap items-center gap-1.5">
+          {stageSteps.map((step, idx) => (
+            <div key={step.key} className="flex items-center gap-1.5">
+              {idx > 0 && <ChevronRight className="h-3.5 w-3.5 text-ink-3" />}
+              <span
+                className={`rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-extrabold ${
+                  step.active
+                    ? 'border-accent bg-accent/15 text-accent'
+                    : 'border-line bg-white/70 text-ink-2 dark:bg-[#1E1D1B]/70'
+                }`}
+              >
+                {step.label}
+              </span>
+            </div>
+          ))}
+        </div>
+
+        {activeWindow && (
+          <span className="font-mono text-[11px] font-bold text-ink-2">
+            Deadline: {formatLocalAndUtcTime(activeWindow.endAt)}
+          </span>
+        )}
+      </div>
+
+      {/* Champion / Bots Won Banner */}
+      {(cup.champion || noHumanInFinal) && (
+        <div className="glass-bezel" data-testid="cup-champion-banner">
           <div className="glass-chamber dot-matrix flex flex-wrap items-center justify-between gap-3 p-4 sm:p-5">
             <div className="flex items-center gap-3">
               <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-amber-400/20 text-amber-500">
-                {cup.champion.isBot ? <Bot className="h-6 w-6" /> : <Crown className="h-6 w-6" />}
+                {noHumanInFinal ? <Bot className="h-6 w-6" /> : <Crown className="h-6 w-6" />}
               </div>
               <div>
                 <div className="font-mono text-[10px] font-extrabold uppercase tracking-wider text-amber-500">
-                  {cup.champion.isBot ? 'Bots Reigned' : 'Daily Cup Champion'}
+                  {noHumanInFinal ? 'Bots Took the Crown' : 'Daily Cup Champion'}
                 </div>
                 <div className="text-base font-extrabold text-ink sm:text-lg">
-                  {cup.champion.isBot
-                    ? 'The bots took the Cup today'
-                    : `🏆 u/${cup.champion.username} won today's Cup!`}
+                  {noHumanInFinal
+                    ? "Bots won today's Cup, beat them tomorrow"
+                    : `🏆 u/${cup.champion?.username ?? 'Champion'} won today's Cup!`}
                 </div>
               </div>
             </div>
@@ -472,8 +513,8 @@ export function CupView({
         </div>
       )}
 
-      {/* Join Card (open until reset +6h) OR Your Match Card */}
-      {cup.phase === 'joining' && (
+      {/* 2. Single Primary Action Card: Join (before +6h), Your next match, or Eliminated */}
+      {cup.phase === 'joining' ? (
         <div className="glass-bezel">
           <div className="glass-chamber dot-matrix flex flex-wrap items-center justify-between gap-3 p-4 sm:p-5">
             <div className="space-y-1">
@@ -488,7 +529,7 @@ export function CupView({
               </h2>
               <p className="text-xs text-ink-2">
                 {activeWindow
-                  ? `Groups lock ${formatLocalWindowRange(activeWindow.startAt, activeWindow.endAt).split(' – ')[1]} local time (${timeLeftText}). Server places players in random 4-player groups.`
+                  ? `Groups lock ${formatLocalAndUtcTime(activeWindow.endAt)} (${timeLeftText}).`
                   : 'Groups lock at reset +6h. Play each match anytime inside its window.'}
               </p>
             </div>
@@ -498,7 +539,7 @@ export function CupView({
                 type="button"
                 disabled={joining}
                 onClick={loggedIn ? onJoinCup : onRequireLogin}
-                className="btn btn-primary"
+                className="btn btn-primary btn-lg"
               >
                 <Trophy className="h-4 w-4" />
                 {!loggedIn ? 'Log in to Join' : joining ? 'Joining...' : "Join today's Cup"}
@@ -510,15 +551,13 @@ export function CupView({
             )}
           </div>
         </div>
-      )}
-
-      {activeMatch && (
-        <div className="glass-bezel">
+      ) : activeMatch ? (
+        <div className="glass-bezel" data-testid="cup-next-match-card">
           <div className="glass-chamber dot-matrix flex flex-wrap items-center justify-between gap-3 p-4 sm:p-5">
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               <div className="inline-flex items-center gap-1.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-accent">
                 <Swords className="h-3.5 w-3.5" />
-                Your Match · {activeMatch.roundLabel} (Bo{activeMatch.seriesFormat})
+                Your next match · {activeMatch.roundLabel} (Bo{activeMatch.seriesFormat})
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -534,8 +573,8 @@ export function CupView({
                 </span>
               </div>
 
-              <div className="font-mono text-[11px] font-semibold text-ink-3">
-                Window: {formatLocalWindowRange(activeMatch.windowStartAt, activeMatch.windowEndAt)} (
+              <div className="font-mono text-[11px] font-semibold text-ink-2">
+                Play by {formatLocalAndUtcTime(activeMatch.windowEndAt)} (
                 {formatRemainingTimeShort(activeMatch.windowEndAt - nowMs)})
               </div>
             </div>
@@ -556,162 +595,236 @@ export function CupView({
               </span>
             ) : (
               <span className="rounded-full bg-black/6 px-3 py-1.5 font-mono text-xs font-bold text-ink-2 dark:bg-white/8">
-                Opens at {formatLocalWindowRange(activeMatch.windowStartAt, activeMatch.windowEndAt).split(' – ')[0]}
+                Opens {formatLocalAndUtcTime(activeMatch.windowStartAt)}
               </span>
             )}
           </div>
         </div>
+      ) : cup.viewerEliminated ? (
+        <div className="glass-bezel" data-testid="cup-eliminated-card">
+          <div className="glass-chamber dot-matrix flex flex-wrap items-center justify-between gap-3 p-4 sm:p-5">
+            <div>
+              <div className="font-mono text-[11px] font-extrabold uppercase tracking-wider text-ink-3">
+                Eliminated
+              </div>
+              <div className="text-base font-extrabold text-ink">
+                You&apos;re out, watch the rest
+              </div>
+            </div>
+            {finalMatch?.canWatch && (
+              <button
+                type="button"
+                onClick={handleWatchGrandFinal}
+                className="btn btn-secondary btn-sm"
+              >
+                <Play className="h-3.5 w-3.5 fill-current" />
+                Watch the Final
+              </button>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className="card rounded-2xl px-4 py-3 text-xs font-semibold text-ink-2">
+          Sign-ups closed for today&apos;s Cup — open the full bracket below to watch any match.
+        </div>
       )}
 
-      {/* Local Time Round Schedule Strip */}
+      {/* 3. How the Cup works (3 short lines, collapsed by default) */}
       <div className="card rounded-2xl p-3">
-        <div className="mb-2 font-mono text-[10px] font-extrabold uppercase tracking-wider text-ink-3">
-          Round Windows (Your Local Time)
-        </div>
-        <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-5">
-          {cup.windows.map((w) => {
-            const isCur = cup.phase === w.phase;
-            return (
-              <div
-                key={w.phase}
-                className={`rounded-xl border px-2.5 py-1.5 ${
-                  isCur
-                    ? 'border-accent bg-accent/12'
-                    : 'border-line bg-white/60 dark:bg-[#1E1D1B]/60'
-                }`}
-              >
-                <div className="truncate font-mono text-[10px] font-extrabold text-ink">
-                  {w.label}
-                </div>
-                <div className="font-mono text-[10px] text-ink-2">
-                  {formatLocalWindowRange(w.startAt, w.endAt)}
-                </div>
-              </div>
-            );
-          })}
-        </div>
+        <button
+          type="button"
+          aria-expanded={showHowItWorks}
+          onClick={() => setShowHowItWorks((v) => !v)}
+          className="flex w-full cursor-pointer items-center justify-between text-left"
+          data-testid="cup-how-it-works-toggle"
+        >
+          <span className="inline-flex items-center gap-1.5 font-mono text-xs font-extrabold uppercase tracking-wider text-ink-2">
+            <HelpCircle className="h-3.5 w-3.5 text-accent" />
+            How the Cup works
+          </span>
+          <ChevronDown
+            className={`h-4 w-4 text-ink-3 transition-transform ${showHowItWorks ? 'rotate-180' : ''}`}
+          />
+        </button>
+
+        {showHowItWorks && (
+          <ul className="mt-2.5 space-y-1 border-t border-line/70 pt-2.5 text-xs text-ink-2">
+            <li>1. Join before reset +6h to get placed into a random 4-player GSL group.</li>
+            <li>2. Play your Bo3 match (Grand Final is Bo5) anytime before its round deadline.</li>
+            <li>3. Top 2 per group advance to single-elimination playoffs for the crown.</li>
+          </ul>
+        )}
       </div>
 
-      {/* Groups Section */}
-      {cup.groups.length > 0 && (
-        <section className="space-y-2.5">
-          <h2 className="font-mono text-xs font-extrabold uppercase tracking-wider text-ink-2">
-            Group Stage (GSL · Top 2 Advance)
-          </h2>
-          <div className={`grid grid-cols-1 gap-3 ${cup.groups.length > 1 ? 'lg:grid-cols-2' : ''}`}>
-            {cup.groups.map((g) => (
-              <GslGroupCard
-                key={g.groupIndex}
-                group={g}
-                viewerId={viewerId}
-                onWatch={handleOpenWatchMatch}
-              />
-            ))}
-          </div>
-        </section>
-      )}
+      {/* 4. Full Bracket + Round Deadlines (collapsed by default) */}
+      <div className="space-y-3">
+        <button
+          type="button"
+          aria-expanded={showFullBracket}
+          onClick={() => setShowFullBracket((v) => !v)}
+          className="btn btn-secondary w-full justify-between"
+          data-testid="cup-bracket-toggle"
+        >
+          <span>{showFullBracket ? 'Hide full bracket' : 'Show full bracket'}</span>
+          <ChevronDown
+            className={`h-4 w-4 transition-transform ${showFullBracket ? 'rotate-180' : ''}`}
+          />
+        </button>
 
-      {/* Playoff Bracket Tree */}
-      {playoffColumns.length > 0 && (
-        <section className="space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="font-mono text-xs font-extrabold uppercase tracking-wider text-ink-2">
-              Playoffs ({cup.bracketSize}-Player Single Elimination)
-            </h2>
-            {cup.yesterdayChampion && (
-              <span className="font-mono text-[11px] font-bold text-ink-3">
-                Yesterday&apos;s champ:{' '}
-                {cup.yesterdayChampion.isBot
-                  ? cup.yesterdayChampion.username
-                  : `u/${cup.yesterdayChampion.username}`}
-              </span>
-            )}
-          </div>
-
-          {/* Desktop Full Tree with Connector Lines (>= 640px) */}
-          <div className="hidden overflow-x-auto pb-2 sm:block" data-testid="cup-desktop-bracket">
-            <div className="flex min-w-[680px] items-stretch gap-6">
-              {playoffColumns.map((col, colIdx) => {
-                const hasNext = colIdx < playoffColumns.length - 1;
-                return (
-                  <div key={col.title} className="relative flex flex-1 flex-col">
-                    <div className="mb-2 text-center font-mono text-[11px] font-extrabold uppercase tracking-wider text-accent">
-                      {col.title}
+        {showFullBracket && (
+          <div className="space-y-4">
+            {/* Round Windows with Local Time + Zone + UTC */}
+            <div className="card rounded-2xl p-3">
+              <div className="mb-2 font-mono text-[10px] font-extrabold uppercase tracking-wider text-ink-3">
+                Round Deadlines (Your Local Time + UTC)
+              </div>
+              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
+                {cup.windows.map((w) => {
+                  const isCur = cup.phase === w.phase;
+                  return (
+                    <div
+                      key={w.phase}
+                      className={`rounded-xl border px-2.5 py-1.5 ${
+                        isCur
+                          ? 'border-accent bg-accent/12'
+                          : 'border-line bg-white/60 dark:bg-[#1E1D1B]/60'
+                      }`}
+                    >
+                      <div className="truncate font-mono text-[10px] font-extrabold text-ink">
+                        {w.label}
+                      </div>
+                      <div className="font-mono text-[10px] text-ink-2">
+                        Ends {formatLocalAndUtcTime(w.endAt)}
+                      </div>
                     </div>
-                    <div className="flex flex-1 flex-col justify-around gap-3">
-                      {col.matches.map((m) => (
-                        <div key={m.matchId} className="relative flex items-center">
-                          <div className="w-full">
-                            <BracketMatchCard
-                              match={m}
-                              viewerId={viewerId}
-                              onWatch={handleOpenWatchMatch}
-                            />
-                          </div>
-                          {hasNext && (
-                            <span
-                              aria-hidden="true"
-                              className="pointer-events-none -right-6 hidden h-0.5 w-6 bg-line lg:absolute lg:block"
-                            />
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Phone Horizontal Swipe by Round (< 640px) */}
-          <div className="space-y-2 sm:hidden" data-testid="cup-mobile-bracket">
-            <div className="flex gap-1 overflow-x-auto pb-1">
-              {playoffColumns.map((col, idx) => (
-                <button
-                  key={col.title}
-                  type="button"
-                  onClick={() => {
-                    setMobileRoundIdx(idx);
-                    const el = mobileCarouselRef.current?.children[idx] as HTMLElement | undefined;
-                    el?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
-                  }}
-                  className={`shrink-0 rounded-full px-3 py-1 font-mono text-[11px] font-bold ${
-                    mobileRoundIdx === idx
-                      ? 'bg-accent text-[var(--color-accent-ink)]'
-                      : 'subtile text-ink-2'
-                  }`}
-                >
-                  {col.title}
-                </button>
-              ))}
+                  );
+                })}
+              </div>
             </div>
 
-            <div
-              ref={mobileCarouselRef}
-              className="flex snap-x snap-mandatory gap-3 overflow-x-auto pb-2"
-            >
-              {playoffColumns.map((col) => (
-                <div
-                  key={col.title}
-                  className="w-[86vw] shrink-0 snap-center space-y-2"
-                >
-                  <div className="font-mono text-[11px] font-extrabold uppercase text-accent">
-                    {col.title}
-                  </div>
-                  {col.matches.map((m) => (
-                    <BracketMatchCard
-                      key={m.matchId}
-                      match={m}
+            {/* Groups Section */}
+            {cup.groups.length > 0 && (
+              <section className="space-y-2.5">
+                <h2 className="font-mono text-xs font-extrabold uppercase tracking-wider text-ink-2">
+                  Group Stage (GSL · Top 2 Advance)
+                </h2>
+                <div className={`grid grid-cols-1 gap-3 ${cup.groups.length > 1 ? 'lg:grid-cols-2' : ''}`}>
+                  {cup.groups.map((g) => (
+                    <GslGroupCard
+                      key={g.groupIndex}
+                      group={g}
                       viewerId={viewerId}
                       onWatch={handleOpenWatchMatch}
                     />
                   ))}
                 </div>
-              ))}
-            </div>
+              </section>
+            )}
+
+            {/* Playoff Bracket Tree */}
+            {playoffColumns.length > 0 && (
+              <section className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="font-mono text-xs font-extrabold uppercase tracking-wider text-ink-2">
+                    Playoffs ({cup.bracketSize}-Player Single Elimination)
+                  </h2>
+                  {cup.yesterdayChampion && (
+                    <span className="font-mono text-[11px] font-bold text-ink-3">
+                      Yesterday&apos;s champ:{' '}
+                      {cup.yesterdayChampion.isBot
+                        ? cup.yesterdayChampion.username
+                        : `u/${cup.yesterdayChampion.username}`}
+                    </span>
+                  )}
+                </div>
+
+                {/* Desktop Full Tree with Connector Lines (>= 640px) */}
+                <div className="hidden overflow-x-auto pb-2 sm:block" data-testid="cup-desktop-bracket">
+                  <div className="flex min-w-[680px] items-stretch gap-6">
+                    {playoffColumns.map((col, colIdx) => {
+                      const hasNext = colIdx < playoffColumns.length - 1;
+                      return (
+                        <div key={col.title} className="relative flex flex-1 flex-col">
+                          <div className="mb-2 text-center font-mono text-[11px] font-extrabold uppercase tracking-wider text-accent">
+                            {col.title}
+                          </div>
+                          <div className="flex flex-1 flex-col justify-around gap-3">
+                            {col.matches.map((m) => (
+                              <div key={m.matchId} className="relative flex items-center">
+                                <div className="w-full">
+                                  <BracketMatchCard
+                                    match={m}
+                                    viewerId={viewerId}
+                                    onWatch={handleOpenWatchMatch}
+                                  />
+                                </div>
+                                {hasNext && (
+                                  <span
+                                    aria-hidden="true"
+                                    className="pointer-events-none -right-6 hidden h-0.5 w-6 bg-line lg:absolute lg:block"
+                                  />
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Phone Horizontal Swipe by Round (< 640px) */}
+                <div className="space-y-2 sm:hidden" data-testid="cup-mobile-bracket">
+                  <div className="flex gap-1 overflow-x-auto pb-1">
+                    {playoffColumns.map((col, idx) => (
+                      <button
+                        key={col.title}
+                        type="button"
+                        onClick={() => {
+                          setMobileRoundIdx(idx);
+                          const el = mobileCarouselRef.current?.children[idx] as HTMLElement | undefined;
+                          el?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+                        }}
+                        className={`shrink-0 rounded-full px-3 py-1 font-mono text-[11px] font-bold ${
+                          mobileRoundIdx === idx
+                            ? 'bg-accent text-[var(--color-accent-ink)]'
+                            : 'subtile text-ink-2'
+                        }`}
+                      >
+                        {col.title}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div
+                    ref={mobileCarouselRef}
+                    className="flex snap-x snap-mandatory gap-3 overflow-x-auto pb-2"
+                  >
+                    {playoffColumns.map((col) => (
+                      <div
+                        key={col.title}
+                        className="w-[86vw] shrink-0 snap-center space-y-2"
+                      >
+                        <div className="font-mono text-[11px] font-extrabold uppercase text-accent">
+                          {col.title}
+                        </div>
+                        {col.matches.map((m) => (
+                          <BracketMatchCard
+                            key={m.matchId}
+                            match={m}
+                            viewerId={viewerId}
+                            onWatch={handleOpenWatchMatch}
+                          />
+                        ))}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </section>
+            )}
           </div>
-        </section>
-      )}
+        )}
+      </div>
 
       <CupWatchModal
         open={Boolean(watchingMatch)}

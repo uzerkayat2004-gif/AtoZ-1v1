@@ -1,5 +1,6 @@
 import { getDayNumber } from './calendar';
 import { buildBotGhostOffsets } from './ghosts';
+import { PAR_MS } from './par';
 import { hash32, mulberry32, seededRange } from './rng';
 import { ALPHABET } from './sequences';
 import type { DailyBossSpec, GhostRun, KeyLogEntry, TwistId, TwistSpec } from './types';
@@ -15,7 +16,7 @@ export const TWIST_CATALOG: readonly TwistSpec[] = [
     suddenDeath: false,
     blackoutAfterMs: null,
     mirrored: false,
-    defaultBossMs: 6900,
+    defaultBossMs: PAR_MS.reverse,
     letterCount: 26,
   },
   {
@@ -27,7 +28,7 @@ export const TWIST_CATALOG: readonly TwistSpec[] = [
     suddenDeath: false,
     blackoutAfterMs: null,
     mirrored: false,
-    defaultBossMs: 3900,
+    defaultBossMs: PAR_MS.skip,
     letterCount: 13,
   },
   {
@@ -39,7 +40,7 @@ export const TWIST_CATALOG: readonly TwistSpec[] = [
     suddenDeath: true,
     blackoutAfterMs: null,
     mirrored: false,
-    defaultBossMs: 5600,
+    defaultBossMs: PAR_MS['sudden-death'],
     letterCount: 26,
   },
   {
@@ -51,31 +52,31 @@ export const TWIST_CATALOG: readonly TwistSpec[] = [
     suddenDeath: false,
     blackoutAfterMs: null,
     mirrored: false,
-    defaultBossMs: 5500,
+    defaultBossMs: PAR_MS['vowel-free'],
     letterCount: 21,
   },
   {
     id: 'blackout',
     name: 'BLACKOUT',
     rule: 'Click/tap only — key letters fade out after 3s.',
-    limitMs: 40_000,
+    limitMs: 45_000,
     clickOnly: true,
     suddenDeath: false,
     blackoutAfterMs: 3000,
     mirrored: false,
-    defaultBossMs: 8500,
+    defaultBossMs: PAR_MS.blackout,
     letterCount: 26,
   },
   {
     id: 'mirror',
     name: 'MIRROR',
     rule: 'Click/tap only — keyboard flipped left to right.',
-    limitMs: 40_000,
+    limitMs: 45_000,
     clickOnly: true,
     suddenDeath: false,
     blackoutAfterMs: null,
     mirrored: true,
-    defaultBossMs: 9200,
+    defaultBossMs: PAR_MS.mirror,
     letterCount: 26,
   },
 ] as const;
@@ -184,8 +185,8 @@ export function evaluateTwistKeyLog(params: {
 }
 
 /**
- * Tunes the Boss target time from today's verified runs once data exists (>=3 runs);
- * falls back to safe twist-specific defaults until then. Hard but beatable!
+ * Boss target = per-twist par until 5+ humans played today, then the 60th-percentile
+ * human time today (better-than-average wins), clamped so it is never faster than par.
  */
 export function computeTwistBossTargetMs(
   twist: TwistSpec,
@@ -195,16 +196,14 @@ export function computeTwistBossTargetMs(
     .filter((t) => Number.isFinite(t) && t >= 1500 && t <= twist.limitMs)
     .sort((a, b) => a - b);
 
-  if (valid.length < 3) {
+  if (valid.length < 5) {
     return twist.defaultBossMs;
   }
 
-  // Top-quartile pace slightly eased (1.06x) so it stays hard but always beatable
-  const p25Index = Math.max(0, Math.floor((valid.length - 1) * 0.25));
-  const rawPace = Math.round((valid[p25Index] ?? twist.defaultBossMs) * 1.06);
-  const floor = Math.round(twist.defaultBossMs * 0.55);
-  const ceil = Math.round(twist.defaultBossMs * 1.15);
-  return Math.min(ceil, Math.max(floor, rawPace));
+  // 40th-fastest index -> faster than 60% of runners (60th percentile pace), never < par
+  const pIdx = Math.max(0, Math.min(valid.length - 1, Math.floor((valid.length - 1) * 0.4)));
+  const rawPace = Math.round(valid[pIdx] ?? twist.defaultBossMs);
+  return Math.max(twist.defaultBossMs, Math.min(twist.limitMs, rawPace));
 }
 
 export function didBeatDailyBoss(params: {

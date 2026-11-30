@@ -368,6 +368,45 @@ export async function getCupSummaryForInit(
       ? windows.find((w) => w.phase === state.phase) ?? getCupPhaseAtTime(dayKey, nowMs, state.bracketSize)
       : getCupPhaseAtTime(dayKey, nowMs, state.bracketSize);
   const finalMatch = state.playoffMatches.find((m) => m.roundKind === 'final') ?? null;
+  const activeMatch = findViewerActiveMatch(state, viewerId, nowMs);
+  const viewerHasPlayableMatch = Boolean(
+    activeMatch &&
+      viewerId &&
+      activeMatch.p1 &&
+      activeMatch.p2 &&
+      !activeMatch.playedBy.includes(viewerId) &&
+      nowMs >= activeMatch.windowStartAt &&
+      nowMs < activeMatch.windowEndAt
+  );
+
+  const topPodium: NonNullable<CupSummary['topPodium']> = [];
+  const seenPodium = new Set<string>();
+  const pushPodium = (p: CupParticipant | null | undefined, placeLabel: string, displayValue: string) => {
+    if (!p || seenPodium.has(p.userId)) return;
+    seenPodium.add(p.userId);
+    topPodium.push({
+      placeLabel,
+      userId: p.userId,
+      username: p.username,
+      snoovatarUrl: p.snoovatarUrl,
+      isBot: p.isBot,
+      displayValue,
+    });
+  };
+
+  if (state.champion) {
+    pushPodium(state.champion, '#1', 'Champion');
+  }
+  if (finalMatch?.winnerUserId && finalMatch.p1 && finalMatch.p2) {
+    const runnerUp =
+      finalMatch.winnerUserId === finalMatch.p1.userId ? finalMatch.p2 : finalMatch.p1;
+    pushPodium(runnerUp, '#2', 'Finalist');
+  }
+  for (const sf of state.playoffMatches) {
+    if (sf.roundKind !== 'semis' || !sf.winnerUserId || !sf.p1 || !sf.p2) continue;
+    const semiLoser = sf.winnerUserId === sf.p1.userId ? sf.p2 : sf.p1;
+    pushPodium(semiLoser, '#3', 'Semifinalist');
+  }
 
   return {
     dayKey,
@@ -383,6 +422,8 @@ export async function getCupSummaryForInit(
     yesterdayChampion: yesterdayChamp,
     grandFinalMatchId: finalMatch?.matchId ?? null,
     grandFinalReadyToWatch: Boolean(finalMatch && finalMatch.status === 'finished' && finalMatch.canWatch),
+    viewerHasPlayableMatch,
+    topPodium: topPodium.slice(0, 4),
   };
 }
 

@@ -1,4 +1,5 @@
 import { GAME_CONFIG, SMART_BOT_CONFIG } from './config';
+import { getModeParMs } from './par';
 import { hash32, mulberry32, seededRange } from './rng';
 import type {
   BotPreset,
@@ -13,70 +14,70 @@ export const BOT_PRESETS: BotPreset[] = [
     name: 'Rook_BRZ',
     tier: 'Bronze',
     elo: 820,
-    targetMs: 7800,
-    jitterRatio: 0.35,
+    targetMs: 18_000,
+    jitterRatio: 0.3,
     mistakeChance: 0.08,
-    tagline: 'Steady beginner pacing (~7.8s A→Z)',
+    tagline: 'Steady beginner pacing (~18.0s A→Z)',
   },
   {
     id: 'bot-silver',
     name: 'Pulse_SLV',
     tier: 'Silver',
     elo: 1015,
-    targetMs: 6300,
-    jitterRatio: 0.28,
+    targetMs: 15_500,
+    jitterRatio: 0.26,
     mistakeChance: 0.06,
-    tagline: 'Clean warmup rhythm (~6.3s A→Z)',
+    tagline: 'Clean warmup rhythm (~15.5s A→Z)',
   },
   {
     id: 'bot-gold',
     name: 'Vanguard_GLD',
     tier: 'Gold',
     elo: 1220,
-    targetMs: 5200,
-    jitterRatio: 0.24,
+    targetMs: 13_800,
+    jitterRatio: 0.22,
     mistakeChance: 0.045,
-    tagline: 'Sharp home-row bursts (~5.2s A→Z)',
+    tagline: 'Sharp home-row bursts (~13.8s A→Z)',
   },
   {
     id: 'bot-platinum',
     name: 'Volt_PLT',
     tier: 'Platinum',
     elo: 1410,
-    targetMs: 4500,
-    jitterRatio: 0.2,
+    targetMs: 12_800,
+    jitterRatio: 0.19,
     mistakeChance: 0.03,
-    tagline: 'High-pressure ranked duel (~4.5s A→Z)',
+    tagline: 'High-pressure ranked duel (~12.8s A→Z)',
   },
   {
     id: 'bot-diamond',
     name: 'Kaze_DMD',
     tier: 'Diamond',
     elo: 1610,
-    targetMs: 4000,
+    targetMs: 12_000,
     jitterRatio: 0.16,
     mistakeChance: 0.02,
-    tagline: 'Sub-4s mechanical flow (~4.0s A→Z)',
+    tagline: 'Crisp mechanical flow (~12.0s A→Z)',
   },
   {
     id: 'bot-master',
     name: 'Viper_MST',
     tier: 'Master',
     elo: 1810,
-    targetMs: 3600,
+    targetMs: 11_500,
     jitterRatio: 0.13,
     mistakeChance: 0.015,
-    tagline: 'Tournament finalist pace (~3.6s A→Z)',
+    tagline: 'Tournament finalist pace (~11.5s A→Z)',
   },
   {
     id: 'bot-gm',
     name: 'Apex_Zero',
     tier: 'Grandmaster',
     elo: 1995,
-    targetMs: 3320,
+    targetMs: 11_100,
     jitterRatio: 0.1,
     mistakeChance: 0.01,
-    tagline: 'Grandmaster sprinter (~3.3s A→Z)',
+    tagline: 'Grandmaster par pace (~11.1s A→Z)',
   },
 ];
 
@@ -138,6 +139,7 @@ export type BotScheduleParams = {
   mistakeChance: number;
   reactionDelayMinMs: number;
   reactionDelayMaxMs: number;
+  minTotalMs?: number | undefined;
   seed?: string | undefined;
 };
 
@@ -148,9 +150,16 @@ export function generateBotScheduleFromParams(params: BotScheduleParams): BotRou
     params.sequenceMode === 'classic'
       ? 1
       : params.sequenceMode === 'reverse'
-        ? 1.15
-        : 1.45;
-  const baseStep = params.msPerLetter * modeMultiplier;
+        ? 14 / 11
+        : 16 / 11;
+  const parFloorMs = Math.max(
+    params.minTotalMs ?? 0,
+    getModeParMs({ sequenceMode: params.sequenceMode, letterCount: params.letterCount })
+  );
+  const rawPerLetter = Math.max(
+    params.msPerLetter * modeMultiplier,
+    parFloorMs / Math.max(1, params.letterCount)
+  );
 
   const events: BotScheduleEvent[] = [];
   let elapsed = seededRange(rng, params.reactionDelayMinMs, params.reactionDelayMaxMs);
@@ -158,7 +167,7 @@ export function generateBotScheduleFromParams(params: BotScheduleParams): BotRou
 
   for (let i = 1; i <= params.letterCount; i++) {
     const jitter = 1 + (rng() * 2 - 1) * params.jitterRatio;
-    elapsed += Math.max(45, baseStep * jitter);
+    elapsed += Math.max(45, rawPerLetter * jitter);
 
     if (i > 2 && i < params.letterCount && rng() < params.mistakeChance) {
       mistakes += 1;
@@ -169,6 +178,15 @@ export function generateBotScheduleFromParams(params: BotScheduleParams): BotRou
     events.push({ atMs: Math.round(elapsed), type: 'key', index: i });
   }
 
+  let finalMs = Math.round(elapsed);
+  if (finalMs > 0 && finalMs < parFloorMs) {
+    const scale = parFloorMs / finalMs;
+    for (const ev of events) {
+      ev.atMs = Math.max(1, Math.round(ev.atMs * scale));
+    }
+    finalMs = Math.round(parFloorMs);
+  }
+
   const totalAttempts = params.letterCount + mistakes;
   const accuracyPct =
     totalAttempts > 0
@@ -177,7 +195,7 @@ export function generateBotScheduleFromParams(params: BotScheduleParams): BotRou
 
   return {
     roundNumber: params.roundNumber,
-    totalMs: Math.round(elapsed),
+    totalMs: finalMs,
     events,
     accuracyPct,
     mistakes,

@@ -368,6 +368,17 @@ export type CupSummary = {
   } | null;
   grandFinalMatchId: string | null;
   grandFinalReadyToWatch: boolean;
+  viewerHasPlayableMatch?: boolean | undefined;
+  topPodium?:
+    | Array<{
+        placeLabel: string;
+        userId: string;
+        username: string;
+        snoovatarUrl: string | null;
+        isBot: boolean;
+        displayValue: string;
+      }>
+    | undefined;
 };
 
 export type CupTournamentView = {

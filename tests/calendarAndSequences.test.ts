@@ -101,9 +101,16 @@ describe('Seeded sequences and daily calendar math', () => {
     expect(meta.formattedDate).toBe('Nov 29, 2026');
   });
 
-  it('formats live UTC reset countdown in hours and minutes', () => {
-    expect(formatUtcResetCountdown(Date.UTC(2026, 10, 30, 0, 0, 0))).toBe('Resets in 24h 0m');
-    expect(formatUtcResetCountdown(Date.UTC(2026, 10, 30, 18, 45, 0))).toBe('Resets in 5h 15m');
-    expect(formatUtcResetCountdown(Date.UTC(2026, 10, 30, 23, 59, 30))).toBe('Resets in 0h 0m');
+  it('formats live UTC reset countdown with local timezone and UTC reference', () => {
+    const start = Date.UTC(2026, 10, 30, 0, 0, 0);
+    expect(formatUtcResetCountdown(start, false)).toBe('Resets in 24h 0m');
+    expect(formatUtcResetCountdown(start)).toContain('Resets in 24h 0m');
+    expect(formatUtcResetCountdown(start)).toContain('(00:00 UTC)');
+    expect(formatUtcResetCountdown(Date.UTC(2026, 10, 30, 18, 45, 0), false)).toBe(
+      'Resets in 5h 15m'
+    );
+    expect(formatUtcResetCountdown(Date.UTC(2026, 10, 30, 23, 59, 30), false)).toBe(
+      'Resets in 0h 0m'
+    );
   });
 });

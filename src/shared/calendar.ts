@@ -289,20 +289,54 @@ export function getDailyMetadata(dayKey: string, postNumber?: number | undefined
   };
 }
 
-export function formatUtcResetCountdown(nowMs: number): string {
+export const DAILY_RESET_UTC_HOUR = 0;
+
+export function getNextUtcResetMs(nowMs: number = Date.now()): number {
   const d = new Date(nowMs);
-  const nextResetMs = Date.UTC(
+  return Date.UTC(
     d.getUTCFullYear(),
     d.getUTCMonth(),
     d.getUTCDate() + 1,
-    0,
+    DAILY_RESET_UTC_HOUR,
     0,
     0,
     0
   );
+}
+
+export function formatUtcTimeOnly(ms: number): string {
+  const d = new Date(ms);
+  const hh = String(d.getUTCHours()).padStart(2, '0');
+  const mm = String(d.getUTCMinutes()).padStart(2, '0');
+  return `${hh}:${mm} UTC`;
+}
+
+/**
+ * Formats an instant in the viewer's local time WITH its zone name plus UTC in brackets,
+ * e.g. "8:30 PM IST (15:00 UTC)".
+ */
+export function formatLocalAndUtcTime(ms: number): string {
+  const utcStr = formatUtcTimeOnly(ms);
+  try {
+    const localWithZone = new Intl.DateTimeFormat(undefined, {
+      hour: 'numeric',
+      minute: '2-digit',
+      timeZoneName: 'short',
+    }).format(new Date(ms));
+    return `${localWithZone} (${utcStr})`;
+  } catch {
+    return utcStr;
+  }
+}
+
+export function formatUtcResetCountdown(nowMs: number, includeZone = true): string {
+  const nextResetMs = getNextUtcResetMs(nowMs);
   const diffMs = Math.max(0, nextResetMs - nowMs);
   const totalMinutes = Math.floor(diffMs / 60_000);
   const hours = Math.floor(totalMinutes / 60);
   const minutes = totalMinutes % 60;
-  return `Resets in ${hours}h ${minutes}m`;
+  if (!includeZone) {
+    return `Resets in ${hours}h ${minutes}m`;
+  }
+  return `Resets in ${hours}h ${minutes}m · ${formatLocalAndUtcTime(nextResetMs)}`;
 }

@@ -14,8 +14,8 @@ describe('Bot presets and Smart Bot pace calibration', () => {
   });
 
   it('uses Silver preset pace when fewer than 3 valid recent races exist', () => {
-    expect(computeSmartBotMsPerLetter([])).toBeCloseTo(6300 / 26, 4);
-    expect(computeSmartBotMsPerLetter([150, 180])).toBeCloseTo(6300 / 26, 4);
+    expect(computeSmartBotMsPerLetter([])).toBeCloseTo(15500 / 26, 4);
+    expect(computeSmartBotMsPerLetter([150, 180])).toBeCloseTo(15500 / 26, 4);
   });
 
   it('uses average of the last 5 normalized race times when 3+ exist', () => {
