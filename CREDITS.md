@@ -13,11 +13,12 @@ Generated locally via Node DSP synthesis (`scripts/generate-audio.mjs`) and enco
 - `elo_up.mp3` & `elo_down.mp3` — rating delta cues
 - `rank_up.mp3` & `rank_down.mp3` — tier promotion fanfare & demotion slide-whistle
 
-## Music Jingles (`public/audio/music/`)
-Synthesized locally via `scripts/generate-audio.mjs` and encoded with `ffmpeg` (`libmp3lame`, mono 48kHz):
+## Music Jingles & Lobby Loop (`public/audio/music/`)
+Synthesized locally via `scripts/generate-audio.mjs` (original procedural Node DSP, zero third-party samples) and encoded with `ffmpeg` (`libmp3lame`, mono 48kHz, 112kbps):
+- `lobby.mp3` (16.0s exact 8-bar seamless loop @ 120 BPM, Cmaj9 → Am9 → Fmaj9 → G6 electric-piano chords + kalimba plucks + bass groove) — calm, upbeat background music for Home, Rankings, Career, and READY screens
 - `win.mp3` (~3.4s) — original chiptune/arcade victory melody
 - `lose.mp3` (~2.4s) — original playful brass slide "wah wah wahhh"
 - `pb.mp3` (~2.0s) — original sparkling arpeggio fanfare
 
 ## Voice Lines (`public/audio/voice/`)
-Generated via `scripts/generate-voice.mjs` using Deepgram's latest **Flux TTS (`v2`, `/v2/speak`)** multi-voice male & female English cast (`flux-cole-en`, `flux-wade-en`, `flux-kit-en`, `flux-cliff-en`, `flux-rufus-en`, `flux-brooke-en`, `flux-heather-en`, `flux-meghan-en`, `flux-maeve-en`, `flux-hannah-en`, `flux-gemma-en`), encoded from 48kHz linear16 WAV via `ffmpeg` (`silenceremove` + `-16 LUFS` loudnorm) to mono 64kbps `.mp3`.
+Generated via `scripts/generate-voice.mjs` using Deepgram's latest **Flux TTS (`v2`, `/v2/speak`)** multi-voice male & female English cast (`flux-cole-en`, `flux-wade-en`, `flux-kit-en`, `flux-cliff-en`, `flux-rufus-en`, `flux-brooke-en`, `flux-heather-en`, `flux-meghan-en`, `flux-maeve-en`, `flux-hannah-en`, `flux-gemma-en`) at **0.9x speed** (`speed=0.9` or pitch-preserved `ffmpeg atempo=0.9`), plus optional countdown announcer clips (`5, 4, 3, 2, 1, Go!`), encoded from 48kHz linear16 WAV via `ffmpeg` (`silenceremove` + `-16 LUFS` loudnorm) to mono 64kbps `.mp3`.

@@ -4,7 +4,6 @@ import { getCountryByCode } from '../../shared/countries';
 import type {
   AudioProfile,
   GameSettings,
-  KeyLayoutMode,
   PlayerProfile,
   ThemeMode,
 } from '../../shared/types';
@@ -18,8 +17,6 @@ type SettingsModalProps = {
   onToggleTheme: () => void;
   audioProfile: AudioProfile;
   onChangeAudio: (audio: AudioProfile) => void;
-  keyLayout: KeyLayoutMode;
-  onChangeLayout: (layout: KeyLayoutMode) => void;
   settings: GameSettings;
   onUpdateSetting: <K extends keyof GameSettings>(key: K, value: GameSettings[K]) => void;
   profile: PlayerProfile | null;
@@ -31,12 +28,6 @@ const AUDIO_OPTIONS: Array<{ value: AudioProfile; label: string }> = [
   { value: 'clicky', label: 'Clicky' },
   { value: 'synth', label: 'Synth' },
   { value: 'mute', label: 'Mute' },
-];
-
-const LAYOUT_OPTIONS: Array<{ value: KeyLayoutMode; label: string }> = [
-  { value: 'qwerty-3d', label: '3D Board' },
-  { value: 'two-row', label: 'Compact Grid' },
-  { value: 'single-ribbon', label: 'Wide Grid' },
 ];
 
 function CreamySwitch({
@@ -101,8 +92,6 @@ export function SettingsModal({
   onToggleTheme,
   audioProfile,
   onChangeAudio,
-  keyLayout,
-  onChangeLayout,
   settings,
   onUpdateSetting,
   profile,
@@ -271,28 +260,6 @@ export function SettingsModal({
                     {testResult}
                   </span>
                 )}
-              </div>
-            </div>
-
-            <div className="space-y-1.5 rounded-xl border border-line p-3">
-              <div className="text-xs font-bold uppercase tracking-wider text-ink-3">
-                Keyboard Layout
-              </div>
-              <div className="grid grid-cols-3 gap-1">
-                {LAYOUT_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    onClick={() => onChangeLayout(opt.value)}
-                    className={`cursor-pointer rounded-lg py-1.5 text-xs font-bold transition ${
-                      keyLayout === opt.value
-                        ? 'bg-accent text-[var(--color-accent-ink)]'
-                        : 'bg-black/5 text-ink-2 hover:text-ink dark:bg-white/5'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
               </div>
             </div>
 

@@ -7,6 +7,7 @@
       "caption": "Think you're faster? Prove it.",
       "model": "flux-cole-en",
       "gender": "male",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -15,6 +16,7 @@
       "caption": "If you think you can beat me, let's go.",
       "model": "flux-brooke-en",
       "gender": "female",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -23,6 +25,7 @@
       "caption": "Let's see what those thumbs can do.",
       "model": "flux-wade-en",
       "gender": "male",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -31,6 +34,7 @@
       "caption": "Typing gloves on. Let's run it.",
       "model": "flux-heather-en",
       "gender": "female",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -39,6 +43,7 @@
       "caption": "Hope you stretched. You're gonna need it.",
       "model": "flux-kit-en",
       "gender": "male",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -47,6 +52,7 @@
       "caption": "Bro can't even beat the clock. How you gonna beat a player?",
       "model": "flux-heather-en",
       "gender": "female",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -55,6 +61,7 @@
       "caption": "The alphabet has twenty-six letters. You knew like nineteen.",
       "model": "flux-wade-en",
       "gender": "male",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -63,6 +70,7 @@
       "caption": "Skill issue. Massive skill issue.",
       "model": "flux-meghan-en",
       "gender": "female",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -71,6 +79,7 @@
       "caption": "The timer won. The timer doesn't even have hands.",
       "model": "flux-kit-en",
       "gender": "male",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -79,6 +88,7 @@
       "caption": "Were you typing or sending a voice note?",
       "model": "flux-maeve-en",
       "gender": "female",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -87,6 +97,7 @@
       "caption": "That wasn't a run. That was a walk.",
       "model": "flux-cliff-en",
       "gender": "male",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -95,6 +106,7 @@
       "caption": "Kindergarten called. They want their alphabet back.",
       "model": "flux-hannah-en",
       "gender": "female",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -103,6 +115,7 @@
       "caption": "So close! Just kidding. Not close at all.",
       "model": "flux-rufus-en",
       "gender": "male",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -111,6 +124,7 @@
       "caption": "Even a flip phone types faster than that.",
       "model": "flux-gemma-en",
       "gender": "female",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -119,6 +133,7 @@
       "caption": "Don't worry, the clock won't tell anyone. I will, though.",
       "model": "flux-cole-en",
       "gender": "male",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -127,6 +142,7 @@
       "caption": "You lost to a bot. A bot, bro.",
       "model": "flux-kit-en",
       "gender": "male",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -135,6 +151,7 @@
       "caption": "The robot didn't even try. It was on low battery.",
       "model": "flux-meghan-en",
       "gender": "female",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -143,6 +160,7 @@
       "caption": "Beep boop. That's bot for 'get good.'",
       "model": "flux-cliff-en",
       "gender": "male",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -151,6 +169,7 @@
       "caption": "Lost to a toaster with Wi-Fi. Incredible.",
       "model": "flux-maeve-en",
       "gender": "female",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -159,6 +178,7 @@
       "caption": "The bot's putting this on its resume.",
       "model": "flux-rufus-en",
       "gender": "male",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -167,6 +187,7 @@
       "caption": "Bro, the bot was lagging and still won.",
       "model": "flux-hannah-en",
       "gender": "female",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -175,6 +196,7 @@
       "caption": "Humanity was counting on you. Humanity is disappointed.",
       "model": "flux-cole-en",
       "gender": "male",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -183,6 +205,7 @@
       "caption": "Imagine losing to code. Couldn't be me. It's you, though.",
       "model": "flux-gemma-en",
       "gender": "female",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -191,6 +214,7 @@
       "caption": "You got cooked. Medium rare.",
       "model": "flux-maeve-en",
       "gender": "female",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -199,6 +223,7 @@
       "caption": "GG. Mostly G for them.",
       "model": "flux-cliff-en",
       "gender": "male",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -207,6 +232,7 @@
       "caption": "That's an L. Twenty-six letters and you picked L.",
       "model": "flux-hannah-en",
       "gender": "female",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -215,6 +241,7 @@
       "caption": "They typed the alphabet. You typed a cry for help.",
       "model": "flux-rufus-en",
       "gender": "male",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -223,6 +250,7 @@
       "caption": "Rematch? Or do you need a minute to stretch those thumbs?",
       "model": "flux-gemma-en",
       "gender": "female",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -231,6 +259,7 @@
       "caption": "Your keyboard wants a new owner.",
       "model": "flux-cole-en",
       "gender": "male",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -239,6 +268,7 @@
       "caption": "Respectfully... that was embarrassing.",
       "model": "flux-brooke-en",
       "gender": "female",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -247,6 +277,7 @@
       "caption": "They didn't beat you. They deleted you.",
       "model": "flux-wade-en",
       "gender": "male",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -255,6 +286,7 @@
       "caption": "Go practice on the bots. Oh wait, you lose to those too.",
       "model": "flux-heather-en",
       "gender": "female",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -263,6 +295,7 @@
       "caption": "Too easy! Next!",
       "model": "flux-rufus-en",
       "gender": "male",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -271,6 +304,7 @@
       "caption": "Absolutely cooked them!",
       "model": "flux-hannah-en",
       "gender": "female",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -279,6 +313,7 @@
       "caption": "Fingers of a god!",
       "model": "flux-cole-en",
       "gender": "male",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -287,6 +322,7 @@
       "caption": "Go tell them who the boss is!",
       "model": "flux-gemma-en",
       "gender": "female",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -295,6 +331,7 @@
       "caption": "Clean. Sweep. Done.",
       "model": "flux-wade-en",
       "gender": "male",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -303,6 +340,7 @@
       "caption": "They're still on letter M. Legendary.",
       "model": "flux-brooke-en",
       "gender": "female",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -311,6 +349,7 @@
       "caption": "Keyboard's on fire! Somebody call the fire department!",
       "model": "flux-kit-en",
       "gender": "male",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -319,6 +358,7 @@
       "caption": "That's what we call a typing diff.",
       "model": "flux-heather-en",
       "gender": "female",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -327,6 +367,7 @@
       "caption": "New personal best! Past you is shaking.",
       "model": "flux-gemma-en",
       "gender": "female",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -335,6 +376,7 @@
       "caption": "You just beat your own record. Who even are you?",
       "model": "flux-cole-en",
       "gender": "male",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -343,6 +385,7 @@
       "caption": "PB! Screenshot that right now.",
       "model": "flux-brooke-en",
       "gender": "female",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -351,6 +394,7 @@
       "caption": "Your old self just got retired.",
       "model": "flux-wade-en",
       "gender": "male",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -359,6 +403,7 @@
       "caption": "Faster than ever. Keep cooking.",
       "model": "flux-heather-en",
       "gender": "female",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -367,6 +412,7 @@
       "caption": "Top five today! The leaderboard knows your name.",
       "model": "flux-wade-en",
       "gender": "male",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -375,6 +421,7 @@
       "caption": "Top five! The crown is right there.",
       "model": "flux-brooke-en",
       "gender": "female",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -383,6 +430,7 @@
       "caption": "You're top five. Now go take number one.",
       "model": "flux-kit-en",
       "gender": "male",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -391,6 +439,7 @@
       "caption": "Number one! Bow down, everyone.",
       "model": "flux-heather-en",
       "gender": "female",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -399,6 +448,7 @@
       "caption": "King of the alphabet today!",
       "model": "flux-kit-en",
       "gender": "male",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -407,6 +457,7 @@
       "caption": "Number one! Come dethrone me. I dare you.",
       "model": "flux-meghan-en",
       "gender": "female",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -415,6 +466,7 @@
       "caption": "The crown is yours. Guard it.",
       "model": "flux-cliff-en",
       "gender": "male",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -423,6 +475,7 @@
       "caption": "Streak's alive! Don't you dare break it.",
       "model": "flux-cliff-en",
       "gender": "male",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -431,6 +484,7 @@
       "caption": "Another day, another W. Streak's on fire!",
       "model": "flux-meghan-en",
       "gender": "female",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -439,6 +493,7 @@
       "caption": "Consistency king! See you tomorrow.",
       "model": "flux-rufus-en",
       "gender": "male",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -447,6 +502,7 @@
       "caption": "Promoted to Silver!",
       "model": "flux-maeve-en",
       "gender": "female",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -455,6 +511,7 @@
       "caption": "Promoted to Gold!",
       "model": "flux-rufus-en",
       "gender": "male",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -463,6 +520,7 @@
       "caption": "Promoted to Platinum!",
       "model": "flux-hannah-en",
       "gender": "female",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -471,6 +529,7 @@
       "caption": "Promoted to Diamond! Now we're talking.",
       "model": "flux-cole-en",
       "gender": "male",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -479,6 +538,7 @@
       "caption": "Master! The keyboard fears you.",
       "model": "flux-gemma-en",
       "gender": "female",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -487,6 +547,7 @@
       "caption": "Grandmaster! Absolute legend.",
       "model": "flux-wade-en",
       "gender": "male",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -495,6 +556,7 @@
       "caption": "Demoted. Pack your bags.",
       "model": "flux-cole-en",
       "gender": "male",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -503,6 +565,7 @@
       "caption": "Down you go. Climb back up, soldier.",
       "model": "flux-hannah-en",
       "gender": "female",
+      "speed": 0.9,
       "available": true
     },
     {
@@ -511,6 +574,61 @@
       "caption": "Rank down. The ladder is slippery, huh?",
       "model": "flux-wade-en",
       "gender": "male",
+      "speed": 0.9,
+      "available": true
+    },
+    {
+      "category": "countdown_5",
+      "file": "audio/voice/countdown_5/1.mp3",
+      "caption": "Five.",
+      "model": "flux-cole-en",
+      "gender": "male",
+      "speed": 1,
+      "available": true
+    },
+    {
+      "category": "countdown_4",
+      "file": "audio/voice/countdown_4/1.mp3",
+      "caption": "Four.",
+      "model": "flux-cole-en",
+      "gender": "male",
+      "speed": 1,
+      "available": true
+    },
+    {
+      "category": "countdown_3",
+      "file": "audio/voice/countdown_3/1.mp3",
+      "caption": "Three.",
+      "model": "flux-cole-en",
+      "gender": "male",
+      "speed": 1,
+      "available": true
+    },
+    {
+      "category": "countdown_2",
+      "file": "audio/voice/countdown_2/1.mp3",
+      "caption": "Two.",
+      "model": "flux-cole-en",
+      "gender": "male",
+      "speed": 1,
+      "available": true
+    },
+    {
+      "category": "countdown_1",
+      "file": "audio/voice/countdown_1/1.mp3",
+      "caption": "One.",
+      "model": "flux-cole-en",
+      "gender": "male",
+      "speed": 1,
+      "available": true
+    },
+    {
+      "category": "countdown_go",
+      "file": "audio/voice/countdown_go/1.mp3",
+      "caption": "Go!",
+      "model": "flux-cole-en",
+      "gender": "male",
+      "speed": 1,
       "available": true
     }
   ]

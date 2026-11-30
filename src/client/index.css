@@ -677,6 +677,108 @@ html.dark {
     box-shadow: 0 3.5px 0 #C9184A, 0 10px 22px -4px rgba(255, 77, 109, 0.5);
     color: #FFFFFF;
   }
+
+  .mech-cap-flash {
+    position: relative;
+    z-index: 6;
+    border-radius: 11px;
+    background: linear-gradient(180deg, #34D399 0%, #10B981 100%);
+    border: 1.5px solid #A7F3D0;
+    box-shadow:
+      0 3px 0 #047857,
+      0 0 0 4px rgba(16, 185, 129, 0.35),
+      0 10px 22px -2px rgba(16, 185, 129, 0.55);
+    color: #FFFFFF;
+  }
+
+  .phone-kb-dock {
+    border-radius: 18px;
+    background: rgba(226, 232, 240, 0.92);
+    border: 1px solid rgba(15, 23, 42, 0.08);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+  }
+  html.dark .phone-kb-dock {
+    background: rgba(24, 23, 21, 0.96);
+    border: 1px solid rgba(255, 246, 235, 0.08);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  }
+
+  .phone-key {
+    border-radius: 8px;
+    background: #FFFFFF;
+    border: 1px solid rgba(15, 23, 42, 0.09);
+    box-shadow: 0 2px 0 rgba(15, 23, 42, 0.16);
+    color: #0F172A;
+  }
+  html.dark .phone-key {
+    background: #33312E;
+    border: 1px solid rgba(255, 246, 235, 0.08);
+    box-shadow: 0 2px 0 #11100F;
+    color: #F5F2EC;
+  }
+
+  .phone-key-active {
+    border-radius: 8px;
+    background: linear-gradient(180deg, #7C6EFF 0%, #5B4CFF 100%);
+    border: 1.5px solid #C4BDFF;
+    box-shadow:
+      0 2px 0 #3729C7,
+      0 0 0 3px rgba(91, 76, 255, 0.28),
+      0 6px 14px rgba(91, 76, 255, 0.45);
+    color: #FFFFFF;
+  }
+  html.dark .phone-key-active {
+    background: linear-gradient(180deg, #F5DFC9 0%, #EBA87B 100%);
+    border: 1.5px solid #FFF3E6;
+    box-shadow:
+      0 2px 0 #9E5E36,
+      0 0 0 3px rgba(235, 168, 123, 0.25),
+      0 6px 14px rgba(235, 168, 123, 0.35);
+    color: #1C120B;
+  }
+
+  .phone-key-done {
+    border-radius: 8px;
+    background: #D1FAE5;
+    border: 1px solid #6EE7B7;
+    box-shadow: 0 1px 0 #34D399;
+    color: #065F46;
+  }
+  html.dark .phone-key-done {
+    background: rgba(52, 211, 153, 0.18);
+    border: 1px solid rgba(52, 211, 153, 0.38);
+    box-shadow: 0 1px 0 #064E3B;
+    color: #6EE7B7;
+  }
+
+  .phone-key-flash {
+    border-radius: 8px;
+    background: linear-gradient(180deg, #34D399 0%, #10B981 100%);
+    border: 1.5px solid #A7F3D0;
+    box-shadow:
+      0 2px 0 #047857,
+      0 0 0 3px rgba(16, 185, 129, 0.35);
+    color: #FFFFFF;
+  }
+
+  .phone-key-wrong {
+    border-radius: 8px;
+    background: linear-gradient(180deg, #FF758F 0%, #FF4D6D 100%);
+    border: 1.5px solid #FECDD3;
+    box-shadow:
+      0 2px 0 #BE123C,
+      0 0 0 3px rgba(255, 77, 109, 0.32);
+    color: #FFFFFF;
+  }
+}
+
+@keyframes key-flash {
+  0% { transform: scale(1.08) translateY(2px); }
+  100% { transform: scale(1) translateY(0); }
+}
+
+.animate-key-flash {
+  animation: key-flash 0.18s ease-out;
 }
 
 @keyframes key-shake {
@@ -726,6 +828,7 @@ html.dark {
 
 @media (prefers-reduced-motion: reduce) {
   .animate-key-shake,
+  .animate-key-flash,
   .animate-pb-shake,
   .animate-elo-shake,
   .animate-combo-flame {

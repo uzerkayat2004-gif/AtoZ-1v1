@@ -96,6 +96,15 @@ export const VOICE_BANK = {
   ],
 };
 
+export const COUNTDOWN_VOICE_BANK = {
+  countdown_5: ['Five.'],
+  countdown_4: ['Four.'],
+  countdown_3: ['Three.'],
+  countdown_2: ['Two.'],
+  countdown_1: ['One.'],
+  countdown_go: ['Go!'],
+};
+
 // Deepgram latest-gen Flux TTS (v2) cast: alternating male & female expressive voices
 const FLUX_MALE_CAST = [
   { model: 'flux-cole-en', gender: 'male' },
@@ -205,10 +214,38 @@ function pickVoiceForLine(category, idx, availableModels) {
   return pick;
 }
 
-function encodeCleanMp3FromWav(wavBuffer, outMp3Path) {
+function probeDurationMs(mp3Path) {
+  try {
+    const out = execFileSync(
+      'ffprobe',
+      [
+        '-v',
+        'error',
+        '-show_entries',
+        'format=duration',
+        '-of',
+        'default=noprint_wrappers=1:nokey=1',
+        mp3Path,
+      ],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }
+    ).trim();
+    const sec = Number.parseFloat(out);
+    if (Number.isFinite(sec) && sec > 0) {
+      return Math.round(sec * 1000);
+    }
+  } catch {
+    // fallback if ffprobe unavailable
+  }
+  return undefined;
+}
+
+function encodeCleanMp3FromWav(wavBuffer, outMp3Path, tempoRatio = 1) {
   const tmpWav = outMp3Path.replace(/\.mp3$/i, '.tmp.wav');
   fs.mkdirSync(path.dirname(outMp3Path), { recursive: true });
   fs.writeFileSync(tmpWav, wavBuffer);
+
+  const tempoFilter =
+    Math.abs(tempoRatio - 1) > 0.01 ? `,atempo=${tempoRatio.toFixed(2)}` : '';
 
   try {
     execFileSync(
@@ -221,7 +258,7 @@ function encodeCleanMp3FromWav(wavBuffer, outMp3Path) {
         '-i',
         tmpWav,
         '-af',
-        'silenceremove=start_periods=1:start_threshold=-45dB,loudnorm=I=-16:TP=-1.5:LRA=11',
+        `silenceremove=start_periods=1:start_threshold=-45dB${tempoFilter},loudnorm=I=-16:TP=-1.5:LRA=11`,
         '-c:a',
         'libmp3lame',
         '-ac',
@@ -239,13 +276,59 @@ function encodeCleanMp3FromWav(wavBuffer, outMp3Path) {
   }
 }
 
-async function synthesizeDeepgramLine({ apiKey, endpoint, model, caption, outMp3Path }) {
-  const url = `${endpoint}?model=${encodeURIComponent(model)}&encoding=linear16&sample_rate=48000`;
+function applyFfmpegTempoToMp3(mp3Path, tempoRatio = 0.9) {
+  if (!fs.existsSync(mp3Path)) return;
+  const tmpMp3 = mp3Path.replace(/\.mp3$/i, '.tmp.mp3');
+  try {
+    execFileSync(
+      'ffmpeg',
+      [
+        '-y',
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-i',
+        mp3Path,
+        '-af',
+        `atempo=${tempoRatio.toFixed(2)},loudnorm=I=-16:TP=-1.5:LRA=11`,
+        '-c:a',
+        'libmp3lame',
+        '-ac',
+        '1',
+        '-b:a',
+        '64k',
+        tmpMp3,
+      ],
+      { stdio: 'pipe' }
+    );
+    fs.renameSync(tmpMp3, mp3Path);
+  } finally {
+    if (fs.existsSync(tmpMp3)) {
+      fs.unlinkSync(tmpMp3);
+    }
+  }
+}
+
+async function synthesizeDeepgramLine({
+  apiKey,
+  endpoint,
+  model,
+  caption,
+  outMp3Path,
+  speed = 0.9,
+}) {
+  const isV2 = endpoint.includes('/v2/');
+  const makeUrl = (includeSpeed) =>
+    `${endpoint}?model=${encodeURIComponent(model)}&encoding=linear16&sample_rate=48000${
+      includeSpeed && isV2 ? `&speed=${speed}` : ''
+    }`;
+
   let res;
   let lastErrBody = '';
+  let usedNativeSpeed = isV2;
 
   for (let attempt = 0; attempt < 4; attempt++) {
-    res = await fetch(url, {
+    res = await fetch(makeUrl(usedNativeSpeed), {
       method: 'POST',
       headers: {
         Authorization: `Token ${apiKey}`,
@@ -255,6 +338,11 @@ async function synthesizeDeepgramLine({ apiKey, endpoint, model, caption, outMp3
     });
     if (res.ok) break;
     lastErrBody = await res.text();
+    if (usedNativeSpeed && res.status === 400 && /speed/i.test(lastErrBody)) {
+      // Fall back to standard Deepgram generation + pitch-preserving ffmpeg atempo filter
+      usedNativeSpeed = false;
+      continue;
+    }
     if (res.status === 429 || res.status >= 500) {
       await new Promise((r) => setTimeout(r, 1200 * (attempt + 1)));
       continue;
@@ -267,28 +355,39 @@ async function synthesizeDeepgramLine({ apiKey, endpoint, model, caption, outMp3
   }
 
   const wavBuf = Buffer.from(await res.arrayBuffer());
-  encodeCleanMp3FromWav(wavBuf, outMp3Path);
+  encodeCleanMp3FromWav(wavBuf, outMp3Path, usedNativeSpeed ? 1 : speed);
+  return usedNativeSpeed;
 }
 
 export function buildVoiceManifest(opts = {}) {
   const voiceAssignments = opts.voiceAssignments ?? {};
   const entries = [];
-  for (const [category, lines] of Object.entries(VOICE_BANK)) {
-    lines.forEach((caption, idx) => {
-      const n = idx + 1;
-      const relFile = `audio/voice/${category}/${n}.mp3`;
-      const absFile = path.join(VOICE_ROOT, category, `${n}.mp3`);
-      const assigned = voiceAssignments[relFile] ?? pickVoiceForLine(category, idx, null);
-      entries.push({
-        category,
-        file: relFile,
-        caption,
-        model: assigned.model,
-        gender: assigned.gender,
-        available: fs.existsSync(absFile) && fs.statSync(absFile).size > 512,
+  const appendBank = (bank, speed) => {
+    for (const [category, lines] of Object.entries(bank)) {
+      lines.forEach((caption, idx) => {
+        const n = idx + 1;
+        const relFile = `audio/voice/${category}/${n}.mp3`;
+        const absFile = path.join(VOICE_ROOT, category, `${n}.mp3`);
+        const assigned = voiceAssignments[relFile] ?? pickVoiceForLine(category, idx, null);
+        const available = fs.existsSync(absFile) && fs.statSync(absFile).size > 512;
+        const durationMs = available ? probeDurationMs(absFile) : undefined;
+        entries.push({
+          category,
+          file: relFile,
+          caption,
+          model: assigned.model,
+          gender: assigned.gender,
+          speed,
+          ...(durationMs !== undefined ? { durationMs } : {}),
+          available,
+        });
       });
-    });
-  }
+    }
+  };
+
+  appendBank(VOICE_BANK, 0.9);
+  appendBank(COUNTDOWN_VOICE_BANK, 1.0);
+
   return {
     provider: opts.provider ?? 'deepgram-flux-tts-v2',
     entries,
@@ -299,6 +398,7 @@ async function main() {
   const args = process.argv.slice(2);
   const forceRegen = args.includes('--force');
   const dryRunManifest = args.includes('--manifest-only');
+  const atempoExisting = args.includes('--atempo-existing');
 
   fs.mkdirSync(VOICE_ROOT, { recursive: true });
 
@@ -306,6 +406,23 @@ async function main() {
     const manifest = buildVoiceManifest();
     fs.writeFileSync(path.join(VOICE_ROOT, 'manifest.json'), JSON.stringify(manifest, null, 2));
     console.log(`Wrote manifest.json (${manifest.entries.length} entries, manifest-only mode).`);
+    return;
+  }
+
+  if (atempoExisting) {
+    let processed = 0;
+    for (const [category, lines] of Object.entries(VOICE_BANK)) {
+      for (let idx = 0; idx < lines.length; idx++) {
+        const mp3 = path.join(VOICE_ROOT, category, `${idx + 1}.mp3`);
+        if (fs.existsSync(mp3)) {
+          applyFfmpegTempoToMp3(mp3, 0.9);
+          processed++;
+        }
+      }
+    }
+    const manifest = buildVoiceManifest();
+    fs.writeFileSync(path.join(VOICE_ROOT, 'manifest.json'), JSON.stringify(manifest, null, 2));
+    console.log(`Applied ffmpeg atempo=0.9 to ${processed} files and updated manifest.json.`);
     return;
   }
 
@@ -326,6 +443,7 @@ async function main() {
   const voiceAssignments = {};
   const categories = Object.entries(VOICE_BANK);
   let synthCount = 0;
+  let nativeSpeedCount = 0;
 
   try {
     for (const [category, lines] of categories) {
@@ -341,17 +459,45 @@ async function main() {
           continue;
         }
 
-        console.log(`Synthesizing [${pick.gender} · ${pick.model}] ${category}/${n}.mp3...`);
-        await synthesizeDeepgramLine({
+        console.log(`Synthesizing [${pick.gender} · ${pick.model} @0.9x] ${category}/${n}.mp3...`);
+        const usedNative = await synthesizeDeepgramLine({
           apiKey: deepgramKey,
           endpoint: catalog.endpoint,
           model: pick.model,
           caption,
           outMp3Path: outFile,
+          speed: 0.9,
         });
+        if (usedNative) nativeSpeedCount++;
         synthCount++;
         await new Promise((r) => setTimeout(r, 80));
       }
+    }
+
+    // Generate concise countdown announcer clips with consistent primary host voice
+    const announcerPick = catalog.available.has('flux-cole-en')
+      ? { model: 'flux-cole-en', gender: 'male' }
+      : pickVoiceForLine('taunt_start', 0, catalog.available);
+
+    for (const [category, lines] of Object.entries(COUNTDOWN_VOICE_BANK)) {
+      const caption = lines[0];
+      const relFile = `audio/voice/${category}/1.mp3`;
+      const outFile = path.join(VOICE_ROOT, category, '1.mp3');
+      voiceAssignments[relFile] = announcerPick;
+      if (!forceRegen && fs.existsSync(outFile) && fs.statSync(outFile).size > 512) {
+        continue;
+      }
+      console.log(`Synthesizing [${announcerPick.gender} · ${announcerPick.model}] ${category}/1.mp3...`);
+      await synthesizeDeepgramLine({
+        apiKey: deepgramKey,
+        endpoint: catalog.endpoint,
+        model: announcerPick.model,
+        caption,
+        outMp3Path: outFile,
+        speed: 1.0,
+      });
+      synthCount++;
+      await new Promise((r) => setTimeout(r, 80));
     }
   } finally {
     const manifest = buildVoiceManifest({
@@ -361,7 +507,7 @@ async function main() {
     const readyCount = manifest.entries.filter((e) => e.available).length;
     fs.writeFileSync(path.join(VOICE_ROOT, 'manifest.json'), JSON.stringify(manifest, null, 2));
     console.log(
-      `Done (${synthCount} synthesized): ${readyCount}/${manifest.entries.length} voice lines ready in manifest.json.`
+      `Done (${synthCount} synthesized, ${nativeSpeedCount} native speed): ${readyCount}/${manifest.entries.length} voice lines ready in manifest.json.`
     );
   }
 }

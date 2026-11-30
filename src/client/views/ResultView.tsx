@@ -143,7 +143,6 @@ export function ResultView({
   const eloAfterPct = matchEloSummary ? getTierInfo(matchEloSummary.after).progressPct : 0;
   const [animatedBarPct, setAnimatedBarPct] = useState(eloBeforePct);
 
-  const effectsRanRef = useRef(false);
   const emoteSeqRef = useRef(0);
   const rematchEnteredRef = useRef(false);
 
@@ -160,29 +159,38 @@ export function ResultView({
     }, 2200);
   }, []);
 
-  // Trigger audio cues, PB jingle, tier bursts, and single-line voice priority on arrival
+  // Trigger ordered audio sequence: result sting (win/lose/pb) -> wait end + 300ms -> single voice -> lobby music resumes
   useEffect(() => {
-    if (effectsRanRef.current) return;
-    effectsRanRef.current = true;
     soundEngine.preloadAfterFirstRace();
 
     if (result.kind === 'solo') {
       const { data } = result;
+      const soloFailed = !data.passed || !data.completed;
       if (data.isNewPb && data.passed) {
-        void soundEngine.playMusicJingle('pb');
         window.setTimeout(() => setPbShake(false), 750);
       }
-      soundEngine.triggerResultVoice({
-        tookRank1: data.tookRank1Today,
-        enteredTop5: data.enteredTop5Today,
-        isNewPb: data.isNewPb,
-        soloFailed: !data.passed || !data.completed,
-        keptStreak: data.streak,
+      const sting = audioProfile === 'mute' ? null : soloFailed ? 'lose' : data.isNewPb ? 'pb' : 'win';
+      void soundEngine.playResultAudioSequence({
+        sting,
+        voice: {
+          tookRank1: data.tookRank1Today,
+          enteredTop5: data.enteredTop5Today,
+          isNewPb: data.isNewPb,
+          soloFailed,
+          keptStreak: data.streak,
+        },
+        gapMs: 300,
+        resumeLobbyAfter: true,
       });
     } else if (result.kind === 'dojo') {
-      soundEngine.triggerResultVoice({
-        wonDuel: result.won,
-        lostToBot: !result.won,
+      void soundEngine.playResultAudioSequence({
+        sting: audioProfile === 'mute' ? null : result.won ? 'win' : 'lose',
+        voice: {
+          wonDuel: result.won,
+          lostToBot: !result.won,
+        },
+        gapMs: 300,
+        resumeLobbyAfter: true,
       });
     } else if (result.kind === 'match') {
       const { match, viewerUserId, streakAfter } = result;
@@ -192,26 +200,24 @@ export function ResultView({
       const eloChange = match.eloChanges?.[selfP.userId];
       const streakTotal = match.streakUpdate?.streak ?? streakAfter;
 
-      if (eloChange) {
-        if (eloChange.delta !== 0) {
-          soundEngine.playEloDelta(eloChange.delta, audioProfile);
-        }
-        if (eloChange.promoted) {
-          soundEngine.playRankChange(true, audioProfile);
-        } else if (eloChange.demoted) {
-          soundEngine.playRankChange(false, audioProfile);
-        }
-      }
-
-      soundEngine.triggerResultVoice({
-        promotedTier: eloChange?.promoted ? eloChange.tierAfter : undefined,
-        demoted: eloChange?.demoted,
-        wonDuel: won,
-        lostToBot: !won && oppP.isBot,
-        lostToHuman: !won && !oppP.isBot,
-        keptStreak: streakTotal,
+      void soundEngine.playResultAudioSequence({
+        sting: audioProfile === 'mute' ? null : won ? 'win' : 'lose',
+        voice: {
+          promotedTier: eloChange?.promoted ? eloChange.tierAfter : undefined,
+          demoted: eloChange?.demoted,
+          wonDuel: won,
+          lostToBot: !won && oppP.isBot,
+          lostToHuman: !won && !oppP.isBot,
+          keptStreak: streakTotal,
+        },
+        gapMs: 300,
+        resumeLobbyAfter: true,
       });
     }
+
+    return () => {
+      soundEngine.cancelResultSequence();
+    };
   }, [audioProfile, result]);
 
   // Smoothly animate Elo bar from before -> after

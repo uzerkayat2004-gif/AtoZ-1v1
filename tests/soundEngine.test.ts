@@ -1,22 +1,39 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { resolveWebviewAssetUrl, SoundEngine, type VoiceCategory } from '../src/client/engine/soundEngine';
+import {
+  resolveWebviewAssetUrl,
+  SoundEngine,
+  type VoiceCategory,
+} from '../src/client/engine/soundEngine';
 
 type MockAudioBuffer = {
   length: number;
   numberOfChannels: number;
   sampleRate: number;
+  duration: number;
+  kind?: string | undefined;
   getChannelData: (ch: number) => Float32Array;
   copyToChannel: (src: Float32Array, ch: number, offset: number) => void;
 };
 
-function makeBuffer(sampleValue = 0.2): MockAudioBuffer {
+function makeBuffer(sampleValue = 0.2, durationSec = 0.08, kind = 'generic'): MockAudioBuffer {
   const data = new Float32Array([sampleValue, sampleValue, sampleValue, sampleValue]);
   return {
     length: data.length,
     numberOfChannels: 1,
     sampleRate: 44100,
+    duration: durationSec,
+    kind,
     getChannelData: () => data,
     copyToChannel: () => undefined,
+  };
+}
+
+class MockGainNode {
+  connect = vi.fn();
+  gain = {
+    value: 1,
+    setValueAtTime: vi.fn(),
+    setTargetAtTime: vi.fn(),
   };
 }
 
@@ -26,16 +43,27 @@ class MockAudioContext {
   currentTime = 0;
   destination = {} as AudioDestinationNode;
   resumeCalls = 0;
-  startedSources: Array<{ stateAtStart: AudioContextState }> = [];
+  startedSources: Array<{
+    stateAtStart: AudioContextState;
+    kind: string;
+    loop: boolean;
+    startedAt: number;
+  }> = [];
+  stoppedSources = 0;
   decodedCount = 0;
+  gains: MockGainNode[] = [];
+  nextDecodeHint: { durationSec: number; kind: string } = {
+    durationSec: 0.08,
+    kind: 'generic',
+  };
+  events: Array<{ type: string; kind: string; at: number }> = [];
 
   constructor(_opts?: AudioContextOptions) {}
 
   createGain() {
-    return {
-      connect: vi.fn(),
-      gain: { setTargetAtTime: vi.fn() },
-    };
+    const g = new MockGainNode();
+    this.gains.push(g);
+    return g;
   }
 
   createBuffer(channels: number, length: number, sampleRate: number): MockAudioBuffer {
@@ -44,20 +72,43 @@ class MockAudioContext {
       length,
       numberOfChannels: channels,
       sampleRate,
+      duration: length / sampleRate,
       getChannelData: () => data,
       copyToChannel: () => undefined,
     };
   }
 
   createBufferSource() {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    const ctx = this;
     const src = {
       buffer: null as AudioBuffer | null,
+      loop: false,
       playbackRate: { value: 1 },
+      onended: null as (() => void) | null,
       connect: vi.fn(),
-      stop: vi.fn(),
+      stop: vi.fn(() => {
+        ctx.stoppedSources += 1;
+      }),
       disconnect: vi.fn(),
       start: vi.fn(() => {
-        this.startedSources.push({ stateAtStart: this.state });
+        const mb = src.buffer as unknown as MockAudioBuffer | null;
+        const kind = mb?.kind ?? 'generic';
+        const durMs = Math.max(20, Math.round((mb?.duration ?? 0.08) * 1000));
+        const now = Date.now();
+        ctx.startedSources.push({
+          stateAtStart: ctx.state,
+          kind,
+          loop: src.loop,
+          startedAt: now,
+        });
+        ctx.events.push({ type: 'start', kind, at: now });
+        if (!src.loop) {
+          globalThis.setTimeout(() => {
+            ctx.events.push({ type: 'end', kind, at: Date.now() });
+            src.onended?.();
+          }, durMs);
+        }
       }),
     };
     return src;
@@ -68,30 +119,43 @@ class MockAudioContext {
     this.state = 'running';
   }
 
-  async decodeAudioData(_buf: ArrayBuffer): Promise<MockAudioBuffer> {
+  async decodeAudioData(arr: ArrayBuffer): Promise<MockAudioBuffer> {
     this.decodedCount += 1;
-    return makeBuffer(0.25);
+    const bytes = new Uint8Array(arr);
+    const kindCode = bytes[0] ?? 0;
+    const durationSec = (bytes[1] ?? 6) / 100;
+    const kind =
+      kindCode === 1
+        ? 'sting-win'
+        : kindCode === 2
+          ? 'sting-lose'
+          : kindCode === 3
+            ? 'lobby'
+            : kindCode === 4
+              ? 'voice'
+              : 'sfx';
+    return makeBuffer(0.25, durationSec, kind);
   }
 }
 
 const SAMPLE_MANIFEST = {
   entries: [
-    { category: 'taunt_start', file: 'audio/voice/taunt_start_1.mp3', caption: 'Go fast.', available: true },
-    { category: 'roast_solo_fail', file: 'audio/voice/roast_solo_fail_1.mp3', caption: 'Too slow.', available: true },
-    { category: 'roast_lost_bot', file: 'audio/voice/roast_lost_bot_1.mp3', caption: 'Bot smoked you.', available: true },
-    { category: 'roast_lost_player', file: 'audio/voice/roast_lost_player_1.mp3', caption: 'Out-typed.', available: true },
-    { category: 'hype_win', file: 'audio/voice/hype_win_1.mp3', caption: 'Clean dub.', available: true },
-    { category: 'hype_pb', file: 'audio/voice/hype_pb_1.mp3', caption: 'New PB!', available: true },
+    { category: 'taunt_start', file: 'audio/voice/taunt_start/1.mp3', caption: 'Go fast.', speed: 0.9, durationMs: 2400, available: true },
+    { category: 'roast_solo_fail', file: 'audio/voice/roast_solo_fail/1.mp3', caption: 'Too slow.', speed: 0.9, durationMs: 2500, available: true },
+    { category: 'roast_lost_bot', file: 'audio/voice/roast_lost_bot/1.mp3', caption: 'Bot smoked you.', speed: 0.9, durationMs: 2500, available: true },
+    { category: 'roast_lost_player', file: 'audio/voice/roast_lost_player/1.mp3', caption: 'Out-typed.', speed: 0.9, durationMs: 2400, available: true },
+    { category: 'hype_win', file: 'audio/voice/hype_win/1.mp3', caption: 'Clean dub.', speed: 0.9, durationMs: 2300, available: true },
+    { category: 'hype_pb', file: 'audio/voice/hype_pb/1.mp3', caption: 'New PB!', speed: 0.9, durationMs: 2200, available: true },
   ],
 };
 
-async function flushMicrotasks(ticks = 6): Promise<void> {
+async function flushMicrotasks(ticks = 8): Promise<void> {
   for (let i = 0; i < ticks; i++) {
     await Promise.resolve();
   }
 }
 
-describe('soundEngine WebView audio routing and playback', () => {
+describe('soundEngine WebView audio routing, sequencing, ducking & lobby music', () => {
   let contexts: MockAudioContext[] = [];
   let fetchedUrls: string[] = [];
 
@@ -126,10 +190,27 @@ describe('soundEngine WebView audio routing and playback', () => {
             json: async () => SAMPLE_MANIFEST,
           } as Response;
         }
+        // Encode buffer type & durationMs/10 in first two bytes:
+        // [kindCode (1=win,2=lose,3=lobby,4=voice,5=sfx), durationCs]
+        let kind = 5;
+        let durCs = 5;
+        if (url.includes('music/win') || url.includes('music/pb')) {
+          kind = 1;
+          durCs = 12; // 120ms sting
+        } else if (url.includes('music/lose')) {
+          kind = 2;
+          durCs = 12; // 120ms sting
+        } else if (url.includes('music/lobby')) {
+          kind = 3;
+          durCs = 40;
+        } else if (url.includes('audio/voice/')) {
+          kind = 4;
+          durCs = 8; // 80ms voice
+        }
         return {
           ok: true,
           status: 200,
-          arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+          arrayBuffer: async () => new Uint8Array([kind, durCs, 3, 4]).buffer,
         } as Response;
       })
     );
@@ -144,9 +225,21 @@ describe('soundEngine WebView audio routing and playback', () => {
     expect(resolveWebviewAssetUrl('audio/voice/manifest.json')).toBe(
       'https://atoz.devvit.net/webview/build-42/audio/voice/manifest.json'
     );
-    expect(resolveWebviewAssetUrl('/audio/voice/hype_win_1.mp3')).toBe(
-      'https://atoz.devvit.net/webview/build-42/audio/voice/hype_win_1.mp3'
+    expect(resolveWebviewAssetUrl('/audio/music/lobby.mp3')).toBe(
+      'https://atoz.devvit.net/webview/build-42/audio/music/lobby.mp3'
     );
+  });
+
+  it('defaults musicVolume to 0.35 and keeps voice/captions ON, master mute OFF', () => {
+    const engine = new SoundEngine();
+    expect(engine.getMix()).toEqual({
+      sfxVolume: 0.85,
+      voiceVolume: 0.9,
+      musicVolume: 0.35,
+      masterMuted: false,
+      voiceEnabled: true,
+      captionsEnabled: true,
+    });
   });
 
   it('preloads voice manifest and clips immediately on unlockFromGesture', async () => {
@@ -155,8 +248,8 @@ describe('soundEngine WebView audio routing and playback', () => {
     await flushMicrotasks(12);
 
     expect(fetchedUrls).toContain('https://atoz.devvit.net/webview/build-42/audio/voice/manifest.json');
-    expect(fetchedUrls).toContain('https://atoz.devvit.net/webview/build-42/audio/voice/roast_solo_fail_1.mp3');
-    expect(fetchedUrls).toContain('https://atoz.devvit.net/webview/build-42/audio/voice/hype_win_1.mp3');
+    expect(fetchedUrls).toContain('https://atoz.devvit.net/webview/build-42/audio/music/lobby.mp3');
+    expect(fetchedUrls).toContain('https://atoz.devvit.net/webview/build-42/audio/voice/roast_solo_fail/1.mp3');
     expect(contexts[0]?.decodedCount).toBeGreaterThanOrEqual(6);
   });
 
@@ -167,14 +260,129 @@ describe('soundEngine WebView audio routing and playback', () => {
 
     expect(res.ok).toBe(true);
     expect(res.category).toBe('hype_win');
-    expect(res.file).toBe('audio/voice/hype_win_1.mp3');
+    expect(res.file).toBe('audio/voice/hype_win/1.mp3');
 
     const ctx = contexts[0];
     expect(ctx?.resumeCalls).toBeGreaterThanOrEqual(1);
-    expect(ctx?.startedSources).toEqual([{ stateAtStart: 'running' }]);
+    expect(ctx?.startedSources[0]?.stateAtStart).toBe('running');
     expect(infoSpy).toHaveBeenCalledWith(
-      '[voice] category=hype_win file=audio/voice/hype_win_1.mp3 ok=true'
+      '[voice] category=hype_win file=audio/voice/hype_win/1.mp3 ok=true'
     );
+  });
+
+  it('plays result sting BEFORE voice with a 300ms pause and never overlaps both', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    const engine = new SoundEngine();
+    engine.unlockFromGesture();
+    await flushMicrotasks(12);
+
+    const out = await engine.playResultAudioSequence({
+      sting: 'lose',
+      voice: { soloFailed: true },
+      gapMs: 300,
+    });
+
+    expect(out.stingPlayed).toBe(true);
+    expect(out.voiceOutcome?.ok).toBe(true);
+    expect(out.voiceOutcome?.category).toBe('roast_solo_fail');
+
+    const ctx = contexts[0]!;
+    const stingStart = ctx.events.find((e) => e.type === 'start' && e.kind === 'sting-lose');
+    const stingEnd = ctx.events.find((e) => e.type === 'end' && e.kind === 'sting-lose');
+    const voiceStart = ctx.events.find((e) => e.type === 'start' && e.kind === 'voice');
+
+    expect(stingStart).toBeDefined();
+    expect(stingEnd).toBeDefined();
+    expect(voiceStart).toBeDefined();
+    expect(stingEnd!.at).toBeGreaterThan(stingStart!.at);
+    // Voice strictly begins after sting end + ~300ms pause (allowing timer jitter down to 275ms)
+    expect(voiceStart!.at - stingEnd!.at).toBeGreaterThanOrEqual(275);
+  });
+
+  it('plays only one voice line at a time and cancels any previous voice when a new one starts', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    const engine = new SoundEngine();
+    engine.unlockFromGesture();
+    await flushMicrotasks(12);
+
+    const firstPromise = engine.playVoiceLine('hype_win');
+    const secondPromise = engine.playVoiceLine('roast_lost_player');
+    const [firstRes, secondRes] = await Promise.all([firstPromise, secondPromise]);
+
+    expect(firstRes.error).toBe('superseded');
+    expect(secondRes.ok).toBe(true);
+    expect(secondRes.category).toBe('roast_lost_player');
+  });
+
+  it('enforces autoplay for lobby loop, fades off for race, and ducks music to 20% during voice', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    const engine = new SoundEngine();
+
+    // Autoplay guard: must not start before first gesture unlock
+    engine.setLobbyMusicWanted(true);
+    await flushMicrotasks(6);
+    expect(contexts).toHaveLength(0);
+
+    // First tap unlocks & starts looping lobby track
+    engine.unlockFromGesture();
+    await new Promise((r) => setTimeout(r, 40));
+    const ctx = contexts[0]!;
+    const lobbySrc = ctx.startedSources.find((s) => s.kind === 'lobby');
+    expect(lobbySrc).toBeDefined();
+    expect(lobbySrc?.loop).toBe(true);
+
+    // Playing a voice line ducks music to 20% of 0.35 (= 0.07) and restores on end
+    const lobbyGain = ctx.gains[3]!;
+    const playPromise = engine.playVoiceLine('hype_win');
+    await flushMicrotasks(6);
+    expect(engine.isVoiceDuckingMusic()).toBe(true);
+    const duckCalls = lobbyGain.gain.setTargetAtTime.mock.calls.map((c) => Number(c[0]));
+    expect(duckCalls.some((v) => Math.abs(v - 0.35 * 0.2) < 0.005)).toBe(true);
+
+    await playPromise;
+    expect(engine.isVoiceDuckingMusic()).toBe(false);
+    const afterRestore = lobbyGain.gain.setTargetAtTime.mock.calls.at(-1)?.[0] as number;
+    expect(Math.abs(afterRestore - 0.35)).toBeLessThan(0.005);
+
+    // Entering countdown/race stops lobby music cleanly
+    engine.setLobbyMusicWanted(false, 20);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(ctx.stoppedSources).toBeGreaterThanOrEqual(1);
+  });
+
+  it('keeps voice captions synced beyond 2000ms for longer 0.9x voice lines', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal('window', {
+        AudioContext: class extends MockAudioContext {
+          constructor(opts?: AudioContextOptions) {
+            super(opts);
+            contexts.push(this);
+          }
+          override async decodeAudioData(): Promise<MockAudioBuffer> {
+            return makeBuffer(0.25, 2.6, 'voice');
+          }
+        },
+        setTimeout: globalThis.setTimeout,
+        location: { href: 'https://atoz.devvit.net/webview/build-42/game.html' },
+      });
+
+      const engine = new SoundEngine();
+      const seen: Array<string | null> = [];
+      engine.subscribeCaptions((c) => seen.push(c?.caption ?? null));
+
+      const p = engine.playVoiceLine('roast_solo_fail');
+      await vi.advanceTimersByTimeAsync(2100);
+      // Must STILL show caption past 2000ms for a 2.6s 0.9x voice clip
+      expect(seen).toEqual(['Too slow.']);
+
+      await vi.advanceTimersByTimeAsync(1200);
+      await p;
+      expect(seen.at(-1)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('logs clear HTTP error when voice asset returns 404', async () => {
@@ -195,7 +403,7 @@ describe('soundEngine WebView audio routing and playback', () => {
     expect(res.ok).toBe(false);
     expect(res.error).toBe('HTTP 404');
     expect(infoSpy).toHaveBeenCalledWith(
-      '[voice] category=roast_solo_fail file=audio/voice/roast_solo_fail_1.mp3 ok=false error=HTTP 404'
+      '[voice] category=roast_solo_fail file=audio/voice/roast_solo_fail/1.mp3 ok=false error=HTTP 404'
     );
   });
 
@@ -211,10 +419,14 @@ describe('soundEngine WebView audio routing and playback', () => {
     { label: 'personal best', params: { isNewPb: true }, expectedCategory: 'hype_pb' },
   ])('triggers $expectedCategory for $label', async ({ params, expectedCategory }) => {
     const engine = new SoundEngine();
-    const spy = vi.spyOn(engine, 'playVoiceLine');
+    const spy = vi.spyOn(engine, 'playVoiceLine').mockResolvedValue({
+      ok: true,
+      category: expectedCategory,
+      file: `audio/voice/${expectedCategory}/1.mp3`,
+    });
     engine.triggerResultVoice(params);
     await flushMicrotasks(8);
 
-    expect(spy).toHaveBeenCalledWith(expectedCategory);
+    expect(spy).toHaveBeenCalledWith(expectedCategory, undefined);
   });
 });

@@ -11,7 +11,13 @@ export type VoiceCategory =
   | 'hype_rank1'
   | 'hype_streak'
   | 'rank_up'
-  | 'rank_down';
+  | 'rank_down'
+  | 'countdown_5'
+  | 'countdown_4'
+  | 'countdown_3'
+  | 'countdown_2'
+  | 'countdown_1'
+  | 'countdown_go';
 
 export type VoiceManifestEntry = {
   category: VoiceCategory;
@@ -19,6 +25,8 @@ export type VoiceManifestEntry = {
   caption: string;
   model?: string | undefined;
   gender?: string | undefined;
+  speed?: number | undefined;
+  durationMs?: number | undefined;
   available?: boolean | undefined;
 };
 
@@ -26,6 +34,27 @@ export type ActiveVoiceCaption = {
   id: number;
   category: VoiceCategory;
   caption: string;
+};
+
+export type ResultVoiceParams = {
+  promotedTier?: TierName | undefined;
+  demoted?: boolean | undefined;
+  tookRank1?: boolean | undefined;
+  enteredTop5?: boolean | undefined;
+  isNewPb?: boolean | undefined;
+  wonDuel?: boolean | undefined;
+  lostToBot?: boolean | undefined;
+  lostToHuman?: boolean | undefined;
+  soloFailed?: boolean | undefined;
+  keptStreak?: number | undefined;
+};
+
+export type VoicePlayOutcome = {
+  ok: boolean;
+  category: VoiceCategory;
+  file: string;
+  caption?: string | undefined;
+  error?: string | undefined;
 };
 
 type AudioMixSettings = Pick<
@@ -36,7 +65,7 @@ type AudioMixSettings = Pick<
 const DEFAULT_MIX: AudioMixSettings = {
   sfxVolume: 0.85,
   voiceVolume: 0.9,
-  musicVolume: 0.75,
+  musicVolume: 0.35,
   masterMuted: false,
   voiceEnabled: true,
   captionsEnabled: true,
@@ -58,13 +87,23 @@ const SFX_FILES: Record<string, string> = {
   rank_down: 'audio/sfx/rank_down.mp3',
 };
 
-const MUSIC_FILES: Record<'win' | 'lose' | 'pb', string> = {
+const MUSIC_FILES: Record<'win' | 'lose' | 'pb' | 'lobby', string> = {
   win: 'audio/music/win.mp3',
   lose: 'audio/music/lose.mp3',
   pb: 'audio/music/pb.mp3',
+  lobby: 'audio/music/lobby.mp3',
 };
 
 const VOICE_MANIFEST_REL = 'audio/voice/manifest.json';
+
+const COUNTDOWN_VOICE_MAP: Record<number, VoiceCategory> = {
+  5: 'countdown_5',
+  4: 'countdown_4',
+  3: 'countdown_3',
+  2: 'countdown_2',
+  1: 'countdown_1',
+  0: 'countdown_go',
+};
 
 export function resolveWebviewAssetUrl(relativePath: string): string {
   const cleaned = relativePath.replace(/^\/+/, '');
@@ -75,6 +114,30 @@ export function resolveWebviewAssetUrl(relativePath: string): string {
         ? window.location.href
         : 'http://localhost/';
   return new URL(cleaned, base).toString();
+}
+
+export function resolveResultVoicePriority(
+  params: ResultVoiceParams
+): { category: VoiceCategory; promotedTier?: TierName | undefined } | null {
+  if (params.promotedTier) {
+    return { category: 'rank_up', promotedTier: params.promotedTier };
+  }
+  if (params.demoted) return { category: 'rank_down' };
+  if (params.tookRank1) return { category: 'hype_rank1' };
+  if (params.enteredTop5) return { category: 'hype_top5' };
+  if (params.isNewPb) return { category: 'hype_pb' };
+  if (params.wonDuel) return { category: 'hype_win' };
+  if (params.soloFailed) return { category: 'roast_solo_fail' };
+  if (params.lostToBot) return { category: 'roast_lost_bot' };
+  if (params.lostToHuman) return { category: 'roast_lost_player' };
+  if ((params.keptStreak ?? 0) >= 3) return { category: 'hype_streak' };
+  return null;
+}
+
+function waitMs(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    globalThis.setTimeout(resolve, Math.max(0, ms));
+  });
 }
 
 function trimSilentStart(ctx: AudioContext, buf: AudioBuffer, threshold = 0.003): AudioBuffer {
@@ -99,10 +162,13 @@ export class SoundEngine {
   private sfxGain: GainNode | null = null;
   private voiceGain: GainNode | null = null;
   private musicGain: GainNode | null = null;
+  private lobbyGain: GainNode | null = null;
+
   private sfxBuffers = new Map<string, AudioBuffer>();
   private musicBuffers = new Map<string, AudioBuffer>();
   private voiceBuffers = new Map<string, AudioBuffer>();
   private fallbackClickBuf: AudioBuffer | null = null;
+
   private unlocked = false;
   private sfxPreloading = false;
   private musicPreloading = false;
@@ -110,8 +176,18 @@ export class SoundEngine {
   private voiceManifest: VoiceManifestEntry[] | null = null;
   private voiceLoadPromise: Promise<void> | null = null;
   private lastVoiceFileByCategory = new Map<string, string>();
+
   private currentMusicSource: AudioBufferSourceNode | null = null;
+  private currentLobbySource: AudioBufferSourceNode | null = null;
   private currentVoiceSource: AudioBufferSourceNode | null = null;
+
+  private lobbyWanted = false;
+  private lobbyStarting = false;
+  private lobbyFadeTimer: ReturnType<typeof setTimeout> | null = null;
+  private voiceDuckActive = false;
+
+  private voicePlaySeq = 0;
+  private resultSeqToken = 0;
   private captionSeq = 0;
   private captionListeners = new Set<(caption: ActiveVoiceCaption | null) => void>();
   private mix: AudioMixSettings = { ...DEFAULT_MIX };
@@ -119,6 +195,19 @@ export class SoundEngine {
   configureMix(mix: AudioMixSettings): void {
     this.mix = { ...mix };
     this.syncGains();
+    if (this.mix.masterMuted || this.mix.musicVolume <= 0.01) {
+      this.stopLobbyImmediate();
+    } else if (this.unlocked && this.lobbyWanted && !this.currentLobbySource) {
+      void this.ensureLobbyPlaying();
+    }
+  }
+
+  getMix(): Readonly<AudioMixSettings> {
+    return this.mix;
+  }
+
+  isVoiceDuckingMusic(): boolean {
+    return this.voiceDuckActive;
   }
 
   subscribeCaptions(fn: (caption: ActiveVoiceCaption | null) => void): () => void {
@@ -128,27 +217,35 @@ export class SoundEngine {
     };
   }
 
-  private emitCaption(category: VoiceCategory, caption: string): void {
+  private emitCaption(category: VoiceCategory, caption: string, holdMs = 2600): void {
     if (!this.mix.captionsEnabled) return;
     const seq = ++this.captionSeq;
     const payload: ActiveVoiceCaption = { id: seq, category, caption };
     for (const fn of this.captionListeners) {
       fn(payload);
     }
-    window.setTimeout(() => {
+    globalThis.setTimeout(() => {
       if (this.captionSeq === seq) {
         for (const fn of this.captionListeners) {
           fn(null);
         }
       }
-    }, 2000);
+    }, Math.max(1800, holdMs));
+  }
+
+  private clearActiveCaption(): void {
+    this.captionSeq += 1;
+    for (const fn of this.captionListeners) {
+      fn(null);
+    }
   }
 
   /**
    * Unlocks AudioContext synchronously on user tap/keypress and starts decoding
-   * all SFX, music, and voice manifest clips immediately.
+   * all SFX, music (including lobby loop), and voice manifest clips immediately.
    */
   unlockFromGesture(): void {
+    const wasUnlocked = this.unlocked;
     this.unlocked = true;
     const ctx = this.ensureContext();
     if (!ctx) return;
@@ -164,6 +261,9 @@ export class SoundEngine {
     if (!this.voicePreloading) {
       this.voicePreloading = true;
       void this.preloadAllVoices(ctx);
+    }
+    if (!wasUnlocked && this.lobbyWanted) {
+      void this.ensureLobbyPlaying();
     }
   }
 
@@ -183,6 +283,12 @@ export class SoundEngine {
     }
   }
 
+  private getEffectiveMusicVolume(): number {
+    if (this.mix.masterMuted) return 0;
+    const base = Math.max(0, Math.min(1, this.mix.musicVolume));
+    return this.voiceDuckActive ? base * 0.2 : base;
+  }
+
   private syncGains(): void {
     if (!this.ctx) return;
     const muteMult = this.mix.masterMuted ? 0 : 1;
@@ -191,19 +297,19 @@ export class SoundEngine {
       this.sfxGain.gain.setTargetAtTime(
         Math.max(0, Math.min(1, this.mix.sfxVolume)) * muteMult,
         now,
-        0.01
+        0.015
       );
     }
     if (this.voiceGain) {
       const v = this.mix.voiceEnabled ? this.mix.voiceVolume : 0;
-      this.voiceGain.gain.setTargetAtTime(Math.max(0, Math.min(1, v)) * muteMult, now, 0.01);
+      this.voiceGain.gain.setTargetAtTime(Math.max(0, Math.min(1, v)) * muteMult, now, 0.015);
     }
+    const musicEff = this.getEffectiveMusicVolume();
     if (this.musicGain) {
-      this.musicGain.gain.setTargetAtTime(
-        Math.max(0, Math.min(1, this.mix.musicVolume)) * muteMult,
-        now,
-        0.01
-      );
+      this.musicGain.gain.setTargetAtTime(musicEff, now, 0.04);
+    }
+    if (this.lobbyGain && this.lobbyWanted) {
+      this.lobbyGain.gain.setTargetAtTime(musicEff, now, 0.06);
     }
   }
 
@@ -218,9 +324,12 @@ export class SoundEngine {
       this.sfxGain = this.ctx.createGain();
       this.voiceGain = this.ctx.createGain();
       this.musicGain = this.ctx.createGain();
+      this.lobbyGain = this.ctx.createGain();
       this.sfxGain.connect(this.ctx.destination);
       this.voiceGain.connect(this.ctx.destination);
       this.musicGain.connect(this.ctx.destination);
+      this.lobbyGain.connect(this.ctx.destination);
+      this.lobbyGain.gain.setValueAtTime(0, this.ctx.currentTime);
       this.buildInstantFallbackClick(this.ctx);
       this.syncGains();
     }
@@ -296,7 +405,12 @@ export class SoundEngine {
       Object.entries(MUSIC_FILES).map(async ([key, relPath]) => {
         if (this.musicBuffers.has(key)) return;
         const res = await this.fetchDecodeBuffer(ctx, relPath, false);
-        if (res.buffer) this.musicBuffers.set(key, res.buffer);
+        if (res.buffer) {
+          this.musicBuffers.set(key, res.buffer);
+          if (key === 'lobby' && this.lobbyWanted && !this.currentLobbySource) {
+            void this.ensureLobbyPlaying();
+          }
+        }
       })
     );
   }
@@ -315,6 +429,88 @@ export class SoundEngine {
           }
         })
       );
+    }
+  }
+
+  setLobbyMusicWanted(wanted: boolean, fadeMs = 420): void {
+    this.lobbyWanted = wanted;
+    if (this.lobbyFadeTimer) {
+      globalThis.clearTimeout(this.lobbyFadeTimer);
+      this.lobbyFadeTimer = null;
+    }
+
+    if (wanted) {
+      if (this.unlocked && !this.mix.masterMuted && this.mix.musicVolume > 0.01) {
+        void this.ensureLobbyPlaying(fadeMs);
+      }
+      return;
+    }
+
+    if (this.ctx && this.lobbyGain && this.currentLobbySource) {
+      const now = this.ctx.currentTime;
+      const tau = Math.max(0.03, fadeMs / 3500);
+      this.lobbyGain.gain.setTargetAtTime(0, now, tau);
+      this.lobbyFadeTimer = globalThis.setTimeout(() => {
+        if (!this.lobbyWanted) {
+          this.stopLobbyImmediate();
+        }
+      }, fadeMs);
+    } else {
+      this.stopLobbyImmediate();
+    }
+  }
+
+  private stopLobbyImmediate(): void {
+    if (this.lobbyFadeTimer) {
+      globalThis.clearTimeout(this.lobbyFadeTimer);
+      this.lobbyFadeTimer = null;
+    }
+    try {
+      if (this.currentLobbySource) {
+        this.currentLobbySource.stop();
+        this.currentLobbySource.disconnect();
+      }
+    } catch {
+      // ignore stopped lobby source
+    }
+    this.currentLobbySource = null;
+    if (this.ctx && this.lobbyGain) {
+      this.lobbyGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.02);
+    }
+  }
+
+  private async ensureLobbyPlaying(fadeMs = 550): Promise<void> {
+    if (!this.unlocked || !this.lobbyWanted) return;
+    if (this.mix.masterMuted || this.mix.musicVolume <= 0.01) return;
+    if (this.currentLobbySource || this.lobbyStarting) return;
+
+    this.lobbyStarting = true;
+    try {
+      const ctx = await this.ensureResumedContext();
+      if (!ctx || !this.lobbyGain || !this.lobbyWanted || this.currentLobbySource) return;
+
+      let buf = this.musicBuffers.get('lobby') ?? null;
+      if (!buf) {
+        const res = await this.fetchDecodeBuffer(ctx, MUSIC_FILES.lobby, false);
+        buf = res.buffer;
+        if (buf) this.musicBuffers.set('lobby', buf);
+      }
+      if (!buf || !this.lobbyWanted || !this.lobbyGain || this.currentLobbySource) return;
+
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+      this.lobbyGain.gain.setValueAtTime(0.0001, ctx.currentTime);
+      src.connect(this.lobbyGain);
+      this.currentLobbySource = src;
+      src.start(0);
+      this.lobbyGain.gain.setTargetAtTime(
+        this.getEffectiveMusicVolume(),
+        ctx.currentTime,
+        Math.max(0.04, fadeMs / 3500)
+      );
+    } finally {
+      this.lobbyStarting = false;
     }
   }
 
@@ -410,8 +606,14 @@ export class SoundEngine {
 
   playCountdownTick(stepRemaining: number, profile: AudioProfile): void {
     if (profile === 'mute' || this.mix.masterMuted) return;
+
+    const voiceCategory = COUNTDOWN_VOICE_MAP[stepRemaining];
+    if (voiceCategory && this.mix.voiceEnabled) {
+      void this.playVoiceLine(voiceCategory, { suppressCaption: true });
+    }
+
     if (stepRemaining === 0) {
-      if (!this.playSfxBuffer('countdown_go', 1, 0.95)) {
+      if (!this.playSfxBuffer('countdown_go', 1, 1.0)) {
         const ctx = this.ensureContext();
         if (!ctx || !this.sfxGain) return;
         const now = ctx.currentTime;
@@ -420,25 +622,25 @@ export class SoundEngine {
         osc.type = 'sine';
         osc.frequency.setValueAtTime(523, now);
         osc.frequency.exponentialRampToValueAtTime(1046, now + 0.18);
-        g.gain.setValueAtTime(0.35, now);
-        g.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+        g.gain.setValueAtTime(0.45, now);
+        g.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
         osc.connect(g);
         g.connect(this.sfxGain);
         osc.start(now);
-        osc.stop(now + 0.25);
+        osc.stop(now + 0.29);
       }
       return;
     }
 
     const rateMap: Record<number, number> = {
-      5: 0.84,
-      4: 0.92,
+      5: 0.86,
+      4: 0.93,
       3: 1.0,
-      2: 1.12,
-      1: 1.25,
+      2: 1.1,
+      1: 1.22,
     };
     const rate = rateMap[stepRemaining] ?? 1;
-    if (!this.playSfxBuffer('countdown', rate, 0.85)) {
+    if (!this.playSfxBuffer('countdown', rate, 0.68)) {
       const ctx = this.ensureContext();
       if (!ctx || !this.sfxGain) return;
       const now = ctx.currentTime;
@@ -447,7 +649,7 @@ export class SoundEngine {
       osc.type = 'sine';
       osc.frequency.setValueAtTime(420 * rate, now);
       osc.frequency.exponentialRampToValueAtTime(560 * rate, now + 0.1);
-      g.gain.setValueAtTime(0.28, now);
+      g.gain.setValueAtTime(0.24, now);
       g.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
       osc.connect(g);
       g.connect(this.sfxGain);
@@ -492,11 +694,7 @@ export class SoundEngine {
     void this.playMusicJingle(won ? 'win' : 'lose');
   }
 
-  async playMusicJingle(kind: 'win' | 'lose' | 'pb'): Promise<void> {
-    if (this.mix.masterMuted || this.mix.musicVolume <= 0.01) return;
-    const ctx = await this.ensureResumedContext();
-    if (!ctx || !this.musicGain) return;
-
+  stopStingJingle(): void {
     try {
       if (this.currentMusicSource) {
         this.currentMusicSource.stop();
@@ -505,6 +703,41 @@ export class SoundEngine {
     } catch {
       // Ignore already stopped source
     }
+    this.currentMusicSource = null;
+  }
+
+  stopActiveVoice(): void {
+    this.voicePlaySeq += 1;
+    try {
+      if (this.currentVoiceSource) {
+        this.currentVoiceSource.stop();
+        this.currentVoiceSource.disconnect();
+      }
+    } catch {
+      // Ignore stopped voice
+    }
+    this.currentVoiceSource = null;
+    this.voiceDuckActive = false;
+    this.syncGains();
+    this.clearActiveCaption();
+  }
+
+  cancelResultSequence(): void {
+    this.resultSeqToken += 1;
+    this.stopStingJingle();
+    this.stopActiveVoice();
+  }
+
+  /**
+   * Plays a result sting jingle ('win' | 'lose' | 'pb') and resolves only after
+   * playback completes (via onended or buffer duration fallback).
+   */
+  async playMusicJingle(kind: 'win' | 'lose' | 'pb'): Promise<void> {
+    if (this.mix.masterMuted || this.mix.musicVolume <= 0.01) return;
+    const ctx = await this.ensureResumedContext();
+    if (!ctx || !this.musicGain) return;
+
+    this.stopStingJingle();
 
     let buf = this.musicBuffers.get(kind) ?? null;
     if (!buf) {
@@ -518,7 +751,29 @@ export class SoundEngine {
     src.buffer = buf;
     src.connect(this.musicGain);
     this.currentMusicSource = src;
-    src.start(0);
+
+    const fallbackMs =
+      typeof buf.duration === 'number' && Number.isFinite(buf.duration) && buf.duration > 0
+        ? Math.ceil(buf.duration * 1000) + 40
+        : 2200;
+
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        if (this.currentMusicSource === src) {
+          this.currentMusicSource = null;
+        }
+        resolve();
+      };
+      const timer = globalThis.setTimeout(done, fallbackMs);
+      src.onended = () => {
+        globalThis.clearTimeout(timer);
+        done();
+      };
+      src.start(0);
+    });
   }
 
   private async ensureVoiceManifestLoaded(): Promise<VoiceManifestEntry[]> {
@@ -552,17 +807,28 @@ export class SoundEngine {
 
   async playVoiceLine(
     category: VoiceCategory,
-    opts?: { promotedTier?: TierName | undefined }
-  ): Promise<{ ok: boolean; category: VoiceCategory; file: string; caption?: string; error?: string }> {
-    if (!this.mix.voiceEnabled && !this.mix.captionsEnabled) {
-      console.info(`[voice] category=${category} file=none ok=false error=voice_and_captions_disabled`);
+    opts?: { promotedTier?: TierName | undefined; suppressCaption?: boolean | undefined }
+  ): Promise<VoicePlayOutcome> {
+    const mySeq = ++this.voicePlaySeq;
+    const isCountdownLine = category.startsWith('countdown_');
+
+    if (!this.mix.voiceEnabled && (!this.mix.captionsEnabled || opts?.suppressCaption)) {
+      if (!isCountdownLine) {
+        console.info(`[voice] category=${category} file=none ok=false error=voice_and_captions_disabled`);
+      }
       return { ok: false, category, file: 'none', error: 'voice_and_captions_disabled' };
     }
 
     const entries = await this.ensureVoiceManifestLoaded();
+    if (mySeq !== this.voicePlaySeq) {
+      return { ok: false, category, file: 'none', error: 'superseded' };
+    }
+
     let pool = entries.filter((e) => e.category === category);
     if (pool.length === 0) {
-      console.info(`[voice] category=${category} file=none ok=false error=no_manifest_entries`);
+      if (!isCountdownLine) {
+        console.info(`[voice] category=${category} file=none ok=false error=no_manifest_entries`);
+      }
       return { ok: false, category, file: 'none', error: 'no_manifest_entries' };
     }
 
@@ -581,27 +847,43 @@ export class SoundEngine {
     const filtered = pool.length > 1 ? pool.filter((e) => e.file !== lastFile) : pool;
     const pick = filtered[Math.floor(Math.random() * filtered.length)] ?? pool[0];
     if (!pick) {
-      console.info(`[voice] category=${category} file=none ok=false error=empty_pick`);
       return { ok: false, category, file: 'none', error: 'empty_pick' };
     }
 
     this.lastVoiceFileByCategory.set(category, pick.file);
-    this.emitCaption(category, pick.caption);
 
     if (!this.mix.voiceEnabled) {
+      if (!opts?.suppressCaption) {
+        this.emitCaption(category, pick.caption, (pick.durationMs ?? 2400) + 450);
+      }
       console.info(`[voice] category=${category} file=${pick.file} ok=false error=voice_toggle_off`);
       return { ok: false, category, file: pick.file, caption: pick.caption, error: 'voice_toggle_off' };
     }
     if (this.mix.masterMuted || this.mix.voiceVolume <= 0.01) {
+      if (!opts?.suppressCaption) {
+        this.emitCaption(category, pick.caption, (pick.durationMs ?? 2400) + 450);
+      }
       console.info(`[voice] category=${category} file=${pick.file} ok=false error=muted_or_zero_volume`);
-      return { ok: false, category, file: pick.file, caption: pick.caption, error: 'muted_or_zero_volume' };
+      return {
+        ok: false,
+        category,
+        file: pick.file,
+        caption: pick.caption,
+        error: 'muted_or_zero_volume',
+      };
     }
     if (!pick.available) {
+      if (!opts?.suppressCaption) {
+        this.emitCaption(category, pick.caption, (pick.durationMs ?? 2400) + 450);
+      }
       console.info(`[voice] category=${category} file=${pick.file} ok=false error=clip_unavailable`);
       return { ok: false, category, file: pick.file, caption: pick.caption, error: 'clip_unavailable' };
     }
 
     const ctx = await this.ensureResumedContext();
+    if (mySeq !== this.voicePlaySeq) {
+      return { ok: false, category, file: pick.file, error: 'superseded' };
+    }
     if (!ctx || !this.voiceGain) {
       console.info(`[voice] category=${category} file=${pick.file} ok=false error=audiocontext_locked`);
       return { ok: false, category, file: pick.file, caption: pick.caption, error: 'audiocontext_locked' };
@@ -610,6 +892,9 @@ export class SoundEngine {
     let buf = this.voiceBuffers.get(pick.file) ?? null;
     if (!buf) {
       const res = await this.fetchDecodeBuffer(ctx, pick.file, true);
+      if (mySeq !== this.voicePlaySeq) {
+        return { ok: false, category, file: pick.file, error: 'superseded' };
+      }
       buf = res.buffer;
       if (buf) {
         this.voiceBuffers.set(pick.file, buf);
@@ -620,6 +905,7 @@ export class SoundEngine {
       }
     }
 
+    // Cancel any previous playing voice line so strictly one voice line plays at a time
     try {
       if (this.currentVoiceSource) {
         this.currentVoiceSource.stop();
@@ -629,26 +915,57 @@ export class SoundEngine {
       // Ignore already stopped voice source
     }
 
+    const decodedDurMs =
+      typeof buf.duration === 'number' && Number.isFinite(buf.duration) && buf.duration > 0
+        ? Math.round(buf.duration * 1000)
+        : pick.durationMs ?? 2200;
+
+    if (!opts?.suppressCaption) {
+      this.emitCaption(category, pick.caption, decodedDurMs + 450);
+    }
+
+    this.voiceDuckActive = true;
+    this.syncGains();
+
     const src = ctx.createBufferSource();
     src.buffer = buf;
     src.connect(this.voiceGain);
     this.currentVoiceSource = src;
-    src.start(0);
-    console.info(`[voice] category=${category} file=${pick.file} ok=true`);
+
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        if (this.currentVoiceSource === src) {
+          this.currentVoiceSource = null;
+        }
+        if (mySeq === this.voicePlaySeq) {
+          this.voiceDuckActive = false;
+          this.syncGains();
+        }
+        resolve();
+      };
+      const timer = globalThis.setTimeout(done, decodedDurMs + 100);
+      src.onended = () => {
+        globalThis.clearTimeout(timer);
+        done();
+      };
+      src.start(0);
+      if (!isCountdownLine) {
+        console.info(`[voice] category=${category} file=${pick.file} ok=true`);
+      }
+    });
+
     return { ok: true, category, file: pick.file, caption: pick.caption };
   }
 
-  async playTestVoice(): Promise<{
-    ok: boolean;
-    category: VoiceCategory;
-    file: string;
-    caption?: string;
-    error?: string;
-  }> {
+  async playTestVoice(): Promise<VoicePlayOutcome> {
     this.unlockFromGesture();
     const entries = await this.ensureVoiceManifestLoaded();
-    const spoken = entries.filter((e) => e.available);
-    const pool = spoken.length > 0 ? spoken : entries;
+    const nonCountdown = entries.filter((e) => !e.category.startsWith('countdown_'));
+    const spoken = nonCountdown.filter((e) => e.available);
+    const pool = spoken.length > 0 ? spoken : nonCountdown;
     const pick = pool[Math.floor(Math.random() * pool.length)];
     const cat: VoiceCategory = pick?.category ?? 'taunt_start';
     return this.playVoiceLine(cat);
@@ -658,58 +975,64 @@ export class SoundEngine {
    * Enforces strict single-line voice priority per match/race outcome:
    * rank_up / rank_down > hype_rank1 > hype_top5 > hype_pb > hype_win / roast > hype_streak
    */
-  triggerResultVoice(params: {
-    promotedTier?: TierName | undefined;
-    demoted?: boolean | undefined;
-    tookRank1?: boolean | undefined;
-    enteredTop5?: boolean | undefined;
-    isNewPb?: boolean | undefined;
-    wonDuel?: boolean | undefined;
-    lostToBot?: boolean | undefined;
-    lostToHuman?: boolean | undefined;
-    soloFailed?: boolean | undefined;
-    keptStreak?: number | undefined;
-  }): void {
+  triggerResultVoice(params: ResultVoiceParams): void {
     this.preloadAfterFirstRace();
-    if (params.promotedTier) {
-      void this.playVoiceLine('rank_up', { promotedTier: params.promotedTier });
-      return;
+    const resolved = resolveResultVoicePriority(params);
+    if (!resolved) return;
+    void this.playVoiceLine(
+      resolved.category,
+      resolved.promotedTier ? { promotedTier: resolved.promotedTier } : undefined
+    );
+  }
+
+  /**
+   * Sequenced post-match/post-race audio:
+   * 1. Stop lobby music & play result sting ('win' | 'lose' | 'pb') to completion
+   * 2. Wait 300ms pause after the sting finishes
+   * 3. Play single highest-priority voice line (music ducked to 20%)
+   * 4. Fade calm lobby music back in smoothly once voice concludes
+   */
+  async playResultAudioSequence(params: {
+    sting?: 'win' | 'lose' | 'pb' | null | undefined;
+    voice: ResultVoiceParams;
+    gapMs?: number | undefined;
+    resumeLobbyAfter?: boolean | undefined;
+  }): Promise<{ stingPlayed: boolean; voiceOutcome: VoicePlayOutcome | null }> {
+    const seqToken = ++this.resultSeqToken;
+    const gapMs = params.gapMs ?? 300;
+    const resumeLobbyAfter = params.resumeLobbyAfter ?? true;
+
+    this.preloadAfterFirstRace();
+    this.setLobbyMusicWanted(false, 120);
+
+    let stingPlayed = false;
+    if (params.sting && !this.mix.masterMuted && this.mix.musicVolume > 0.01) {
+      await this.playMusicJingle(params.sting);
+      stingPlayed = true;
     }
-    if (params.demoted) {
-      void this.playVoiceLine('rank_down');
-      return;
+    if (seqToken !== this.resultSeqToken) {
+      return { stingPlayed, voiceOutcome: null };
     }
-    if (params.tookRank1) {
-      void this.playVoiceLine('hype_rank1');
-      return;
+
+    await waitMs(gapMs);
+    if (seqToken !== this.resultSeqToken) {
+      return { stingPlayed, voiceOutcome: null };
     }
-    if (params.enteredTop5) {
-      void this.playVoiceLine('hype_top5');
-      return;
+
+    let voiceOutcome: VoicePlayOutcome | null = null;
+    const resolved = resolveResultVoicePriority(params.voice);
+    if (resolved) {
+      voiceOutcome = await this.playVoiceLine(
+        resolved.category,
+        resolved.promotedTier ? { promotedTier: resolved.promotedTier } : undefined
+      );
     }
-    if (params.isNewPb) {
-      void this.playVoiceLine('hype_pb');
-      return;
+
+    if (seqToken === this.resultSeqToken && resumeLobbyAfter) {
+      this.setLobbyMusicWanted(true, 650);
     }
-    if (params.wonDuel) {
-      void this.playVoiceLine('hype_win');
-      return;
-    }
-    if (params.soloFailed) {
-      void this.playVoiceLine('roast_solo_fail');
-      return;
-    }
-    if (params.lostToBot) {
-      void this.playVoiceLine('roast_lost_bot');
-      return;
-    }
-    if (params.lostToHuman) {
-      void this.playVoiceLine('roast_lost_player');
-      return;
-    }
-    if ((params.keptStreak ?? 0) >= 3) {
-      void this.playVoiceLine('hype_streak');
-    }
+
+    return { stingPlayed, voiceOutcome };
   }
 }
 

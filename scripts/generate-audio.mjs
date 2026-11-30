@@ -197,17 +197,17 @@ function synthesizeComboTick() {
 }
 
 function synthesizeCountdownTick() {
-  const buf = makeBuf(0.12);
-  addTone(buf, 0, 0.12, 420, 560, 0.85, 'sine');
-  addTone(buf, 0, 0.08, 840, 1120, 0.25, 'triangle');
+  const buf = makeBuf(0.11);
+  addTone(buf, 0, 0.1, 440, 540, 0.65, 'sine');
+  addTone(buf, 0, 0.06, 880, 1080, 0.2, 'triangle');
   return buf;
 }
 
 function synthesizeCountdownGo() {
-  const buf = makeBuf(0.28);
-  addTone(buf, 0, 0.14, 523.25, 1046.5, 0.75, 'sine');
-  addTone(buf, 0.04, 0.24, 1046.5, 1567.98, 0.65, 'triangle');
-  addTone(buf, 0, 0.06, 2093, 2093, 0.22, 'sine');
+  const buf = makeBuf(0.34);
+  addTone(buf, 0, 0.16, 523.25, 1046.5, 0.95, 'sine');
+  addTone(buf, 0.03, 0.28, 1046.5, 1567.98, 0.8, 'triangle');
+  addTone(buf, 0.02, 0.22, 1318.51, 2093.0, 0.45, 'sine');
   return buf;
 }
 
@@ -341,47 +341,134 @@ function synthesizePbJingle() {
   return buf;
 }
 
+function addLoopTone(buf, startSec, durSec, freq, amp, wave = 'sine') {
+  const total = buf.length;
+  const startIdx = Math.floor(startSec * SAMPLE_RATE);
+  const count = Math.floor(durSec * SAMPLE_RATE);
+  let phase = 0;
+  for (let i = 0; i < count; i++) {
+    const idx = ((startIdx + i) % total + total) % total;
+    const progress = i / Math.max(1, count - 1);
+    phase += (2 * Math.PI * freq) / SAMPLE_RATE;
+    const raw =
+      wave === 'triangle'
+        ? (2 / Math.PI) * Math.asin(Math.sin(phase))
+        : Math.sin(phase);
+    const attack = Math.min(1, i / (SAMPLE_RATE * 0.018));
+    const release = Math.min(1, (count - 1 - i) / (SAMPLE_RATE * 0.08));
+    const env = attack * Math.min(1, release) * Math.exp(-progress * 1.4);
+    buf[idx] += raw * amp * env;
+  }
+}
+
+function addLoopShaker(buf, startSec, amp = 0.05) {
+  const total = buf.length;
+  const startIdx = Math.floor(startSec * SAMPLE_RATE);
+  const count = Math.floor(0.032 * SAMPLE_RATE);
+  const rng = createRng(startIdx + 901);
+  let hp = 0;
+  let prev = 0;
+  for (let i = 0; i < count; i++) {
+    const idx = ((startIdx + i) % total + total) % total;
+    const x = rng() * 2 - 1;
+    hp = 0.85 * (hp + x - prev);
+    prev = x;
+    const env = Math.exp(-(i / SAMPLE_RATE) / 0.008);
+    buf[idx] += hp * amp * env;
+  }
+}
+
+function synthesizeLobbyMusic() {
+  // Calm, upbeat 8-bar seamless loop at 120 BPM (exact 16.0s)
+  const beat = 0.5;
+  const bar = beat * 4; // 2.0s
+  const bars = 8;
+  const buf = makeBuf(bar * bars);
+
+  // Progression over 8 bars: Cmaj9 -> Am9 -> Fmaj9 -> G6 (x2)
+  const chords = [
+    { root: 130.81, notes: [261.63, 329.63, 392.0, 493.88, 587.33] }, // Cmaj9
+    { root: 110.0, notes: [220.0, 261.63, 329.63, 392.0, 493.88] },   // Am9
+    { root: 174.61, notes: [261.63, 349.23, 440.0, 523.25, 659.25] }, // Fmaj9
+    { root: 196.0, notes: [246.94, 293.66, 392.0, 493.88, 659.25] },  // G6
+  ];
+
+  // Bright, chill plucked kalimba/bell arpeggio patterns per chord
+  const arpPattern = [0, 2, 4, 2, 1, 3, 4, 3];
+
+  for (let b = 0; b < bars; b++) {
+    const tBar = b * bar;
+    const ch = chords[b % chords.length];
+
+    // Warm electric-piano pad chord on bar downbeat + subtle syncopated lift on beat 3
+    for (const f of ch.notes) {
+      addLoopTone(buf, tBar, 1.35, f, 0.075, 'sine');
+      addLoopTone(buf, tBar + beat * 2.5, 0.72, f, 0.045, 'sine');
+    }
+
+    // Warm rounded sub-bass groove
+    addLoopTone(buf, tBar, 0.45, ch.root, 0.16, 'triangle');
+    addLoopTone(buf, tBar + beat * 1.5, 0.35, ch.root, 0.11, 'triangle');
+    addLoopTone(buf, tBar + beat * 2.5, 0.4, ch.root * 1.5, 0.09, 'sine');
+
+    // Eighth-note light kalimba plucks + soft brushed offbeat pulse
+    for (let step = 0; step < 8; step++) {
+      const noteFreq = ch.notes[arpPattern[step]] * 2;
+      const tStep = tBar + step * (beat * 0.5);
+      addLoopTone(buf, tStep, 0.24, noteFreq, step % 2 === 0 ? 0.075 : 0.048, 'sine');
+      if (step % 2 === 1) {
+        addLoopShaker(buf, tStep, 0.042);
+      }
+    }
+  }
+
+  return buf;
+}
+
 function main() {
   ensureDir(SFX_DIR);
   ensureDir(MUSIC_DIR);
 
   const sfxTasks = [
-    ['key_correct_1.mp3', synthesizeKeyCorrect(1)],
-    ['key_correct_2.mp3', synthesizeKeyCorrect(2)],
-    ['key_correct_3.mp3', synthesizeKeyCorrect(3)],
-    ['key_wrong.mp3', synthesizeKeyWrong()],
-    ['combo_tick.mp3', synthesizeComboTick()],
-    ['countdown.mp3', synthesizeCountdownTick()],
-    ['countdown_go.mp3', synthesizeCountdownGo()],
-    ['tick_last5.mp3', synthesizeTickLast5()],
-    ['finish.mp3', synthesizeFinish()],
-    ['elo_up.mp3', synthesizeEloUp()],
-    ['elo_down.mp3', synthesizeEloDown()],
-    ['rank_up.mp3', synthesizeRankUp()],
-    ['rank_down.mp3', synthesizeRankDown()],
+    ['key_correct_1.mp3', synthesizeKeyCorrect(1), 0.86],
+    ['key_correct_2.mp3', synthesizeKeyCorrect(2), 0.86],
+    ['key_correct_3.mp3', synthesizeKeyCorrect(3), 0.86],
+    ['key_wrong.mp3', synthesizeKeyWrong(), 0.86],
+    ['combo_tick.mp3', synthesizeComboTick(), 0.86],
+    ['countdown.mp3', synthesizeCountdownTick(), 0.68],
+    ['countdown_go.mp3', synthesizeCountdownGo(), 0.94],
+    ['tick_last5.mp3', synthesizeTickLast5(), 0.86],
+    ['finish.mp3', synthesizeFinish(), 0.86],
+    ['elo_up.mp3', synthesizeEloUp(), 0.86],
+    ['elo_down.mp3', synthesizeEloDown(), 0.86],
+    ['rank_up.mp3', synthesizeRankUp(), 0.86],
+    ['rank_down.mp3', synthesizeRankDown(), 0.86],
   ];
 
-  for (const [filename, samples] of sfxTasks) {
+  for (const [filename, samples, peak] of sfxTasks) {
     writeMp3FromSamples(path.join(SFX_DIR, filename), samples, {
       trim: true,
+      peak,
       bitrate: '96k',
     });
   }
 
   const musicTasks = [
-    ['win.mp3', synthesizeWinJingle()],
-    ['lose.mp3', synthesizeLoseJingle()],
-    ['pb.mp3', synthesizePbJingle()],
+    ['win.mp3', synthesizeWinJingle(), true, 0.86],
+    ['lose.mp3', synthesizeLoseJingle(), true, 0.86],
+    ['pb.mp3', synthesizePbJingle(), true, 0.86],
+    ['lobby.mp3', synthesizeLobbyMusic(), false, 0.62],
   ];
 
-  for (const [filename, samples] of musicTasks) {
+  for (const [filename, samples, trim, peak] of musicTasks) {
     writeMp3FromSamples(path.join(MUSIC_DIR, filename), samples, {
-      trim: true,
+      trim,
+      peak,
       bitrate: '112k',
     });
   }
 
-  console.log(`Generated ${sfxTasks.length} SFX and ${musicTasks.length} music jingles.`);
+  console.log(`Generated ${sfxTasks.length} SFX and ${musicTasks.length} music tracks.`);
 }
 
 main();

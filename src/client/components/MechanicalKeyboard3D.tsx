@@ -1,9 +1,14 @@
-import { useMemo, type ReactNode } from 'react';
+import { type ReactNode } from 'react';
 import { motion } from 'framer-motion';
+import {
+  QWERTY_ROWS,
+  computeQwertyKeyStates,
+  getRunSliceInfo,
+} from '../../shared/qwertyLayout';
 
-const QWERTY_ROW_1 = ['Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P'];
-const QWERTY_ROW_2 = ['A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L'];
-const QWERTY_ROW_3 = ['Z', 'X', 'C', 'V', 'B', 'N', 'M'];
+const QWERTY_ROW_1 = QWERTY_ROWS[0];
+const QWERTY_ROW_2 = QWERTY_ROWS[1];
+const QWERTY_ROW_3 = QWERTY_ROWS[2];
 
 type MechanicalKeyboard3DProps = {
   sequence: string[];
@@ -12,6 +17,9 @@ type MechanicalKeyboard3DProps = {
   active: boolean;
   running: boolean;
   stunned: boolean;
+  wrongLetter?: string | null | undefined;
+  recentHitLetter?: string | null | undefined;
+  hitKey?: number | undefined;
   shakeKey: number;
   spaceLabel?: string | undefined;
   onLetterPress?: ((letter: string) => void) | undefined;
@@ -28,6 +36,9 @@ export function MechanicalKeyboard3D({
   active,
   running,
   stunned,
+  wrongLetter,
+  recentHitLetter,
+  hitKey = 0,
   shakeKey,
   spaceLabel = 'A → Z  CUSTOM MECHANICAL',
   onLetterPress,
@@ -36,22 +47,18 @@ export function MechanicalKeyboard3D({
   topSlot,
   bottomSlot,
 }: MechanicalKeyboard3DProps) {
-  const totalRuns = Math.max(1, Math.ceil(sequence.length / 26));
-  const currentRunZero = Math.min(totalRuns - 1, Math.floor(cursor / 26));
-  const sliceStart = currentRunZero * 26;
-  const visibleSlice = useMemo(
-    () => sequence.slice(sliceStart, sliceStart + 26),
-    [sequence, sliceStart]
-  );
-  const localCursor = Math.max(0, cursor - sliceStart);
+  const slice = getRunSliceInfo(sequence, cursor);
+  const { sliceStart, visibleSlice } = slice;
+  const keyStates = computeQwertyKeyStates({
+    sequence,
+    cursor,
+    active,
+    running,
+    stunned,
+    wrongLetter,
+    recentHitLetter,
+  });
 
-  const completedSet = useMemo(
-    () => new Set(visibleSlice.slice(0, localCursor)),
-    [visibleSlice, localCursor]
-  );
-
-  const targetLetter = active ? sequence[cursor] : undefined;
-  const nextLetter = running && active ? sequence[cursor + 1] : undefined;
   const justHitLetter = cursor > 0 ? sequence[cursor - 1] : undefined;
   const rivalTargetLetter =
     running && active && rivalCursor !== undefined && rivalCursor < sequence.length
@@ -59,18 +66,23 @@ export function MechanicalKeyboard3D({
       : undefined;
 
   const renderAlphaCap = (letter: string) => {
-    const isTarget = letter === targetLetter;
-    const isNext = letter === nextLetter;
-    const isDone = completedSet.has(letter) && !isTarget;
-    const isJustHit = letter === justHitLetter && running;
+    const visualState = keyStates.get(letter) ?? 'idle';
+    const isTarget = visualState === 'active';
+    const isNext = visualState === 'next';
+    const isJustHitState = visualState === 'just-hit';
+    const isDone = visualState === 'done';
+    const isWrong = visualState === 'wrong';
+    const isJustHit = (isJustHitState || letter === justHitLetter) && running;
     const isRivalTarget = letter === rivalTargetLetter && !isTarget;
     const isHoming = letter === 'F' || letter === 'J';
 
     let cls = 'mech-cap';
-    if (isDone) {
-      cls = 'mech-cap-done';
-    } else if (isTarget && stunned) {
+    if (isWrong) {
       cls = 'mech-cap-stun animate-key-shake';
+    } else if (isJustHitState) {
+      cls = 'mech-cap-flash animate-key-flash';
+    } else if (isDone) {
+      cls = 'mech-cap-done';
     } else if (isTarget) {
       cls = 'mech-cap-active';
     } else if (isNext) {
@@ -84,7 +96,7 @@ export function MechanicalKeyboard3D({
       <motion.button
         type="button"
         tabIndex={-1}
-        key={`${letter}-${isTarget ? shakeKey : 'idle'}`}
+        key={`${letter}-${isWrong ? `w${shakeKey}` : isJustHitState ? `h${hitKey}` : 'idle'}`}
         {...(onLetterPress
           ? {
               onPointerDown: (e) => {
@@ -97,7 +109,9 @@ export function MechanicalKeyboard3D({
         whileTap={{ y: 3 }}
         animate={isJustHit ? { y: [4, 3] } : false}
         transition={{ duration: 0.09 }}
-        className={`relative flex h-10 flex-1 touch-manipulation select-none flex-col items-center justify-center font-mono text-sm font-extrabold sm:h-12 sm:text-base ${
+        data-key={letter}
+        data-key-state={visualState}
+        className={`relative flex h-12 flex-1 touch-manipulation select-none flex-col items-center justify-center font-mono text-base font-extrabold ${
           onLetterPress ? 'cursor-pointer' : 'cursor-default'
         } ${cls}`}
       >
@@ -106,7 +120,7 @@ export function MechanicalKeyboard3D({
           <span
             aria-hidden="true"
             className={`relative z-10 mt-0.5 h-[2px] w-3 rounded-full ${
-              isTarget
+              isTarget || isJustHitState || isWrong
                 ? 'bg-white/80'
                 : isDone
                   ? 'bg-emerald-600/60 dark:bg-emerald-300/60'
@@ -175,60 +189,58 @@ export function MechanicalKeyboard3D({
           })}
         </div>
 
-        <div className="mech-plate-well space-y-1.5 p-2 sm:space-y-2 sm:p-3">
-          <div className="flex items-center gap-1.5 sm:gap-2">
+        <div className="mech-plate-well space-y-2 p-3">
+          <div className="flex items-center gap-2">
             <button
               type="button"
               tabIndex={-1}
               onClick={onReset}
               title="Leave"
-              className="mech-cap-novelty-coral flex h-10 w-11 shrink-0 cursor-pointer items-center justify-center font-mono text-[10px] font-extrabold tracking-tight transition hover:brightness-105 active:translate-y-0.5 sm:h-12 sm:w-14"
+              className="mech-cap-novelty-coral flex h-12 w-14 shrink-0 cursor-pointer items-center justify-center font-mono text-[10px] font-extrabold tracking-tight transition hover:brightness-105 active:translate-y-0.5"
             >
               ESC
             </button>
             {QWERTY_ROW_1.map(renderAlphaCap)}
-            <div className="mech-cap-mod hidden h-10 w-12 shrink-0 select-none items-center justify-center font-mono text-xs font-bold sm:flex sm:h-12 sm:w-14">
+            <div className="mech-cap-mod flex h-12 w-14 shrink-0 select-none items-center justify-center font-mono text-xs font-bold">
               ⌫
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2">
-            <div className="mech-cap-mod hidden h-10 w-12 shrink-0 select-none items-center justify-center font-mono text-[10px] font-bold sm:flex sm:h-12 sm:w-16">
+          <div className="flex items-center gap-2">
+            <div className="mech-cap-mod flex h-12 w-16 shrink-0 select-none items-center justify-center font-mono text-[10px] font-bold">
               TAB
             </div>
-            <div className="flex flex-1 items-center gap-1.5 px-1 sm:gap-2 sm:px-0">
-              {QWERTY_ROW_2.map(renderAlphaCap)}
-            </div>
+            <div className="flex flex-1 items-center gap-2">{QWERTY_ROW_2.map(renderAlphaCap)}</div>
             <button
               type="button"
               tabIndex={-1}
               onClick={onSpaceClick}
-              className="mech-cap-novelty-amber hidden h-10 w-14 shrink-0 cursor-pointer items-center justify-center font-mono text-[10px] font-extrabold transition hover:brightness-105 active:translate-y-0.5 sm:flex sm:h-12 sm:w-18"
+              className="mech-cap-novelty-amber flex h-12 w-18 shrink-0 cursor-pointer items-center justify-center font-mono text-[10px] font-extrabold transition hover:brightness-105 active:translate-y-0.5"
             >
               ENTER ↵
             </button>
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2">
-            <div className="mech-cap-mod hidden h-10 w-16 shrink-0 select-none items-center justify-center font-mono text-[10px] font-bold sm:flex sm:h-12 sm:w-20">
+          <div className="flex items-center gap-2">
+            <div className="mech-cap-mod flex h-12 w-20 shrink-0 select-none items-center justify-center font-mono text-[10px] font-bold">
               SHIFT
             </div>
-            <div className="flex flex-1 items-center gap-1.5 px-4 sm:gap-2 sm:px-1">
+            <div className="flex flex-1 items-center gap-2 px-1">
               {QWERTY_ROW_3.map(renderAlphaCap)}
             </div>
-            <div className="mech-cap-mod hidden h-10 w-18 shrink-0 select-none items-center justify-center font-mono text-[10px] font-bold sm:flex sm:h-12 sm:w-22">
+            <div className="mech-cap-mod flex h-12 w-22 shrink-0 select-none items-center justify-center font-mono text-[10px] font-bold">
               SHIFT
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2">
-            <div className="mech-cap-mod hidden h-9 w-12 shrink-0 select-none items-center justify-center font-mono text-[10px] font-bold sm:flex sm:h-11 sm:w-14">
+          <div className="flex items-center gap-2">
+            <div className="mech-cap-mod flex h-11 w-14 shrink-0 select-none items-center justify-center font-mono text-[10px] font-bold">
               CTRL
             </div>
-            <div className="mech-cap-mod hidden h-9 w-11 shrink-0 select-none items-center justify-center font-mono text-[10px] font-bold sm:flex sm:h-11 sm:w-12">
+            <div className="mech-cap-mod flex h-11 w-12 shrink-0 select-none items-center justify-center font-mono text-[10px] font-bold">
               CMD
             </div>
-            <div className="mech-cap-mod flex h-9 w-11 shrink-0 select-none items-center justify-center font-mono text-[10px] font-bold sm:h-11 sm:w-12">
+            <div className="mech-cap-mod flex h-11 w-12 shrink-0 select-none items-center justify-center font-mono text-[10px] font-bold">
               ALT
             </div>
 
@@ -236,19 +248,19 @@ export function MechanicalKeyboard3D({
               type="button"
               tabIndex={-1}
               onClick={onSpaceClick}
-              className="mech-cap flex h-9 min-w-0 flex-1 cursor-pointer items-center justify-center overflow-hidden px-2 font-mono text-[10px] font-bold tracking-normal text-slate-500 transition hover:text-accent active:translate-y-0.5 dark:text-[#C8B6A2] sm:h-11 sm:text-xs sm:tracking-wider"
+              className="mech-cap flex h-11 min-w-0 flex-1 cursor-pointer items-center justify-center overflow-hidden px-2 font-mono text-xs font-bold tracking-wider text-slate-500 transition hover:text-accent active:translate-y-0.5 dark:text-[#C8B6A2]"
             >
               <span className="relative z-10 flex min-w-0 items-center justify-center gap-2">
-                <span className="hidden h-1 w-6 shrink-0 rounded-full bg-indigo-200 dark:bg-[#EBA87B]/35 sm:inline-block" />
+                <span className="inline-block h-1 w-6 shrink-0 rounded-full bg-indigo-200 dark:bg-[#EBA87B]/35" />
                 <span className="truncate whitespace-nowrap">{spaceLabel}</span>
-                <span className="hidden h-1 w-6 shrink-0 rounded-full bg-indigo-200 dark:bg-[#EBA87B]/35 sm:inline-block" />
+                <span className="inline-block h-1 w-6 shrink-0 rounded-full bg-indigo-200 dark:bg-[#EBA87B]/35" />
               </span>
             </button>
 
-            <div className="mech-cap-mod flex h-9 w-11 shrink-0 select-none items-center justify-center font-mono text-[10px] font-bold sm:h-11 sm:w-12">
+            <div className="mech-cap-mod flex h-11 w-12 shrink-0 select-none items-center justify-center font-mono text-[10px] font-bold">
               FN
             </div>
-            <div className="mech-cap-mod hidden h-9 w-12 shrink-0 select-none items-center justify-center gap-1 font-mono text-[10px] font-bold sm:flex sm:h-11 sm:w-14">
+            <div className="mech-cap-mod flex h-11 w-14 shrink-0 select-none items-center justify-center gap-1 font-mono text-[10px] font-bold">
               <span className="h-2 w-2 rounded-full bg-emerald-400" />
               1v1
             </div>

@@ -13,6 +13,7 @@ const KEYS = {
   layout: 'atoz:ui:layout',
   settings: 'atoz:ui:settings',
   firstRaceHintSeen: 'atoz:ui:hintSeen',
+  musicDefaultV8: 'atoz:ui:musicDefaultV8',
 };
 
 function readStorage(key: string): string | null {
@@ -45,13 +46,6 @@ function detectDefaultTheme(): ThemeMode {
 }
 
 function detectDefaultLayout(): KeyLayoutMode {
-  const saved = readStorage(KEYS.layout);
-  if (saved === 'qwerty-3d' || saved === 'two-row' || saved === 'single-ribbon') {
-    return saved;
-  }
-  if (typeof window !== 'undefined' && window.innerWidth < 680) {
-    return 'two-row';
-  }
   return 'qwerty-3d';
 }
 
@@ -63,7 +57,7 @@ function detectDefaultAudio(): AudioProfile {
   return 'thock';
 }
 
-const DEFAULT_SETTINGS: GameSettings = {
+export const DEFAULT_SETTINGS: GameSettings = {
   showAmbientBg: true,
   showRivalGhost: true,
   showGhosts: true,
@@ -71,7 +65,7 @@ const DEFAULT_SETTINGS: GameSettings = {
   showLiveStats: true,
   sfxVolume: 0.85,
   voiceVolume: 0.9,
-  musicVolume: 0.75,
+  musicVolume: 0.35,
   masterMuted: false,
   voiceEnabled: true,
   captionsEnabled: true,
@@ -79,10 +73,21 @@ const DEFAULT_SETTINGS: GameSettings = {
 
 function detectDefaultSettings(): GameSettings {
   const saved = readStorage(KEYS.settings);
-  if (!saved) return DEFAULT_SETTINGS;
+  if (!saved) {
+    writeStorage(KEYS.musicDefaultV8, '1');
+    return DEFAULT_SETTINGS;
+  }
   try {
     const parsed = JSON.parse(saved) as Partial<GameSettings>;
-    return { ...DEFAULT_SETTINGS, ...parsed };
+    const merged = { ...DEFAULT_SETTINGS, ...parsed };
+    if (readStorage(KEYS.musicDefaultV8) !== '1') {
+      if (typeof parsed.musicVolume !== 'number' || Math.abs(parsed.musicVolume - 0.75) < 0.01) {
+        merged.musicVolume = 0.35;
+        writeStorage(KEYS.settings, JSON.stringify(merged));
+      }
+      writeStorage(KEYS.musicDefaultV8, '1');
+    }
+    return merged;
   } catch {
     return DEFAULT_SETTINGS;
   }

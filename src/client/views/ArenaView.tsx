@@ -4,13 +4,10 @@ import {
   AlertCircle,
   ArrowLeft,
   Check,
-  Columns2,
   Flame,
-  Keyboard,
   Moon,
   Play,
   RotateCcw,
-  Rows2,
   Sun,
   Volume2,
   VolumeX,
@@ -18,12 +15,12 @@ import {
 import { generatePresetBotSchedule } from '../../shared/bots';
 import { LIVE_MATCH_CONFIG, MATCH_EMOTES, getMatchRealtimeChannel } from '../../shared/config';
 import { computeGhostCursorAtElapsed } from '../../shared/ghosts';
+import { getCountdownNumber } from '../../shared/readyStateMachine';
 import { generateSequence } from '../../shared/sequences';
 import type {
   AudioProfile,
   BotPreset,
   GameSettings,
-  KeyLayoutMode,
   KeyLogEntry,
   MatchEmote,
   MatchState,
@@ -78,8 +75,6 @@ type ArenaViewProps = {
   onToggleTheme: () => void;
   audioProfile: AudioProfile;
   onChangeAudio: (audio: AudioProfile) => void;
-  keyLayout: KeyLayoutMode;
-  onChangeLayout: (layout: KeyLayoutMode) => void;
   showFirstRaceHint: boolean;
   onDismissHint: () => void;
   onSoloComplete: (
@@ -127,8 +122,6 @@ function ArenaRoundRunner({
   onToggleTheme,
   audioProfile,
   onChangeAudio,
-  keyLayout,
-  onChangeLayout,
   showFirstRaceHint,
   onDismissHint,
   onSoloComplete,
@@ -166,6 +159,9 @@ function ArenaRoundRunner({
   const [botGhostCursor, setBotGhostCursor] = useState(0);
   const [shakeKey, setShakeKey] = useState(0);
   const [stunRatio, setStunRatio] = useState(0);
+  const [wrongLetter, setWrongLetter] = useState<string | null>(null);
+  const [recentHitLetter, setRecentHitLetter] = useState<string | null>(null);
+  const [hitKey, setHitKey] = useState(0);
   const [comboCount, setComboCount] = useState(0);
   const [liveSplitMs, setLiveSplitMs] = useState<number | null>(null);
   const [activeEmotes, setActiveEmotes] = useState<
@@ -199,10 +195,37 @@ function ArenaRoundRunner({
   const emoteSeqRef = useRef(0);
   const tauntPlayedRef = useRef(false);
   const lastRoundKeyLogRef = useRef<KeyLogEntry[]>([]);
+  const hitFlashSeqRef = useRef(0);
 
   useEffect(() => {
     typingRef.current = typingState;
   }, [typingState]);
+
+  // Lobby music plays smoothly on READY screen, fades out on countdown and stays silent during race
+  useEffect(() => {
+    soundEngine.setLobbyMusicWanted(typingState.phase === 'ready', 350);
+  }, [typingState.phase]);
+
+  // Reset countdown beep latch when entering a new countdown (solo, round 1, or Bo3 transitions)
+  useEffect(() => {
+    if (typingState.phase === 'countdown') {
+      countdownBeepRef.current = -1;
+    }
+  }, [typingState.phase]);
+
+  // Play optional taunt line once during pre-countdown ready-check (never during countdown ticks)
+  useEffect(() => {
+    if (
+      session.kind === 'live-match' &&
+      initialMatchStatus === 'ready-check' &&
+      !tauntPlayedRef.current
+    ) {
+      tauntPlayedRef.current = true;
+      if (Math.random() < 0.5) {
+        void soundEngine.playVoiceLine('taunt_start');
+      }
+    }
+  }, [initialMatchStatus, session.kind]);
 
   useEffect(() => {
     soloStartRef.current = soloStartAtMs;
@@ -244,7 +267,7 @@ function ArenaRoundRunner({
       if (terminalNotifiedRef.current) return;
       terminalNotifiedRef.current = true;
       if (reason === 'finished') {
-        soundEngine.playMatchEnd(finalMatch.winnerUserId === viewerUserId, audioProfile);
+        soundEngine.playFinish(audioProfile);
       }
       onDismissHint();
       onLiveMatchComplete(
@@ -254,7 +277,7 @@ function ArenaRoundRunner({
         typingRef.current.sequence
       );
     },
-    [audioProfile, onDismissHint, onLiveMatchComplete, viewerUserId]
+    [audioProfile, onDismissHint, onLiveMatchComplete]
   );
 
   const submitSoloAttempt = useCallback(
@@ -275,7 +298,7 @@ function ArenaRoundRunner({
             falseStarted: stateSnapshot.falseStarted,
             timedOut,
           });
-          soundEngine.playMatchEnd(res.passed, audioProfile);
+          soundEngine.playFinish(audioProfile);
           onDismissHint();
           onSoloComplete(res, session.race, stateSnapshot.keyLog);
         } catch (err) {
@@ -425,12 +448,6 @@ function ArenaRoundRunner({
         const cd = createTypingState(m.sequence, 'countdown');
         typingRef.current = cd;
         setTypingState(cd);
-        if (!tauntPlayedRef.current) {
-          tauntPlayedRef.current = true;
-          if (Math.random() < 0.5) {
-            void soundEngine.playVoiceLine('taunt_start');
-          }
-        }
       }
     };
 
@@ -591,9 +608,9 @@ function ArenaRoundRunner({
       const refNow = session.kind === 'bot-dojo' ? Date.now() : nowServer;
 
       if (st.phase === 'countdown' && targetStartMs !== null && targetStartMs > 0) {
-        const remaining = targetStartMs - refNow;
-        if (remaining > 0) {
-          const ceilSec = Math.min(5, Math.max(1, Math.ceil(remaining / 1000)));
+        const maxCdSec = session.kind === 'live-match' ? 5 : 3;
+        const ceilSec = getCountdownNumber(targetStartMs, refNow, maxCdSec);
+        if (ceilSec > 0) {
           setCountdownNum(ceilSec);
           if (countdownBeepRef.current !== ceilSec) {
             countdownBeepRef.current = ceilSec;
@@ -621,6 +638,7 @@ function ArenaRoundRunner({
           setStunRatio((st.stunnedUntilMs - perfNow) / denom);
         } else {
           setStunRatio(0);
+          setWrongLetter((prev) => (prev === null ? null : null));
         }
 
         if (session.kind === 'live-match' && liveMatch) {
@@ -719,6 +737,7 @@ function ArenaRoundRunner({
         typingRef.current = outcome.state;
         setTypingState(outcome.state);
         soundEngine.playFalseStart(audioProfile);
+        setWrongLetter(cleaned);
         setShakeKey((k) => k + 1);
         return;
       }
@@ -730,6 +749,7 @@ function ArenaRoundRunner({
         setComboCount(0);
         soundEngine.playStun(audioProfile);
         setStunRatio(1);
+        setWrongLetter(outcome.pressedKey);
         setShakeKey((k) => k + 1);
         return;
       }
@@ -738,6 +758,17 @@ function ArenaRoundRunner({
       typingRef.current = outcome.state;
       setTypingState(outcome.state);
       setStunRatio(0);
+      setWrongLetter(null);
+      if (cleaned) {
+        const hitSeq = ++hitFlashSeqRef.current;
+        setRecentHitLetter(cleaned);
+        setHitKey((k) => k + 1);
+        window.setTimeout(() => {
+          if (hitFlashSeqRef.current === hitSeq) {
+            setRecentHitLetter(null);
+          }
+        }, 220);
+      }
 
       // Fast-hit combo tracking
       const prevHit = lastHitPerfRef.current;
@@ -977,7 +1008,7 @@ function ArenaRoundRunner({
         : `Dojo vs ${session.bot.name} · Round ${dojoRound}`;
 
   return (
-    <div className="dot-matrix flex h-dvh w-full flex-col justify-between overflow-hidden bg-[var(--color-bg)] px-2.5 py-2 sm:px-5 sm:py-4">
+    <div className="dot-matrix flex h-dvh w-full flex-col justify-between overflow-hidden bg-[var(--color-bg)] px-2 py-1.5 sm:px-5 sm:py-4">
       <header className="mx-auto flex w-full max-w-5xl items-center justify-between gap-2">
         <button
           type="button"
@@ -998,29 +1029,6 @@ function ArenaRoundRunner({
         </div>
 
         <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() =>
-              onChangeLayout(
-                keyLayout === 'two-row'
-                  ? 'qwerty-3d'
-                  : keyLayout === 'qwerty-3d'
-                    ? 'single-ribbon'
-                    : 'two-row'
-              )
-            }
-            className="btn btn-ghost btn-sm px-2"
-            title="Switch keyboard layout"
-          >
-            {keyLayout === 'qwerty-3d' ? (
-              <Keyboard className="h-4 w-4" />
-            ) : keyLayout === 'two-row' ? (
-              <Rows2 className="h-4 w-4" />
-            ) : (
-              <Columns2 className="h-4 w-4" />
-            )}
-          </button>
-
           <button
             type="button"
             onClick={() => onChangeAudio(audioProfile === 'mute' ? 'thock' : 'mute')}
@@ -1045,7 +1053,7 @@ function ArenaRoundRunner({
         </div>
       </header>
 
-      <div className="mx-auto w-full max-w-4xl space-y-2">
+      <div className="mx-auto w-full max-w-4xl space-y-1.5 sm:space-y-2">
         {/* Timer + live stats */}
         <div className="flex items-center justify-between gap-3 px-1">
           <div className="flex items-baseline gap-2">
@@ -1334,15 +1342,17 @@ function ArenaRoundRunner({
         )}
       </div>
 
-      <div className="mx-auto w-full max-w-5xl pb-1">
+      <div className="mx-auto mt-auto w-full max-w-5xl pb-0.5 sm:mt-0 sm:pb-1">
         <KeyRibbon
           sequence={typingState.sequence}
           cursor={typingState.cursor}
           rivalCursor={oppPlayer ? rivalCursor : undefined}
           stunned={stunned}
           falseStarted={typingState.falseStarted}
+          wrongLetter={wrongLetter}
+          recentHitLetter={recentHitLetter}
+          hitKey={hitKey}
           shakeKey={shakeKey}
-          layoutMode={keyLayout}
           phase={typingState.phase}
           stunRemainingRatio={stunRatio}
           onLetterPress={(l) => handleLetterInput(l)}
@@ -1353,7 +1363,7 @@ function ArenaRoundRunner({
 }
 
 export function ArenaView(props: ArenaViewProps) {
-  const { session, audioProfile, onDojoComplete } = props;
+  const { session, onDojoComplete } = props;
   const [liveMatch, setLiveMatch] = useState<MatchState | null>(
     session.kind === 'live-match' ? session.match : null
   );
@@ -1374,7 +1384,6 @@ export function ArenaView(props: ArenaViewProps) {
       const winsNeeded = Math.ceil(session.seriesFormat / 2);
 
       if (nextPS >= winsNeeded || nextBS >= winsNeeded) {
-        soundEngine.playMatchEnd(nextPS >= winsNeeded, audioProfile);
         onDojoComplete({
           won: nextPS >= winsNeeded,
           playerScore: nextPS,
@@ -1398,7 +1407,6 @@ export function ArenaView(props: ArenaViewProps) {
       }
     },
     [
-      audioProfile,
       dojoAccuracies,
       dojoBotScore,
       dojoPlayerScore,

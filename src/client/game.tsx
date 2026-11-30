@@ -86,8 +86,6 @@ export function App() {
     toggleTheme,
     audioProfile,
     setAudioProfile,
-    keyLayout,
-    setKeyLayout,
     settings,
     updateSetting,
     firstRaceHintSeen,
@@ -102,6 +100,13 @@ export function App() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [screen, setScreen] = useState<ScreenState>({ kind: 'home' });
+
+  useEffect(() => {
+    if (screen.kind === 'home') {
+      soundEngine.cancelResultSequence();
+      soundEngine.setLobbyMusicWanted(true, 450);
+    }
+  }, [screen.kind]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [countryPickerOpen, setCountryPickerOpen] = useState(false);
   const [pendingRankedQueue, setPendingRankedQueue] = useState(false);
@@ -496,8 +501,6 @@ export function App() {
             onToggleTheme={toggleTheme}
             audioProfile={audioProfile}
             onChangeAudio={setAudioProfile}
-            keyLayout={keyLayout}
-            onChangeLayout={setKeyLayout}
             showFirstRaceHint={!firstRaceHintSeen}
             onDismissHint={dismissFirstRaceHint}
             onSoloComplete={handleSoloComplete}
@@ -622,8 +625,6 @@ export function App() {
         onToggleTheme={toggleTheme}
         audioProfile={audioProfile}
         onChangeAudio={setAudioProfile}
-        keyLayout={keyLayout}
-        onChangeLayout={setKeyLayout}
         settings={settings}
         onUpdateSetting={updateSetting}
         profile={init.profile}

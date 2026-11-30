@@ -1,11 +1,12 @@
-import { Suspense, lazy } from 'react';
 import { motion } from 'framer-motion';
-import type { KeyLayoutMode } from '../../shared/types';
+import {
+  QWERTY_PHONE_LAYOUT,
+  QWERTY_ROWS,
+  computeQwertyKeyStates,
+  getRunSliceInfo,
+} from '../../shared/qwertyLayout';
 import type { RoundPhase } from '../../shared/typingEngine';
-
-const LazyMechanicalKeyboard3D = lazy(() =>
-  import('./MechanicalKeyboard3D').then((m) => ({ default: m.MechanicalKeyboard3D }))
-);
+import { MechanicalKeyboard3D } from './MechanicalKeyboard3D';
 
 type KeyRibbonProps = {
   sequence: string[];
@@ -13,92 +14,85 @@ type KeyRibbonProps = {
   rivalCursor?: number | undefined;
   stunned: boolean;
   falseStarted: boolean;
+  wrongLetter?: string | null | undefined;
+  recentHitLetter?: string | null | undefined;
+  hitKey?: number | undefined;
   shakeKey: number;
-  layoutMode: KeyLayoutMode;
   phase: RoundPhase;
   stunRemainingRatio?: number | undefined;
   onLetterPress?: ((letter: string) => void) | undefined;
 };
 
-function GridRibbon({
+function PhoneQwertyKeyboard({
   sequence,
   cursor,
+  active,
+  running,
   stunned,
-  falseStarted,
+  wrongLetter,
+  recentHitLetter,
+  hitKey = 0,
   shakeKey,
-  twoRow,
-  phase,
-  stunRemainingRatio = 1,
   onLetterPress,
 }: {
   sequence: string[];
   cursor: number;
+  active: boolean;
+  running: boolean;
   stunned: boolean;
-  falseStarted: boolean;
+  wrongLetter?: string | null | undefined;
+  recentHitLetter?: string | null | undefined;
+  hitKey?: number | undefined;
   shakeKey: number;
-  twoRow: boolean;
-  phase: RoundPhase;
-  stunRemainingRatio: number;
   onLetterPress?: ((letter: string) => void) | undefined;
 }) {
-  const total = sequence.length;
-  const totalRuns = Math.max(1, Math.ceil(total / 26));
-  const currentRunZero = Math.min(totalRuns - 1, Math.floor(cursor / 26));
-  const sliceStart = currentRunZero * 26;
-  const visibleSlice = sequence.slice(sliceStart, sliceStart + 26);
-  const finalStretch = phase === 'racing' && total - cursor <= 6;
+  const keyStates = computeQwertyKeyStates({
+    sequence,
+    cursor,
+    active,
+    running,
+    stunned,
+    wrongLetter,
+    recentHitLetter,
+  });
 
   return (
     <div
-      className={`space-y-2.5 sm:space-y-3 transition-opacity ${
-        phase === 'ready' ? 'pointer-events-none opacity-45' : 'opacity-100'
-      }`}
+      className="phone-kb-dock w-full space-y-1.5 p-1.5 select-none"
+      data-testid="phone-qwerty-keyboard"
     >
-      <div
-        className={`glass-bezel mx-auto max-w-5xl transition-shadow duration-300 ${
-          finalStretch ? 'shadow-[0_24px_60px_-14px_rgba(91,76,255,0.28)]' : ''
-        }`}
-      >
-        <div className="glass-chamber dot-matrix p-2.5 sm:p-4">
-          {totalRuns > 1 && (
-            <div className="mb-2 flex items-center justify-between px-1 font-mono text-[11px] font-bold text-ink-2">
-              <span className="rounded-full bg-indigo-500/12 px-2 py-0.5 text-accent dark:bg-[#EBA87B]/18 dark:text-[#F5DFC9]">
-                Run {currentRunZero + 1}/{totalRuns}
-              </span>
-              <span>
-                {cursor} / {total}
-              </span>
-            </div>
-          )}
-
+      {QWERTY_ROWS.map((row, rowIndex) => {
+        const insetPct = QWERTY_PHONE_LAYOUT.rowSideInsetPct[rowIndex] ?? 0;
+        return (
           <div
-            className="grid gap-1 sm:gap-1.5"
+            key={`phone-row-${rowIndex}`}
+            className="flex items-center"
             style={{
-              gridTemplateColumns: twoRow
-                ? 'repeat(7, minmax(0, 1fr))'
-                : 'repeat(13, minmax(0, 1fr))',
+              gap: `${QWERTY_PHONE_LAYOUT.gapPx}px`,
+              paddingLeft: `${insetPct}%`,
+              paddingRight: `${insetPct}%`,
             }}
           >
-            {visibleSlice.map((letter, idx) => {
-              const globalIdx = sliceStart + idx;
-              const done = globalIdx < cursor;
-              const active = globalIdx === cursor && phase !== 'finished';
-              const next = globalIdx === cursor + 1 && phase === 'racing';
-              const cls = done
-                ? 'key-done'
-                : active
-                  ? stunned
-                    ? 'key-stun animate-key-shake'
-                    : 'key-active scale-[1.06]'
-                  : next
-                    ? 'key key-next'
-                    : 'key';
+            {row.map((letter) => {
+              const visualState = keyStates.get(letter) ?? 'idle';
+              const isWrong = visualState === 'wrong';
+              const isJustHit = visualState === 'just-hit';
+              const isTarget = visualState === 'active';
+              const isDone = visualState === 'done';
+
+              let cls = 'phone-key';
+              if (isWrong) cls = 'phone-key-wrong animate-key-shake';
+              else if (isJustHit) cls = 'phone-key-flash animate-key-flash';
+              else if (isTarget) cls = 'phone-key-active';
+              else if (isDone) cls = 'phone-key-done';
 
               return (
                 <motion.button
+                  key={`${letter}-${isWrong ? `w${shakeKey}` : isJustHit ? `h${hitKey}` : 's'}`}
                   type="button"
                   tabIndex={-1}
-                  key={`${globalIdx}-${active ? shakeKey : 's'}`}
+                  data-key={letter}
+                  data-key-state={visualState}
                   {...(onLetterPress
                     ? {
                         onPointerDown: (e) => {
@@ -108,14 +102,10 @@ function GridRibbon({
                         },
                       }
                     : {})}
-                  animate={done && globalIdx === cursor - 1 ? { scale: [1.14, 1] } : false}
-                  transition={{ duration: 0.12 }}
-                  className={`flex touch-manipulation select-none items-center justify-center rounded-xl font-mono font-bold transition-all duration-75 ${
+                  whileTap={{ y: 2, scale: 0.96 }}
+                  style={{ height: `${QWERTY_PHONE_LAYOUT.keyHeightPx}px` }}
+                  className={`flex min-w-0 flex-1 touch-manipulation select-none items-center justify-center font-mono text-base font-extrabold transition-colors ${
                     onLetterPress ? 'cursor-pointer' : 'cursor-default'
-                  } ${
-                    twoRow
-                      ? 'h-11 text-base sm:h-13 sm:text-lg'
-                      : 'h-10 text-sm sm:h-12 sm:text-base'
                   } ${cls}`}
                 >
                   {letter}
@@ -123,36 +113,8 @@ function GridRibbon({
               );
             })}
           </div>
-        </div>
-      </div>
-
-      <div className="mx-auto flex h-7 max-w-xs flex-col items-center justify-center">
-        {stunned ? (
-          <div className="w-full space-y-1 text-center">
-            <div className="text-xs font-bold text-danger">
-              {falseStarted ? 'Too early — frozen 0.30s' : 'Wrong key — frozen 0.25s'}
-            </div>
-            <div className="h-1.5 w-full overflow-hidden rounded-full bg-rose-100 dark:bg-rose-950/60">
-              <div
-                className="h-full rounded-full bg-danger"
-                style={{ width: `${Math.max(0, Math.min(100, stunRemainingRatio * 100))}%` }}
-              />
-            </div>
-          </div>
-        ) : (
-          <div className="truncate whitespace-nowrap font-mono text-xs font-semibold text-ink-2">
-            {phase === 'ready'
-              ? 'Press SPACE / ENTER or tap START'
-              : phase === 'countdown'
-                ? 'Get ready — timer starts on GO!'
-                : finalStretch
-                  ? `FINAL STRETCH · ${cursor}/${total}`
-                  : totalRuns > 1
-                    ? `RUN ${currentRunZero + 1}/${totalRuns} · ${cursor}/${total}`
-                    : `${cursor}/${total}`}
-          </div>
-        )}
-      </div>
+        );
+      })}
     </div>
   );
 }
@@ -163,88 +125,98 @@ export function KeyRibbon({
   rivalCursor,
   stunned,
   falseStarted,
+  wrongLetter,
+  recentHitLetter,
+  hitKey = 0,
   shakeKey,
-  layoutMode,
   phase,
   stunRemainingRatio = 1,
   onLetterPress,
 }: KeyRibbonProps) {
-  if (layoutMode === 'qwerty-3d') {
-    const total = sequence.length;
-    const totalRuns = Math.max(1, Math.ceil(total / 26));
-    const currentRun = Math.min(totalRuns, Math.floor(cursor / 26) + 1);
-    const runPrefix = totalRuns > 1 ? `RUN ${currentRun}/${totalRuns} · ` : '';
-    const spaceLabel =
-      phase === 'ready'
-        ? 'PRESS START TO RACE'
-        : phase === 'countdown'
-          ? 'GET READY — WAIT FOR GO'
-          : stunned
-            ? 'WRONG KEY · 0.25s'
-            : `${runPrefix}[${sequence[cursor] ?? 'Z'}] · ${cursor}/${total}`;
+  const slice = getRunSliceInfo(sequence, cursor);
+  const finalStretch = phase === 'racing' && slice.total - cursor <= 6;
+  const active = phase !== 'finished';
+  const running = phase === 'racing';
 
-    return (
-      <Suspense
-        fallback={
-          <GridRibbon
-            sequence={sequence}
-            cursor={cursor}
-            stunned={stunned}
-            falseStarted={falseStarted}
-            shakeKey={shakeKey}
-            twoRow
-            phase={phase}
-            stunRemainingRatio={stunRemainingRatio}
-            onLetterPress={onLetterPress}
-          />
-        }
-      >
-        <div
-          className={`space-y-2.5 transition-opacity ${
-            phase === 'ready' ? 'pointer-events-none opacity-45' : 'opacity-100'
-          }`}
-        >
-          <LazyMechanicalKeyboard3D
-            sequence={sequence}
-            cursor={cursor}
-            rivalCursor={rivalCursor}
-            active={phase !== 'finished'}
-            running={phase === 'racing'}
-            stunned={stunned}
-            shakeKey={shakeKey}
-            spaceLabel={spaceLabel}
-            onLetterPress={onLetterPress}
-          />
-
-          {stunned && (
-            <div className="mx-auto max-w-xs space-y-1 text-center">
-              <div className="text-xs font-bold text-danger">
-                {falseStarted ? 'Too early — frozen 0.30s' : 'Wrong key — frozen 0.25s'}
-              </div>
-              <div className="h-1.5 w-full overflow-hidden rounded-full bg-rose-100 dark:bg-rose-950/60">
-                <div
-                  className="h-full rounded-full bg-danger"
-                  style={{ width: `${Math.max(0, Math.min(100, stunRemainingRatio * 100))}%` }}
-                />
-              </div>
-            </div>
-          )}
-        </div>
-      </Suspense>
-    );
-  }
+  const spaceLabel =
+    phase === 'ready' || phase === 'countdown'
+      ? 'A → Z · QWERTY'
+      : stunned
+        ? 'WRONG KEY · 0.25s'
+        : `RUN ${slice.currentRun}/${slice.totalRuns} · [${sequence[cursor] ?? 'Z'}] · ${cursor}/${slice.total}`;
 
   return (
-    <GridRibbon
-      sequence={sequence}
-      cursor={cursor}
-      stunned={stunned}
-      falseStarted={falseStarted}
-      shakeKey={shakeKey}
-      twoRow={layoutMode === 'two-row'}
-      phase={phase}
-      stunRemainingRatio={stunRemainingRatio}
-      onLetterPress={onLetterPress}
-    />
+    <div
+      className={`space-y-2 transition-opacity ${
+        phase === 'ready' ? 'pointer-events-none opacity-55' : 'opacity-100'
+      }`}
+    >
+      {/* Run counter + letter progress bar always shown directly above the keyboard */}
+      <div
+        className="mx-auto flex w-full max-w-4xl items-center justify-between px-1 font-mono text-xs font-bold text-ink-2"
+        data-testid="keyboard-run-progress"
+      >
+        <span className="rounded-full bg-indigo-500/12 px-2.5 py-0.5 text-accent dark:bg-[#EBA87B]/18 dark:text-[#F5DFC9]">
+          Run {slice.currentRun}/{slice.totalRuns}
+        </span>
+        {finalStretch && (
+          <span className="hidden text-[11px] font-extrabold text-accent sm:inline">
+            FINAL STRETCH
+          </span>
+        )}
+        <span>
+          {cursor} / {slice.total}
+        </span>
+      </div>
+
+      {/* Phone (<640px): full-width native-proportioned QWERTY keyboard */}
+      <div className="sm:hidden">
+        <PhoneQwertyKeyboard
+          sequence={sequence}
+          cursor={cursor}
+          active={active}
+          running={running}
+          stunned={stunned}
+          wrongLetter={wrongLetter}
+          recentHitLetter={recentHitLetter}
+          hitKey={hitKey}
+          shakeKey={shakeKey}
+          onLetterPress={onLetterPress}
+        />
+      </div>
+
+      {/* Desktop (>=640px): full-size tactile 3D QWERTY keyboard */}
+      <div className="hidden sm:block" data-testid="desktop-qwerty-keyboard">
+        <MechanicalKeyboard3D
+          sequence={sequence}
+          cursor={cursor}
+          rivalCursor={rivalCursor}
+          active={active}
+          running={running}
+          stunned={stunned}
+          wrongLetter={wrongLetter}
+          recentHitLetter={recentHitLetter}
+          hitKey={hitKey}
+          shakeKey={shakeKey}
+          spaceLabel={spaceLabel}
+          onLetterPress={onLetterPress}
+        />
+      </div>
+
+      {/* Stun progress indicator (only rendered when stunned; no duplicate START prompt) */}
+      {stunned && (
+        <div className="mx-auto max-w-xs space-y-1 text-center">
+          <div className="text-xs font-bold text-danger">
+            {falseStarted ? 'Too early — frozen 0.30s' : 'Wrong key — frozen 0.25s'}
+          </div>
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-rose-100 dark:bg-rose-950/60">
+            <div
+              className="h-full rounded-full bg-danger"
+              style={{ width: `${Math.max(0, Math.min(100, stunRemainingRatio * 100))}%` }}
+            />
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
