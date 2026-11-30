@@ -1,5 +1,11 @@
 import type {
   BoardTabId,
+  CupFinishMatchRequest,
+  CupFinishMatchResponse,
+  CupMatch,
+  CupParticipant,
+  CupStartMatchResponse,
+  CupTournamentView,
   FriendRoom,
   FriendRoomCreateRequest,
   InitPayload,
@@ -291,5 +297,47 @@ export const apiClient = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
+  },
+  getCupState(dayKey?: string): Promise<CupTournamentView> {
+    const qs = dayKey ? `?dayKey=${encodeURIComponent(dayKey)}` : '';
+    return fetchJson<CupTournamentView>(`/api/cup/state${qs}`, { cache: 'no-store' }, 2);
+  },
+  joinCup(dayKey?: string): Promise<CupTournamentView> {
+    return fetchJson<CupTournamentView>('/api/cup/join', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dayKey }),
+    });
+  },
+  startCupMatch(matchId: string, dayKey?: string): Promise<CupStartMatchResponse> {
+    return fetchJson<CupStartMatchResponse>('/api/cup/match/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ matchId, dayKey }),
+    });
+  },
+  finishCupMatch(body: CupFinishMatchRequest): Promise<CupFinishMatchResponse> {
+    return fetchJson<CupFinishMatchResponse>(
+      '/api/cup/match/finish',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      },
+      3
+    );
+  },
+  getCupWatch(
+    matchId: string,
+    dayKey?: string
+  ): Promise<{ ok: true; match: CupMatch; champion: CupParticipant | null; serverNow: number }> {
+    const qs = new URLSearchParams({ matchId });
+    if (dayKey) qs.set('dayKey', dayKey);
+    return fetchJson<{
+      ok: true;
+      match: CupMatch;
+      champion: CupParticipant | null;
+      serverNow: number;
+    }>(`/api/cup/watch?${qs.toString()}`, { cache: 'no-store' }, 2);
   },
 };

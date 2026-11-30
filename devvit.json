@@ -32,6 +32,22 @@
       "daily-post": {
         "endpoint": "/internal/daily-post",
         "cron": "0 0 * * *"
+      },
+      "cup-lock-groups": {
+        "endpoint": "/internal/cup-advance",
+        "cron": "0 6 * * *"
+      },
+      "cup-close-groups": {
+        "endpoint": "/internal/cup-advance",
+        "cron": "0 12 * * *"
+      },
+      "cup-close-quarters": {
+        "endpoint": "/internal/cup-advance",
+        "cron": "0 16 * * *"
+      },
+      "cup-close-semis": {
+        "endpoint": "/internal/cup-advance",
+        "cron": "0 20 * * *"
       }
     }
   },

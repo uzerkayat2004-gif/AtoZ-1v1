@@ -132,6 +132,15 @@ export type PlayerProfile = {
   streak: number;
   bestStreak: number;
   lastStreakDay: string | null;
+  cupWins?: number | undefined;
+  challengeMakerCount?: number | undefined;
+  twistStreak?: number | undefined;
+  bestTwistStreak?: number | undefined;
+  lastTwistStreakDay?: string | null | undefined;
+  bossesBeaten?: number | undefined;
+  bossBadges?: string[] | undefined;
+  showRankFlair?: boolean | undefined;
+  cupChampUntil?: number | undefined;
   letterStats: Record<string, { totalMs: number; count: number }>;
   createdAt: number;
 };
@@ -152,6 +161,7 @@ export type BoardTabId =
   | 'today-1v1'
   | 'wins-today'
   | 'wins-month'
+  | 'cup-wins'
   | 'ranked'
   | 'sprint';
 
@@ -233,6 +243,190 @@ export type DuelDailyStatus = {
   sharedToday: boolean;
 };
 
+export type CupRoundKind =
+  | 'group-open'
+  | 'group-winners'
+  | 'group-elim'
+  | 'group-decider'
+  | 'r16'
+  | 'quarters'
+  | 'semis'
+  | 'final';
+
+export type CupPhase =
+  | 'joining'
+  | 'groups'
+  | 'r16'
+  | 'quarters'
+  | 'semis'
+  | 'final'
+  | 'finished';
+
+export type CupBracketSize = 4 | 8 | 16;
+
+export type CupParticipant = {
+  userId: string;
+  username: string;
+  snoovatarUrl: string | null;
+  countryCode?: string | undefined;
+  rating: number;
+  seed: number;
+  isBot: boolean;
+  groupIndex?: number | undefined;
+};
+
+export type CupRoundPlayerLog = {
+  userId: string;
+  timeMs: number | null;
+  completed: boolean;
+  cursor: number;
+  mistakes: number;
+  accuracyPct: number;
+  offsetsMs: number[];
+};
+
+export type CupMatchRoundReplay = {
+  roundNumber: number;
+  sequence: string[];
+  winnerUserId: string | null;
+  p1: CupRoundPlayerLog;
+  p2: CupRoundPlayerLog;
+};
+
+export type CupSittingRecord = {
+  userId: string;
+  submittedAt: number;
+  rounds: Array<{
+    roundNumber: number;
+    timeMs: number | null;
+    completed: boolean;
+    cursor: number;
+    mistakes: number;
+    accuracyPct: number;
+    offsetsMs: number[];
+    keyLog: KeyLogEntry[];
+  }>;
+};
+
+export type CupMatchStatus = 'pending' | 'open' | 'waiting-p2' | 'finished';
+
+export type CupMatch = {
+  matchId: string;
+  roundKind: CupRoundKind;
+  roundLabel: string;
+  groupIndex?: number | undefined;
+  bracketSlot: number;
+  seriesFormat: 3 | 5;
+  limitMs: number;
+  windowStartAt: number;
+  windowEndAt: number;
+  p1: CupParticipant | null;
+  p2: CupParticipant | null;
+  status: CupMatchStatus;
+  scores: Record<string, number>;
+  winnerUserId: string | null;
+  forfeitReason?: 'no-show-p1' | 'no-show-p2' | 'double-no-show-seed' | 'bye' | undefined;
+  playedBy: string[];
+  rounds: CupMatchRoundReplay[];
+  canWatch: boolean;
+};
+
+export type CupGroup = {
+  groupIndex: number;
+  name: string;
+  participants: CupParticipant[];
+  matches: [CupMatch, CupMatch, CupMatch, CupMatch, CupMatch];
+  firstSeedUserId: string | null;
+  secondSeedUserId: string | null;
+  eliminatedUserIds: string[];
+};
+
+export type CupWindowScheduleItem = {
+  phase: Exclude<CupPhase, 'finished'>;
+  label: string;
+  startAt: number;
+  endAt: number;
+};
+
+export type CupSummary = {
+  dayKey: string;
+  phase: CupPhase;
+  phaseLabel: string;
+  bracketSize: CupBracketSize;
+  entrantCount: number;
+  joined: boolean;
+  canJoin: boolean;
+  windowStartAt: number;
+  windowEndAt: number;
+  champion: CupParticipant | null;
+  yesterdayChampion: {
+    dayKey: string;
+    username: string;
+    isBot: boolean;
+  } | null;
+  grandFinalMatchId: string | null;
+  grandFinalReadyToWatch: boolean;
+};
+
+export type CupTournamentView = {
+  dayKey: string;
+  serverNow: number;
+  phase: CupPhase;
+  phaseLabel: string;
+  bracketSize: CupBracketSize;
+  entrants: CupParticipant[];
+  groups: CupGroup[];
+  playoffMatches: CupMatch[];
+  windows: CupWindowScheduleItem[];
+  joined: boolean;
+  canJoin: boolean;
+  viewerActiveMatch: CupMatch | null;
+  viewerEliminated: boolean;
+  champion: CupParticipant | null;
+  yesterdayChampion: {
+    dayKey: string;
+    username: string;
+    isBot: boolean;
+  } | null;
+  grandFinalReadyToWatch: boolean;
+  grandFinalMatchId: string | null;
+};
+
+export type CupStartMatchResponse = {
+  cupDayKey: string;
+  match: CupMatch;
+  role: 'p1' | 'p2';
+  opponent: CupParticipant;
+  againstPacer: boolean;
+  roundsData: Array<{
+    roundNumber: number;
+    sequence: string[];
+    ghost: GhostRun;
+  }>;
+  limitMs: number;
+  seriesFormat: 3 | 5;
+};
+
+export type CupFinishMatchRequest = {
+  dayKey: string;
+  matchId: string;
+  rounds: Array<{
+    roundNumber: number;
+    keyLog: KeyLogEntry[];
+    falseStarted: boolean;
+    timedOut: boolean;
+  }>;
+};
+
+export type CupFinishMatchResponse = {
+  cup: CupTournamentView;
+  match: CupMatch;
+  playedFirst: boolean;
+  seriesWon: boolean | null;
+  isChampion: boolean;
+  botTookCup: boolean;
+};
+
 export type InitPayload = {
   loggedIn: boolean;
   serverNow: number;
@@ -253,6 +447,7 @@ export type InitPayload = {
   profile: PlayerProfile | null;
   soloStatus: SoloStatus;
   duelStatus: DuelDailyStatus;
+  cupSummary: CupSummary;
   boards: Record<BoardTabId, LeaderboardResponse>;
 };
 

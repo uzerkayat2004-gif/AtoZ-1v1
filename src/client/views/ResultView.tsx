@@ -20,6 +20,7 @@ import { formatPlacementLabel, getTierInfo, isPlaced } from '../../shared/elo';
 import { analyzeKeyLogHeatmap } from '../../shared/ghosts';
 import type {
   AudioProfile,
+  CupFinishMatchResponse,
   KeyLogEntry,
   MatchEmote,
   MatchState,
@@ -75,10 +76,23 @@ export type DojoResultPayload = {
   avgAccuracyPct: number;
 };
 
+export type CupResultPayload = {
+  kind: 'cup';
+  response: CupFinishMatchResponse;
+  viewer: PlayerProfile;
+  postNumber: number;
+  subredditName?: string | null | undefined;
+  bestSplitMs: number;
+  avgAccuracyPct: number;
+  lastRoundSequence?: string[] | undefined;
+  lastRoundKeyLog?: KeyLogEntry[] | undefined;
+};
+
 export type AnyResultPayload =
   | SoloResultPayload
   | MatchResultPayload
-  | DojoResultPayload;
+  | DojoResultPayload
+  | CupResultPayload;
 
 type ResultViewProps = {
   result: AnyResultPayload;
@@ -189,6 +203,32 @@ export function ResultView({
           wonDuel: result.won,
           lostToBot: !result.won,
         },
+        gapMs: 300,
+        resumeLobbyAfter: true,
+      });
+    } else if (result.kind === 'cup') {
+      const { response, viewer } = result;
+      const m = response.match;
+      const opp = m.p1?.userId === viewer.userId ? m.p2 : m.p1;
+      const sting =
+        audioProfile === 'mute'
+          ? null
+          : response.botTookCup || response.seriesWon === false
+            ? 'lose'
+            : response.isChampion
+              ? 'pb'
+              : 'win';
+      void soundEngine.playResultAudioSequence({
+        sting,
+        voice: response.botTookCup
+          ? { lostToBot: true }
+          : response.isChampion
+            ? { tookRank1: true }
+            : response.seriesWon === true
+              ? { wonDuel: true }
+              : response.seriesWon === false
+                ? { lostToBot: Boolean(opp?.isBot), lostToHuman: !opp?.isBot }
+                : { isNewPb: false },
         gapMs: 300,
         resumeLobbyAfter: true,
       });
@@ -611,6 +651,129 @@ export function ResultView({
             </div>
           </div>
         </div>
+      </div>
+    );
+  }
+
+  if (result.kind === 'cup') {
+    const { response, viewer, postNumber, subredditName, bestSplitMs, avgAccuracyPct } = result;
+    const cm = response.match;
+    const opp = cm.p1?.userId === viewer.userId ? cm.p2 : cm.p1;
+    const myScore = cm.scores[viewer.userId] ?? 0;
+    const oppScore = opp ? (cm.scores[opp.userId] ?? 0) : 0;
+
+    const handleShareCupCard = async () => {
+      await runShareCardAction({
+        variant: response.isChampion ? 'cup' : 'match',
+        username: viewer.username,
+        snoovatarUrl: viewer.snoovatarUrl,
+        countryCode: viewer.countryCode,
+        challengeName: response.isChampion
+          ? 'Daily Cup Champion'
+          : `${cm.roundLabel} · Daily Cup`,
+        timeMs: bestSplitMs > 0 ? bestSplitMs : null,
+        accuracyPct: avgAccuracyPct,
+        streak: viewer.streak,
+        cupWinsCount: response.isChampion ? (viewer.cupWins ?? 0) + 1 : viewer.cupWins,
+        won: response.seriesWon ?? true,
+        selfScore: myScore,
+        oppScore,
+        opponent:
+          !response.isChampion && opp
+            ? {
+                username: opp.username,
+                snoovatarUrl: opp.snoovatarUrl,
+                countryCode: opp.countryCode,
+                isBot: opp.isBot,
+              }
+            : undefined,
+        postNumber,
+        subredditName,
+        theme,
+      });
+    };
+
+    return (
+      <div className="mx-auto flex min-h-dvh w-full max-w-md items-center justify-center p-3 sm:p-5">
+        <div className="glass-bezel w-full">
+          <div className="glass-chamber dot-matrix space-y-4 p-5 text-center sm:p-6">
+            <div className="space-y-1">
+              <div
+                className={`inline-flex items-center gap-1.5 font-mono text-xs font-extrabold uppercase tracking-wider ${
+                  response.botTookCup
+                    ? 'text-danger'
+                    : response.isChampion
+                      ? 'text-amber-500'
+                      : response.seriesWon === false
+                        ? 'text-danger'
+                        : 'text-win'
+                }`}
+              >
+                {response.isChampion && <Crown className="h-4 w-4 text-amber-500" />}
+                {response.isChampion
+                  ? '🏆 Daily Cup Champion!'
+                  : response.botTookCup
+                    ? 'The bots took the Cup today'
+                    : response.playedFirst
+                      ? 'Ghost Set · Waiting on Opponent'
+                      : response.seriesWon
+                        ? `Advanced! (${myScore}–${oppScore})`
+                        : `Eliminated (${myScore}–${oppScore})`}
+              </div>
+              <h1 className="text-xl font-extrabold text-ink">{cm.roundLabel}</h1>
+              {response.isChampion && (
+                <p className="text-xs font-bold text-amber-500">
+                  +1 Cup Win &amp; 🏆 Cup Champ Flair unlocked (24h)
+                </p>
+              )}
+              {response.botTookCup && (
+                <p className="text-xs font-semibold text-ink-2">
+                  The bots took the Cup today — no human Champion crowned.
+                </p>
+              )}
+            </div>
+
+            <div className="subtile grid grid-cols-2 gap-2 rounded-2xl p-3">
+              <div>
+                <div className="text-[11px] font-bold uppercase text-ink-3">Best Split</div>
+                <div className="font-mono text-lg font-extrabold text-ink">
+                  {bestSplitMs > 0 ? formatMs(bestSplitMs) : '--'}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] font-bold uppercase text-ink-3">Accuracy</div>
+                <div className="font-mono text-lg font-extrabold text-ink">
+                  {avgAccuracyPct}%
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                disabled={copyingCard}
+                onClick={() => void handleShareCupCard()}
+                className="btn btn-primary w-full"
+              >
+                <ImageIcon className="h-4 w-4" />
+                {response.isChampion ? 'Share Champion Card (1080×1920)' : 'Share Card'}
+              </button>
+              <button type="button" onClick={onBackHome} className="btn btn-secondary w-full">
+                <Trophy className="h-4 w-4" />
+                Back to Cup Bracket
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <ShareCardModal
+          open={shareModalOpen}
+          previewUrl={sharePreviewUrl}
+          statusMessage={cardCopyMsg}
+          copying={copyingCard}
+          onCopyAgain={() => void handleShareCupCard()}
+          onClose={() => setShareModalOpen(false)}
+        />
       </div>
     );
   }

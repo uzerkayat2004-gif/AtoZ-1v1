@@ -43,6 +43,10 @@ export const REDIS_KEYS = {
   duelStreak: (dayKey: string, userId: string) => `duel:streak:${dayKey}:${userId}`,
   winsDay: (dayKey: string) => `wins:day:${dayKey}`,
   winsMonth: (monthKey: string) => `wins:month:${monthKey}`,
+  lbCupWins: 'lb:cup:wins',
+  cupState: (dayKey: string) => `cup:state:${dayKey}`,
+  cupLock: (dayKey: string) => `cup:lock:${dayKey}`,
+  cupYesterdayChamp: (dayKey: string) => `cup:champ:${dayKey}`,
   lbRating: 'lb:rating',
   rankWorld: 'rank:world',
   rankCont: (contCode: string) => `rank:cont:${contCode.toUpperCase()}`,
@@ -209,6 +213,15 @@ export async function getProfile(
     streak: parseIntOrDefault(raw['streak'], 0),
     bestStreak: parseIntOrDefault(raw['bestStreak'], 0),
     lastStreakDay: raw['lastStreakDay'] ? raw['lastStreakDay'] : null,
+    cupWins: parseIntOrDefault(raw['cupWins'], 0),
+    challengeMakerCount: parseIntOrDefault(raw['challengeMakerCount'], 0),
+    twistStreak: parseIntOrDefault(raw['twistStreak'], 0),
+    bestTwistStreak: parseIntOrDefault(raw['bestTwistStreak'], 0),
+    lastTwistStreakDay: raw['lastTwistStreakDay'] ? raw['lastTwistStreakDay'] : null,
+    bossesBeaten: parseIntOrDefault(raw['bossesBeaten'], 0),
+    bossBadges: raw['bossBadges'] ? (JSON.parse(raw['bossBadges']) as string[]) : [],
+    showRankFlair: raw['showRankFlair'] !== '0',
+    cupChampUntil: parseIntOrDefault(raw['cupChampUntil'], 0),
     letterStats: parseLetterStats(raw['letterStats']),
     createdAt: parseIntOrDefault(raw['createdAt'], Date.now()),
   };
@@ -243,6 +256,15 @@ export async function getOrCreateProfile(params: {
       streak: 0,
       bestStreak: 0,
       lastStreakDay: null,
+      cupWins: 0,
+      challengeMakerCount: 0,
+      twistStreak: 0,
+      bestTwistStreak: 0,
+      lastTwistStreakDay: null,
+      bossesBeaten: 0,
+      bossBadges: [],
+      showRankFlair: true,
+      cupChampUntil: 0,
       letterStats: {},
       createdAt: nowMs,
     };
@@ -265,6 +287,15 @@ export async function getOrCreateProfile(params: {
       streak: '0',
       bestStreak: '0',
       lastStreakDay: '',
+      cupWins: '0',
+      challengeMakerCount: '0',
+      twistStreak: '0',
+      bestTwistStreak: '0',
+      lastTwistStreakDay: '',
+      bossesBeaten: '0',
+      bossBadges: '[]',
+      showRankFlair: '1',
+      cupChampUntil: '0',
       letterStats: '{}',
       createdAt: String(nowMs),
     });
@@ -1054,6 +1085,8 @@ function getBoardConfig(
       return { key: REDIS_KEYS.winsDay(dayKey), reverse: true };
     case 'wins-month':
       return { key: REDIS_KEYS.winsMonth(monthKey), reverse: true };
+    case 'cup-wins':
+      return { key: REDIS_KEYS.lbCupWins, reverse: true };
     case 'ranked': {
       if (scope === 'continent' && filterCode) {
         return { key: REDIS_KEYS.rankCont(filterCode), reverse: true };
@@ -1116,8 +1149,8 @@ function formatBoardValue(tab: BoardTabId, rawScore: number): string {
     }
     return formatMs(intScore);
   }
-  if (tab === 'wins-today' || tab === 'wins-month') {
-    return `${intScore} win${intScore === 1 ? '' : 's'}`;
+  if (tab === 'wins-today' || tab === 'wins-month' || tab === 'cup-wins') {
+    return `${intScore} ${tab === 'cup-wins' ? 'cup' : 'win'}${intScore === 1 ? '' : 's'}`;
   }
   return `${intScore} Elo`;
 }
@@ -1241,16 +1274,30 @@ export async function fetchBoard(
   };
 }
 
+export async function incrementCupChampionWin(
+  userId: string,
+  nowMs: number = Date.now()
+): Promise<number> {
+  const newTotal = await redis.hIncrBy(REDIS_KEYS.profile(userId), 'cupWins', 1);
+  const expiresAt = nowMs + 86_400_000;
+  await Promise.all([
+    redis.hSet(REDIS_KEYS.profile(userId), { cupChampUntil: String(expiresAt) }),
+    redis.zAdd(REDIS_KEYS.lbCupWins, { member: userId, score: newTotal }),
+  ]);
+  return newTotal;
+}
+
 export async function fetchAllBoards(
   currentUserId: string | null,
   dayKey: string,
   monthKey: string
 ): Promise<Record<BoardTabId, LeaderboardResponse>> {
-  const [todaySolo, today1v1, winsToday, winsMonth, ranked, sprint] = await Promise.all([
+  const [todaySolo, today1v1, winsToday, winsMonth, cupWins, ranked, sprint] = await Promise.all([
     fetchBoard('today-solo', currentUserId, dayKey, monthKey),
     fetchBoard('today-1v1', currentUserId, dayKey, monthKey),
     fetchBoard('wins-today', currentUserId, dayKey, monthKey),
     fetchBoard('wins-month', currentUserId, dayKey, monthKey),
+    fetchBoard('cup-wins', currentUserId, dayKey, monthKey),
     fetchBoard('ranked', currentUserId, dayKey, monthKey),
     fetchBoard('sprint', currentUserId, dayKey, monthKey),
   ]);
@@ -1260,6 +1307,7 @@ export async function fetchAllBoards(
     'today-1v1': today1v1,
     'wins-today': winsToday,
     'wins-month': winsMonth,
+    'cup-wins': cupWins,
     ranked,
     sprint,
   };

@@ -2,6 +2,8 @@ import { Hono } from 'hono';
 import { serve } from '@hono/node-server';
 import type { UiResponse } from '@devvit/web/shared';
 import { type TaskResponse, context, createServer, getServerPort } from '@devvit/web/server';
+import { getUtcDayKey, getYesterdayDayKey } from '../shared/calendar';
+import { syncCupStateForDay } from './core/cupEngine';
 import { ensureTodaysDailyPost } from './core/post';
 import { applyRankedDecaySweep } from './core/redisStore';
 import { api } from './routes/api';
@@ -28,7 +30,13 @@ internal.post('/daily-post', async (c) => {
   }
 
   try {
+    const nowMs = Date.now();
+    const todayKey = getUtcDayKey(nowMs);
+    await syncCupStateForDay(getYesterdayDayKey(todayKey), nowMs).catch((err) => {
+      console.warn('[cup] Yesterday cup finalization error:', err);
+    });
     const result = await ensureTodaysDailyPost();
+    await syncCupStateForDay(result.dayKey, nowMs).catch(() => undefined);
     await applyRankedDecaySweep().catch(() => 0);
     if (isSchedulerTask) {
       return c.json<TaskResponse>({}, 200);
@@ -53,6 +61,22 @@ internal.post('/daily-post', async (c) => {
       return c.json<TaskResponse>({}, 500);
     }
     return c.json<UiResponse>({ showToast: 'Failed to create today’s daily post.' }, 400);
+  }
+});
+
+/**
+ * Scheduled Daily Cup round window advancement (+6h/+12h/+16h/+20h UTC):
+ * resolves no-show forfeits and advances players through GSL groups and playoffs.
+ */
+internal.post('/cup-advance', async (c) => {
+  try {
+    const nowMs = Date.now();
+    const todayKey = getUtcDayKey(nowMs);
+    await syncCupStateForDay(todayKey, nowMs);
+    return c.json<TaskResponse>({}, 200);
+  } catch (error) {
+    console.error('[cup] Error in /internal/cup-advance:', error);
+    return c.json<TaskResponse>({}, 500);
   }
 });
 

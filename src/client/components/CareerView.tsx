@@ -213,13 +213,13 @@ export function CareerView({
         <div className="card rounded-2xl p-3.5">
           <div className="flex items-center gap-1.5 text-[11px] font-bold text-ink-3">
             <Trophy className="h-3.5 w-3.5 text-amber-500" />
-            Today&apos;s Solo
+            Cup Trophies
           </div>
           <div className="mt-1 font-mono text-xl font-extrabold text-ink">
-            {soloStatus.officialTimeMs ? formatMs(soloStatus.officialTimeMs) : '—'}
+            🏆 {profile.cupWins ?? 0}
           </div>
           <div className="text-[11px] font-semibold text-ink-2">
-            {soloStatus.rank ? `Rank #${soloStatus.rank}` : 'Not raced yet'}
+            {soloStatus.rank ? `Today Solo #${soloStatus.rank}` : 'Daily Cup Wins'}
           </div>
         </div>
       </div>

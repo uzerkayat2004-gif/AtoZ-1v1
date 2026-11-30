@@ -1,6 +1,7 @@
 import { context, reddit, redis } from '@devvit/web/server';
 import { isT3 } from '@devvit/shared-types/tid.js';
 import { BOARD_CONFIG } from '../../shared/config';
+import { canReceiveCupChampionRewards } from '../../shared/cup';
 import { formatMs } from '../../shared/typingEngine';
 import { REDIS_KEYS, getOrCreateProfile, getProfile } from './redisStore';
 
@@ -293,4 +294,41 @@ export async function submitDailyShareComment(params: {
     runAs: 'APP',
   });
   return { postedAs: 'APP', commentText: appText };
+}
+
+/**
+ * Awards 24h "🏆 Cup Champ" flair exclusively to a human Cup Champion.
+ * Never grants flair to a bot and safely skips if subreddit flair permission is absent.
+ */
+export async function awardCupChampionFlair(params: {
+  userId: string;
+  username: string;
+  isBot: boolean;
+}): Promise<boolean> {
+  if (!canReceiveCupChampionRewards({ isBot: params.isBot })) {
+    return false;
+  }
+  const subredditName = context.subredditName;
+  if (!subredditName) return false;
+  const profile = await getProfile(params.userId);
+  if (profile?.showRankFlair === false) {
+    return false;
+  }
+
+  try {
+    await reddit.setUserFlair({
+      subredditName,
+      username: params.username,
+      text: '🏆 Cup Champ',
+      backgroundColor: '#F59E0B',
+      textColor: 'dark',
+    });
+    await redis.set(REDIS_KEYS.appFlair(params.userId), '🏆 Cup Champ', {
+      expiration: new Date(Date.now() + 86_400_000),
+    });
+    return true;
+  } catch (err) {
+    console.warn(`[flair] Skipping Cup Champ flair for u/${params.username}:`, err);
+    return false;
+  }
 }

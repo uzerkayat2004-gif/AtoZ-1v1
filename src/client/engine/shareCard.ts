@@ -11,7 +11,7 @@ export type ShareCardOpponent = {
 };
 
 export type ShareCardParams = {
-  variant?: 'solo' | 'match' | undefined;
+  variant?: 'solo' | 'match' | 'cup' | 'twist' | undefined;
   username: string;
   snoovatarUrl?: string | null | undefined;
   countryCode?: string | undefined;
@@ -21,6 +21,9 @@ export type ShareCardParams = {
   rankToday?: number | null | undefined;
   totalPlayers?: number | undefined;
   streak: number;
+  cupWinsCount?: number | undefined;
+  bossName?: string | undefined;
+  beatBoss?: boolean | undefined;
   ghostsBeaten?: number | undefined;
   ghostsTotal?: number | undefined;
   letterAvgMs?: Record<string, number> | undefined;
@@ -195,6 +198,15 @@ function drawWrappedCenterText(
 
 function pickCardTagline(params: ShareCardParams): string {
   if (params.customLine) return params.customLine;
+  if (params.variant === 'cup') {
+    return 'Daily Cup Champion. Built different.';
+  }
+  if (params.variant === 'twist') {
+    if (params.beatBoss && params.bossName) {
+      return `Defeated ${params.bossName} on today’s Twist.`;
+    }
+    return `Raced ${params.challengeName} on AtoZ.`;
+  }
   if (params.variant === 'match') {
     if (params.won) return 'Too fast. Rematch if you dare.';
     return 'Run it back — nobody keeps my crown.';
@@ -390,7 +402,18 @@ export async function renderShareCardBlob(params: ShareCardParams): Promise<Blob
     yCursor = labelY + 64;
   } else {
     const avatarY = yCursor + 84;
-    drawAvatarCircle(ctx, selfAvatarImg, cx, avatarY, 164, accent, false);
+    if (params.variant === 'cup') {
+      drawCrown(ctx, cx, yCursor - 2, 54, goldCol);
+    }
+    drawAvatarCircle(
+      ctx,
+      selfAvatarImg,
+      cx,
+      avatarY,
+      164,
+      params.variant === 'cup' ? goldCol : accent,
+      false
+    );
 
     const handle = `u/${params.username}`;
     ctx.font = '800 38px "Outfit", system-ui, sans-serif';
@@ -433,9 +456,19 @@ export async function renderShareCardBlob(params: ShareCardParams): Promise<Blob
   ctx.font = `800 ${heroValue.length > 8 ? 88 : 118}px "Geist Mono", monospace`;
   ctx.fillText(heroValue, cx, yCursor + 150);
 
-  // Rank Badge OR Ranked 1v1 Elo Delta directly anchored below Hero
+  // Rank Badge OR Cup Champion OR Ranked 1v1 Elo Delta directly anchored below Hero
   let badgeShown = false;
-  if (isMatchVariant && params.isRanked && params.eloDelta !== undefined && params.eloAfter !== undefined) {
+  if (params.variant === 'cup') {
+    badgeShown = true;
+    const cupLabel = 'DAILY CUP CHAMPION';
+    ctx.font = '800 28px "Geist Mono", monospace';
+    const rw = ctx.measureText(cupLabel).width + 54;
+    drawRoundedRect(ctx, cx - rw / 2, yCursor + 178, rw, 48, 24);
+    ctx.fillStyle = goldCol;
+    ctx.fill();
+    ctx.fillStyle = '#1C130C';
+    ctx.fillText(cupLabel, cx, yCursor + 211);
+  } else if (isMatchVariant && params.isRanked && params.eloDelta !== undefined && params.eloAfter !== undefined) {
     badgeShown = true;
     const matchesPlayed = params.rankedMatchesPlayed ?? 5;
     const tierStr = isPlaced(matchesPlayed)
@@ -465,6 +498,12 @@ export async function renderShareCardBlob(params: ShareCardParams): Promise<Blob
 
   // 5. Row of up to 3 dynamic stat chips (hide any chip without a value — NEVER render "—")
   const chips: Array<{ label: string; value: string }> = [];
+  if (params.cupWinsCount !== undefined && params.cupWinsCount > 0) {
+    chips.push({ label: 'CUP WINS', value: `🏆 ${params.cupWinsCount}` });
+  }
+  if (params.bossName) {
+    chips.push({ label: 'BOSS', value: params.beatBoss ? 'DEFEATED' : params.bossName });
+  }
   if (params.streak > 0) {
     chips.push({ label: 'STREAK', value: `${params.streak}d` });
   }

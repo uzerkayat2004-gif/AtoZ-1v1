@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { context, requestExpandedMode } from '@devvit/web/client';
 import { Clock, Crown, Flame, Play, Swords, Trophy } from 'lucide-react';
 import { formatUtcResetCountdown, getDailyMetadata, getUtcDayKey } from '../shared/calendar';
+import { formatRemainingTimeShort } from '../shared/cup';
 import {
   buildFeedPreviewGhosts,
   mergeLeaderboardWithStoredGhosts,
@@ -47,7 +48,11 @@ function resolveContextUsername(): string | null {
   }
 }
 
-function setLaunchIntent(intent: { tab: 'today' | '1v1'; autoStartSolo?: boolean }) {
+function setLaunchIntent(intent: {
+  tab: 'today' | '1v1' | 'cup';
+  autoStartSolo?: boolean | undefined;
+  cupAction?: 'join' | 'watch-final' | undefined;
+}) {
   try {
     window.localStorage.setItem('atoz:ui:launchIntent', JSON.stringify(intent));
   } catch {
@@ -210,6 +215,42 @@ export function Splash() {
         <div className="mt-0.5 text-[10px] font-bold leading-snug text-ink-3">
           ⚔️ 1v1 today: {duelHookText}
         </div>
+        {init?.cupSummary && !isPastPost && (
+          <div className="mt-1 flex flex-wrap items-center justify-between gap-1.5 border-t border-line/70 pt-1 text-[10px]">
+            <button
+              type="button"
+              onClick={(e) => {
+                setLaunchIntent({
+                  tab: 'cup',
+                  cupAction: init.cupSummary.grandFinalReadyToWatch
+                    ? 'watch-final'
+                    : init.cupSummary.canJoin && !init.cupSummary.joined
+                      ? 'join'
+                      : undefined,
+                });
+                requestExpandedMode(e.nativeEvent, 'game');
+              }}
+              className="inline-flex cursor-pointer items-center gap-1 font-mono font-extrabold text-amber-600 hover:underline dark:text-amber-300"
+            >
+              <span>
+                🏆 Daily Cup:{' '}
+                {init.cupSummary.grandFinalReadyToWatch
+                  ? 'Watch the Grand Final'
+                  : init.cupSummary.canJoin && !init.cupSummary.joined
+                    ? `Join now · ${formatRemainingTimeShort(init.cupSummary.windowEndAt - nowMs)}`
+                    : `${init.cupSummary.phaseLabel} · ${formatRemainingTimeShort(init.cupSummary.windowEndAt - nowMs)}`}
+              </span>
+            </button>
+            {init.cupSummary.yesterdayChampion && (
+              <span className="truncate font-mono font-semibold text-ink-3">
+                Yesterday&apos;s champ:{' '}
+                {init.cupSummary.yesterdayChampion.isBot
+                  ? init.cupSummary.yesterdayChampion.username
+                  : `u/${init.cupSummary.yesterdayChampion.username}`}
+              </span>
+            )}
+          </div>
+        )}
       </div>
 
       {/* King of the Post + #2/#3 */}

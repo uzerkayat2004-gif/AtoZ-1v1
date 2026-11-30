@@ -224,7 +224,7 @@ export function BoardsView({
 }: BoardsViewProps) {
   const [topTab, setTopTab] = useState<TopTab>(initialTab);
   const [dailySub, setDailySub] = useState<'today-solo' | 'today-1v1'>('today-solo');
-  const [recordsSub, setRecordsSub] = useState<'sprint' | 'wins'>('sprint');
+  const [recordsSub, setRecordsSub] = useState<'sprint' | 'wins' | 'cup-wins'>('sprint');
   const [winsWindow, setWinsWindow] = useState<'wins-today' | 'wins-month'>('wins-today');
 
   const userCountry = getCountryByCode(profile?.countryCode);
@@ -288,7 +288,9 @@ export function BoardsView({
           : scopedRanked ?? boards.ranked
         : recordsSub === 'sprint'
           ? boards.sprint
-          : boards[winsWindow];
+          : recordsSub === 'cup-wins'
+            ? boards['cup-wins']
+            : boards[winsWindow];
 
   const isRankedTab = topTab === 'ranked';
   const currentUserInVisibleList = Boolean(
@@ -414,11 +416,11 @@ export function BoardsView({
       {/* Records Sub-Toggles */}
       {topTab === 'records' && (
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="inline-grid grid-cols-2 gap-1 rounded-xl border border-line bg-white/70 p-1 dark:bg-[#1A1917]">
+          <div className="inline-grid grid-cols-3 gap-1 rounded-xl border border-line bg-white/70 p-1 dark:bg-[#1A1917]">
             <button
               type="button"
               onClick={() => setRecordsSub('sprint')}
-              className={`cursor-pointer rounded-lg px-3 py-1 text-xs font-bold transition ${
+              className={`cursor-pointer rounded-lg px-2.5 py-1 text-xs font-bold transition ${
                 recordsSub === 'sprint'
                   ? 'bg-accent text-[var(--color-accent-ink)]'
                   : 'text-ink-2 hover:text-ink'
@@ -429,13 +431,24 @@ export function BoardsView({
             <button
               type="button"
               onClick={() => setRecordsSub('wins')}
-              className={`cursor-pointer rounded-lg px-3 py-1 text-xs font-bold transition ${
+              className={`cursor-pointer rounded-lg px-2.5 py-1 text-xs font-bold transition ${
                 recordsSub === 'wins'
                   ? 'bg-accent text-[var(--color-accent-ink)]'
                   : 'text-ink-2 hover:text-ink'
               }`}
             >
               Most Wins
+            </button>
+            <button
+              type="button"
+              onClick={() => setRecordsSub('cup-wins')}
+              className={`cursor-pointer rounded-lg px-2.5 py-1 text-xs font-bold transition ${
+                recordsSub === 'cup-wins'
+                  ? 'bg-accent text-[var(--color-accent-ink)]'
+                  : 'text-ink-2 hover:text-ink'
+              }`}
+            >
+              Cup Wins
             </button>
           </div>
 

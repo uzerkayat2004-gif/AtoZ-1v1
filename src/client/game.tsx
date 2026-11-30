@@ -13,6 +13,9 @@ import { isT3 } from '@devvit/shared-types/tid.js';
 import { Loader2, MessageSquareQuote, RefreshCw } from 'lucide-react';
 import type {
   BotPreset,
+  CupFinishMatchResponse,
+  CupMatch,
+  CupTournamentView,
   InitPayload,
   KeyLogEntry,
   MatchState,
@@ -41,8 +44,9 @@ type ScreenState =
   | { kind: 'result'; payload: AnyResultPayload };
 
 type LaunchIntent = {
-  tab?: 'today' | '1v1';
+  tab?: 'today' | '1v1' | 'cup';
   autoStartSolo?: boolean;
+  cupAction?: 'join' | 'watch-final';
 };
 
 function consumeLaunchIntent(): LaunchIntent | null {
@@ -94,9 +98,17 @@ export function App() {
 
   const [initialLaunchIntent] = useState<LaunchIntent | null>(() => consumeLaunchIntent());
   const [homeTab, setHomeTab] = useState<ShellNavTab>(() =>
-    initialLaunchIntent?.tab === '1v1' ? '1v1' : 'today'
+    initialLaunchIntent?.tab === '1v1'
+      ? '1v1'
+      : initialLaunchIntent?.tab === 'cup'
+        ? 'cup'
+        : 'today'
   );
   const [init, setInit] = useState<InitPayload | null>(null);
+  const [cup, setCup] = useState<CupTournamentView | null>(null);
+  const [cupLoading, setCupLoading] = useState(false);
+  const [cupJoining, setCupJoining] = useState(false);
+  const [cupStartingMatch, setCupStartingMatch] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [screen, setScreen] = useState<ScreenState>({ kind: 'home' });
@@ -138,12 +150,26 @@ export function App() {
 
   const autoLaunchRanRef = useRef(false);
 
+  const refreshCup = useCallback(async (dayKey?: string) => {
+    setCupLoading(true);
+    try {
+      const view = await apiClient.getCupState(dayKey);
+      setCup(view);
+      return view;
+    } catch {
+      return null;
+    } finally {
+      setCupLoading(false);
+    }
+  }, []);
+
   const refreshInit = useCallback(async () => {
     try {
       await syncServerClock();
       const data = await apiClient.getInit();
       setLoadError(null);
       setInit(data);
+      void refreshCup(data.postDayKey);
       return data;
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Unable to connect to game server.');
@@ -151,7 +177,7 @@ export function App() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [refreshCup]);
 
   const handleRequireLogin = useCallback(() => {
     try {
@@ -183,6 +209,24 @@ export function App() {
         if (!active) return;
         setLoadError(null);
         setInit(data);
+        void refreshCup(data.postDayKey).then((cupView) => {
+          if (
+            active &&
+            initialLaunchIntent?.cupAction === 'join' &&
+            data.profile &&
+            cupView?.canJoin &&
+            !cupView.joined &&
+            !autoLaunchRanRef.current
+          ) {
+            autoLaunchRanRef.current = true;
+            void apiClient.joinCup(data.postDayKey).then((joinedView) => {
+              if (active) {
+                setCup(joinedView);
+                showToast({ appearance: 'success', text: "Joined today's Daily Cup!" });
+              }
+            }).catch(() => undefined);
+          }
+        });
         if (
           initialLaunchIntent?.autoStartSolo &&
           !data.isPastDayPost &&
@@ -217,7 +261,7 @@ export function App() {
     return () => {
       active = false;
     };
-  }, [handleRequireLogin, initialLaunchIntent?.autoStartSolo]);
+  }, [handleRequireLogin, initialLaunchIntent?.autoStartSolo, initialLaunchIntent?.cupAction, refreshCup]);
 
   useEffect(() => {
     const onFocus = () => {
@@ -363,6 +407,78 @@ export function App() {
     [init?.profile]
   );
 
+  const handleJoinCup = useCallback(async () => {
+    if (!init?.profile) {
+      handleRequireLogin();
+      return;
+    }
+    setCupJoining(true);
+    try {
+      const view = await apiClient.joinCup(init.postDayKey);
+      setCup(view);
+      showToast({ appearance: 'success', text: "Joined today's Daily Cup!" });
+      void refreshInit();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to join Daily Cup.');
+    } finally {
+      setCupJoining(false);
+    }
+  }, [handleRequireLogin, init, refreshInit]);
+
+  const handlePlayCupMatch = useCallback(
+    async (match: CupMatch) => {
+      if (!init?.profile) {
+        handleRequireLogin();
+        return;
+      }
+      setCupStartingMatch(true);
+      try {
+        await syncServerClock();
+        const cupSession = await apiClient.startCupMatch(match.matchId, init.postDayKey);
+        setScreen({
+          kind: 'arena',
+          session: { kind: 'cup-match', cupSession, viewer: init.profile },
+        });
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Unable to start Cup match.');
+      } finally {
+        setCupStartingMatch(false);
+      }
+    },
+    [handleRequireLogin, init]
+  );
+
+  const handleCupComplete = useCallback(
+    (
+      res: CupFinishMatchResponse,
+      summary: {
+        bestSplitMs: number;
+        avgAccuracyPct: number;
+        lastRoundSequence: string[];
+        lastRoundKeyLog: KeyLogEntry[];
+      }
+    ) => {
+      setCup(res.cup);
+      setResultSeq((s) => s + 1);
+      setScreen({
+        kind: 'result',
+        payload: {
+          kind: 'cup',
+          response: res,
+          viewer: init?.profile ?? createGuestProfile(),
+          postNumber: init?.postNumber ?? 1,
+          subredditName: init?.subredditName ?? null,
+          bestSplitMs: summary.bestSplitMs,
+          avgAccuracyPct: summary.avgAccuracyPct,
+          lastRoundSequence: summary.lastRoundSequence,
+          lastRoundKeyLog: summary.lastRoundKeyLog,
+        },
+      });
+      void refreshInit();
+    },
+    [init?.postNumber, init?.profile, init?.subredditName, refreshInit]
+  );
+
   const handleRefreshBoards = useCallback(async () => {
     if (!init) return;
     setRefreshingBoards(true);
@@ -475,14 +591,24 @@ export function App() {
         {screen.kind === 'home' && (
           <HomeView
             init={init}
+            cup={cup}
+            cupLoading={cupLoading}
+            cupJoining={cupJoining}
+            cupStartingMatch={cupStartingMatch}
             activeTab={homeTab}
-            onSelectTab={setHomeTab}
+            onSelectTab={(t) => {
+              setHomeTab(t);
+              if (t === 'cup') void refreshCup(init.postDayKey);
+            }}
             theme={theme}
             onToggleTheme={toggleTheme}
             onOpenSettings={() => setSettingsOpen(true)}
             onOpenCountryPicker={() => setCountryPickerOpen(true)}
             onRefreshBoards={() => void handleRefreshBoards()}
             refreshingBoards={refreshingBoards}
+            onRefreshCup={() => void refreshCup(init.postDayKey)}
+            onJoinCup={() => void handleJoinCup()}
+            onPlayCupMatch={(m) => void handlePlayCupMatch(m)}
             onStartSoloDaily={() => void launchSoloRace('solo-daily')}
             onStartDuelDaily={() => setActiveQueue('duel-daily')}
             onStartRanked={handleStartRanked}
@@ -518,6 +644,7 @@ export function App() {
                 },
               });
             }}
+            onCupComplete={handleCupComplete}
             onExitArena={() => {
               setScreen({ kind: 'home' });
               void refreshInit();
@@ -541,6 +668,9 @@ export function App() {
                 } else {
                   setScreen({ kind: 'home' });
                 }
+              } else if (screen.payload.kind === 'cup') {
+                setHomeTab('cup');
+                setScreen({ kind: 'home' });
               } else {
                 const mode = screen.payload.match.mode;
                 if (mode === 'duel-daily') setActiveQueue('duel-daily');
@@ -569,6 +699,9 @@ export function App() {
               void handleRefreshBoards();
             }}
             onBackHome={() => {
+              if (screen.payload.kind === 'cup') {
+                setHomeTab('cup');
+              }
               setScreen({ kind: 'home' });
               void refreshInit();
             }}

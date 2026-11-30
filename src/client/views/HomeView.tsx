@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  BarChart3,
   Bot,
   CalendarDays,
   CheckCircle2,
@@ -10,6 +11,7 @@ import {
   Gamepad2,
   LogIn,
   Moon,
+  Play,
   Settings,
   Shield,
   Sun,
@@ -21,6 +23,7 @@ import {
 } from 'lucide-react';
 import { BOT_PRESETS } from '../../shared/bots';
 import { formatUtcResetCountdown } from '../../shared/calendar';
+import { formatRemainingTimeShort } from '../../shared/cup';
 import { getCountryByCode } from '../../shared/countries';
 import { formatPlacementLabel, getTierInfo, isPlaced } from '../../shared/elo';
 import {
@@ -30,6 +33,8 @@ import {
 import { SEQUENCE_LABELS } from '../../shared/sequences';
 import type {
   BotPreset,
+  CupMatch,
+  CupTournamentView,
   InitPayload,
   SequenceMode,
   SeriesFormat,
@@ -39,6 +44,7 @@ import { AvatarCircle } from '../components/AvatarBadge';
 import { BoardsView } from '../components/BoardsView';
 import { CareerView } from '../components/CareerView';
 import { CountryFlag } from '../components/CountryFlag';
+import { CupView } from '../components/CupView';
 import { LiveGhostPreviewStrip } from '../components/LiveGhostPreviewStrip';
 import { Logo } from '../components/Logo';
 import { TierBadge } from '../components/TierBadge';
@@ -46,10 +52,14 @@ import { getServerNowMs } from '../engine/apiClient';
 import { soundEngine } from '../engine/soundEngine';
 import { formatLimitSeconds, formatMs } from '../engine/typingEngine';
 
-export type ShellNavTab = 'today' | '1v1' | 'modes' | 'rankings' | 'career';
+export type ShellNavTab = 'today' | '1v1' | 'cup' | 'modes' | 'rankings' | 'career';
 
 type HomeViewProps = {
   init: InitPayload;
+  cup: CupTournamentView | null;
+  cupLoading: boolean;
+  cupJoining: boolean;
+  cupStartingMatch: boolean;
   activeTab: ShellNavTab;
   onSelectTab: (tab: ShellNavTab) => void;
   theme: ThemeMode;
@@ -58,6 +68,9 @@ type HomeViewProps = {
   onOpenCountryPicker: () => void;
   onRefreshBoards: () => void;
   refreshingBoards: boolean;
+  onRefreshCup: () => void;
+  onJoinCup: () => void;
+  onPlayCupMatch: (match: CupMatch) => void;
   onStartSoloDaily: () => void;
   onStartDuelDaily: () => void;
   onStartRanked: () => void;
@@ -70,13 +83,18 @@ type HomeViewProps = {
 const NAV_ITEMS: Array<{ id: ShellNavTab; label: string; icon: typeof Swords }> = [
   { id: 'today', label: 'Today', icon: CalendarDays },
   { id: '1v1', label: '1v1', icon: Swords },
+  { id: 'cup', label: 'Cup', icon: Trophy },
   { id: 'modes', label: 'Modes', icon: Gamepad2 },
-  { id: 'rankings', label: 'Rankings', icon: Trophy },
+  { id: 'rankings', label: 'Rankings', icon: BarChart3 },
   { id: 'career', label: 'Career', icon: Shield },
 ];
 
 export function HomeView({
   init,
+  cup,
+  cupLoading,
+  cupJoining,
+  cupStartingMatch,
   activeTab,
   onSelectTab,
   theme,
@@ -85,6 +103,9 @@ export function HomeView({
   onOpenCountryPicker,
   onRefreshBoards,
   refreshingBoards,
+  onRefreshCup,
+  onJoinCup,
+  onPlayCupMatch,
   onStartSoloDaily,
   onStartDuelDaily,
   onStartRanked,
@@ -426,6 +447,61 @@ export function HomeView({
                 {!loggedIn ? 'Log in for 1v1' : '1v1 Me'}
                 <ArrowRight className="h-4 w-4" />
               </button>
+            </div>
+
+            {/* Daily Cup Strip + Featured Watch the Grand Final Banner */}
+            <div className="card flex flex-wrap items-center justify-between gap-2.5 rounded-2xl px-3.5 py-2.5">
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex items-center gap-1.5 font-mono text-[11px] font-extrabold text-amber-600 dark:text-amber-300">
+                  <Trophy className="h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    {init.cupSummary.grandFinalReadyToWatch
+                      ? init.cupSummary.champion?.isBot
+                        ? 'Grand Final: The bots took the Cup today'
+                        : `Grand Final: u/${init.cupSummary.champion?.username ?? 'Champion'} won!`
+                      : `Daily Cup: ${init.cupSummary.phaseLabel} · ${formatRemainingTimeShort(init.cupSummary.windowEndAt - nowMs)}`}
+                  </span>
+                </div>
+                {init.cupSummary.yesterdayChampion && (
+                  <div className="font-mono text-[10px] font-semibold text-ink-3">
+                    Yesterday&apos;s champ:{' '}
+                    {init.cupSummary.yesterdayChampion.isBot
+                      ? init.cupSummary.yesterdayChampion.username
+                      : `u/${init.cupSummary.yesterdayChampion.username}`}
+                  </div>
+                )}
+              </div>
+
+              {init.cupSummary.grandFinalReadyToWatch ? (
+                <button
+                  type="button"
+                  onClick={() => switchTab('cup')}
+                  className="btn btn-primary btn-sm shrink-0"
+                >
+                  <Play className="h-3.5 w-3.5 fill-current" />
+                  Watch the Grand Final
+                </button>
+              ) : init.cupSummary.canJoin && !init.cupSummary.joined ? (
+                <button
+                  type="button"
+                  disabled={cupJoining}
+                  onClick={() => {
+                    if (!loggedIn) onRequireLogin();
+                    else onJoinCup();
+                  }}
+                  className="btn btn-primary btn-sm shrink-0"
+                >
+                  {cupJoining ? 'Joining...' : "Join today's Cup"}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => switchTab('cup')}
+                  className="btn btn-secondary btn-sm shrink-0"
+                >
+                  View Cup
+                </button>
+              )}
             </div>
 
             {/* Desktop Lower Fill: Live Ghost Preview + Today's Top 3 (Solo & 1v1) */}
@@ -793,6 +869,25 @@ export function HomeView({
           </div>
         )}
 
+        {/* TAB 3: DAILY CUP */}
+        {activeTab === 'cup' && (
+          <CupView
+            cup={cup}
+            loading={cupLoading}
+            joining={cupJoining}
+            startingMatch={cupStartingMatch}
+            profile={profile}
+            loggedIn={loggedIn}
+            postNumber={daily.postNumber}
+            subredditName={init.subredditName}
+            theme={theme}
+            onRefresh={onRefreshCup}
+            onJoinCup={onJoinCup}
+            onPlayMatch={onPlayCupMatch}
+            onRequireLogin={onRequireLogin}
+          />
+        )}
+
         {/* TAB 4: RANKINGS */}
         {activeTab === 'rankings' && (
           <BoardsView
@@ -836,7 +931,7 @@ export function HomeView({
       </main>
 
       {/* Phone Bottom Tab Bar (< 640px) */}
-      <nav className="glass-dock fixed inset-x-2 bottom-2 z-30 grid grid-cols-5 gap-1 rounded-2xl p-1 sm:hidden">
+      <nav className="glass-dock fixed inset-x-2 bottom-2 z-30 grid grid-cols-6 gap-0.5 rounded-2xl p-1 sm:hidden">
         {NAV_ITEMS.map((item) => {
           const active = activeTab === item.id;
           const Icon = item.icon;
@@ -845,7 +940,7 @@ export function HomeView({
               key={item.id}
               type="button"
               onClick={() => switchTab(item.id)}
-              className={`flex cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[10px] font-bold transition ${
+              className={`flex cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[9.5px] font-bold transition ${
                 active ? 'bg-accent/15 text-accent' : 'text-ink-2'
               }`}
             >

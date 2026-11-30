@@ -18,6 +18,7 @@ import { generateSequence, getDailySoloSequence } from '../../shared/sequences';
 import { validateKeyLog } from '../../shared/validation';
 import type {
   BoardTabId,
+  CupFinishMatchRequest,
   FriendRoomCreateRequest,
   InitPayload,
   KeyLogEntry,
@@ -29,6 +30,14 @@ import type {
   SoloFinishRequest,
   SoloFinishResponse,
 } from '../../shared/types';
+import {
+  getCupMatchWatchData,
+  getCupSummaryForInit,
+  getCupTournamentView,
+  joinTodaysCup,
+  startCupMatchSession,
+  submitCupMatchFinish,
+} from '../core/cupEngine';
 import {
   forfeitActiveMatch,
   fetchSyncedMatchState,
@@ -141,6 +150,7 @@ api.get('/init', async (c) => {
     todayPostId,
     soloStatus,
     duelStatus,
+    cupSummary,
     boards,
     activity,
     rankedStanding,
@@ -152,6 +162,7 @@ api.get('/init', async (c) => {
     redis.get(REDIS_KEYS.dailyPost(todayKey)),
     getSoloStatus(viewerId, activePostDayKey),
     getDuelDailyStatus(viewerId, activePostDayKey),
+    getCupSummaryForInit(activePostDayKey, viewerId, nowMs),
     fetchAllBoards(viewerId, activePostDayKey, boardMonthKey),
     getFeedActivityStats(activePostDayKey),
     profile ? getRankedStanding(profile) : Promise.resolve(null),
@@ -188,6 +199,7 @@ api.get('/init', async (c) => {
     profile,
     soloStatus,
     duelStatus,
+    cupSummary,
     boards,
   };
 
@@ -214,6 +226,7 @@ api.get('/boards', async (c) => {
     'today-1v1',
     'wins-today',
     'wins-month',
+    'cup-wins',
     'ranked',
     'sprint',
   ];
@@ -978,4 +991,88 @@ api.post('/share', async (c) => {
     },
     200
   );
+});
+
+api.get('/cup/state', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  const rawDayKey = c.req.query('dayKey');
+  const dayKey = rawDayKey && isValidDayKey(rawDayKey) ? rawDayKey : getUtcDayKey();
+  const view = await getCupTournamentView(dayKey, player?.userId ?? null, Date.now());
+  c.header('Cache-Control', 'no-store, no-cache, must-revalidate');
+  return c.json(view, 200);
+});
+
+api.post('/cup/join', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) {
+    return c.json({ error: 'Log in required to join the Daily Cup.' }, 401);
+  }
+  const profile = await getProfile(player.userId);
+  if (!profile) {
+    return c.json({ error: 'Player profile not found.' }, 404);
+  }
+  const body = await c.req.json<{ dayKey?: string }>().catch(() => ({ dayKey: undefined }));
+  const dayKey = body.dayKey && isValidDayKey(body.dayKey) ? body.dayKey : getUtcDayKey();
+  const res = await joinTodaysCup(dayKey, profile, Date.now());
+  if (!res.ok) {
+    return c.json({ error: res.error }, 400);
+  }
+  return c.json(res.view, 200);
+});
+
+api.post('/cup/match/start', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) {
+    return c.json({ error: 'Log in required to play Cup match.' }, 401);
+  }
+  const profile = await getProfile(player.userId);
+  if (!profile) {
+    return c.json({ error: 'Player profile not found.' }, 404);
+  }
+  const body = await c.req.json<{ dayKey?: string; matchId?: string }>();
+  if (!body.matchId) {
+    return c.json({ error: 'Missing matchId.' }, 400);
+  }
+  const dayKey = body.dayKey && isValidDayKey(body.dayKey) ? body.dayKey : getUtcDayKey();
+  const res = await startCupMatchSession(dayKey, body.matchId, profile, Date.now());
+  if (!res.ok) {
+    return c.json({ error: res.error }, 400);
+  }
+  return c.json(res.session, 200);
+});
+
+api.post('/cup/match/finish', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) {
+    return c.json({ error: 'Log in required.' }, 401);
+  }
+  const profile = await getProfile(player.userId);
+  if (!profile) {
+    return c.json({ error: 'Player profile not found.' }, 404);
+  }
+  const body = await c.req.json<CupFinishMatchRequest>();
+  if (!body.matchId || !Array.isArray(body.rounds)) {
+    return c.json({ error: 'Invalid Cup match finish payload.' }, 400);
+  }
+  const dayKey = isValidDayKey(body.dayKey) ? body.dayKey : getUtcDayKey();
+  const res = await submitCupMatchFinish({ ...body, dayKey }, profile, Date.now());
+  if (!res.ok) {
+    return c.json({ error: res.error }, 400);
+  }
+  return c.json(res.response, 200);
+});
+
+api.get('/cup/watch', async (c) => {
+  const rawDayKey = c.req.query('dayKey');
+  const matchId = c.req.query('matchId');
+  if (!matchId) {
+    return c.json({ error: 'Missing matchId.' }, 400);
+  }
+  const dayKey = rawDayKey && isValidDayKey(rawDayKey) ? rawDayKey : getUtcDayKey();
+  const res = await getCupMatchWatchData(dayKey, matchId, Date.now());
+  if (!res.ok) {
+    return c.json({ error: res.error }, 404);
+  }
+  c.header('Cache-Control', 'no-store, no-cache, must-revalidate');
+  return c.json({ ...res, serverNow: Date.now() }, 200);
 });
