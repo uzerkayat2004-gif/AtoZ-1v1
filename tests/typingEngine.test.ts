@@ -5,6 +5,7 @@ import {
   computeAccuracy,
   createTypingState,
   FALSE_START_STUN_MS,
+  formatLimitSeconds,
   MISTAKE_STUN_MS,
   processTypingKey,
 } from '../src/shared/typingEngine';
@@ -85,5 +86,12 @@ describe('Sequence generation & typing engine', () => {
     }
     expect(state.keyLog).toHaveLength(26);
     expect(computeAccuracy(26, 2)).toBe(92.9);
+  });
+
+  it('formats round limits cleanly in whole seconds and preserves tenths when needed', () => {
+    expect(formatLimitSeconds(30000)).toBe('30s');
+    expect(formatLimitSeconds(12000)).toBe('12s');
+    expect(formatLimitSeconds(60000)).toBe('60s');
+    expect(formatLimitSeconds(8500)).toBe('8.5s');
   });
 });

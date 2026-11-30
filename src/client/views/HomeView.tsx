@@ -24,7 +24,7 @@ import type {
   SeriesFormat,
   ThemeMode,
 } from '../../shared/types';
-import { formatMs } from '../engine/typingEngine';
+import { formatLimitSeconds, formatMs } from '../engine/typingEngine';
 import { AvatarBadge } from '../components/AvatarBadge';
 import { Logo } from '../components/Logo';
 import { TierBadge } from '../components/TierBadge';
@@ -80,7 +80,7 @@ export function HomeView({
           )}
 
           {profile ? (
-            <div className="subtile hidden items-center gap-2 rounded-full px-2.5 py-1 text-xs sm:inline-flex">
+            <div className="subtile inline-flex max-w-[175px] items-center gap-1.5 rounded-full px-2 py-1 text-xs sm:max-w-none sm:gap-2 sm:px-2.5">
               <AvatarBadge
                 username={profile.username}
                 snoovatarUrl={profile.snoovatarUrl}
@@ -141,7 +141,7 @@ export function HomeView({
                   Today&apos;s Solo
                 </span>
                 <span className="rounded-full bg-black/5 px-2.5 py-0.5 font-mono text-[11px] font-bold text-ink-2 dark:bg-white/8">
-                  Limit {formatMs(daily.solo.limitMs)}
+                  {formatLimitSeconds(daily.solo.limitMs)} limit
                 </span>
               </div>
 
@@ -240,7 +240,7 @@ export function HomeView({
                 </div>
               ) : (
                 <div className="subtile rounded-xl px-3 py-2 text-xs font-semibold text-ink-2">
-                  Live 1v1 matchmaking (10s Smart Bot fallback)
+                  Find an opponent
                 </div>
               )}
 
@@ -279,7 +279,7 @@ export function HomeView({
       {/* Leaderboards CTA */}
       <button type="button" onClick={onOpenBoards} className="btn btn-secondary w-full">
         <Trophy className="h-4 w-4" />
-        Global Leaderboards (Daily, Monthly Wins, Ranked &amp; Sprint PBs)
+        Leaderboards
       </button>
 
       {/* More Modes */}

@@ -221,3 +221,21 @@ export function getDailyMetadata(dayKey: string): DailyMetadata {
     duel,
   };
 }
+
+export function formatUtcResetCountdown(nowMs: number): string {
+  const d = new Date(nowMs);
+  const nextResetMs = Date.UTC(
+    d.getUTCFullYear(),
+    d.getUTCMonth(),
+    d.getUTCDate() + 1,
+    0,
+    0,
+    0,
+    0
+  );
+  const diffMs = Math.max(0, nextResetMs - nowMs);
+  const totalMinutes = Math.floor(diffMs / 60_000);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return `Resets in ${hours}h ${minutes}m`;
+}

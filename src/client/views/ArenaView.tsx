@@ -29,7 +29,7 @@ import type {
   SoloFinishResponse,
   ThemeMode,
 } from '../../shared/types';
-import { AvatarBadge } from '../components/AvatarBadge';
+import { AvatarBadge, AvatarCircle } from '../components/AvatarBadge';
 import { KeyRibbon } from '../components/KeyRibbon';
 import { apiClient, getServerNowMs } from '../engine/apiClient';
 import { soundEngine } from '../engine/soundEngine';
@@ -39,6 +39,7 @@ import {
   createTypingState,
   extractLetter,
   FALSE_START_STUN_MS,
+  formatLimitSeconds,
   formatMs,
   MISTAKE_STUN_MS,
   processTypingKey,
@@ -49,6 +50,7 @@ export type ArenaSession =
   | {
       kind: 'solo';
       race: RaceStartResponse;
+      viewer?: PlayerProfile | null | undefined;
     }
   | {
       kind: 'live-match';
@@ -546,6 +548,11 @@ function ArenaRoundRunner({
     onExitArena();
   };
 
+  const selfPlayer =
+    session.kind === 'live-match' && liveMatch
+      ? (liveMatch.players.find((p) => p.userId === viewerUserId) ?? session.viewer)
+      : session.viewer ?? null;
+
   const oppPlayer =
     session.kind === 'live-match' && liveMatch
       ? liveMatch.players.find((p) => p.userId !== viewerUserId)
@@ -679,7 +686,7 @@ function ArenaRoundRunner({
             </span>
             {limitMs !== null && (
               <span className="font-mono text-xs font-bold text-ink-3">
-                / {formatMs(limitMs)}
+                / {formatLimitSeconds(limitMs)} limit
               </span>
             )}
           </div>
@@ -696,6 +703,13 @@ function ArenaRoundRunner({
 
         <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
           <div className="subtile flex items-center gap-2.5 rounded-xl px-3 py-1.5">
+            {selfPlayer ? (
+              <AvatarCircle
+                username={selfPlayer.username}
+                snoovatarUrl={selfPlayer.snoovatarUrl}
+                size="xs"
+              />
+            ) : null}
             <span className="font-mono text-xs font-extrabold text-accent">YOU</span>
             <div className="h-2 flex-1 overflow-hidden rounded-full bg-black/8 dark:bg-white/10">
               <div

@@ -16,7 +16,7 @@ import type { MatchState, SoloFinishResponse } from '../../shared/types';
 import { AvatarBadge } from '../components/AvatarBadge';
 import { TierBadge } from '../components/TierBadge';
 import { apiClient } from '../engine/apiClient';
-import { formatMs } from '../engine/typingEngine';
+import { formatLimitSeconds, formatMs } from '../engine/typingEngine';
 
 export type SoloResultPayload = {
   kind: 'solo';
@@ -137,7 +137,7 @@ export function ResultView({
 
               <div className="flex flex-wrap items-center justify-center gap-2 text-xs font-bold">
                 {data.limitMs !== null && (
-                  <span className="text-ink-2">Target {formatMs(data.limitMs)}</span>
+                  <span className="text-ink-2">{formatLimitSeconds(data.limitMs)} limit</span>
                 )}
                 <span className="text-ink-3">·</span>
                 <span className="text-ink-2">{data.accuracyPct}% acc</span>
@@ -199,7 +199,7 @@ export function ResultView({
                 className="btn btn-secondary w-full"
               >
                 <Share2 className="h-4 w-4" />
-                {sharing ? 'Posting Comment...' : 'Share to Daily Thread'}
+                {sharing ? 'Sharing...' : 'Share my time'}
               </button>
             )}
 
@@ -344,8 +344,13 @@ export function ResultView({
               {won ? 'Victory' : 'Defeat'} · {selfScore}–{oppScore}
             </div>
 
-            <div className="flex items-center justify-center gap-2">
-              <span className="text-sm font-bold text-ink-2">vs</span>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <AvatarBadge
+                username={selfPlayer.username}
+                snoovatarUrl={selfPlayer.snoovatarUrl}
+                size="sm"
+              />
+              <span className="text-xs font-bold text-ink-2">vs</span>
               <AvatarBadge
                 username={oppPlayer.username}
                 snoovatarUrl={oppPlayer.snoovatarUrl}
@@ -458,7 +463,7 @@ export function ResultView({
               className="btn btn-secondary w-full"
             >
               <Share2 className="h-4 w-4" />
-              {sharing ? 'Posting Comment...' : 'Share to Daily Thread'}
+              {sharing ? 'Sharing...' : 'Share my time'}
             </button>
           )}
 

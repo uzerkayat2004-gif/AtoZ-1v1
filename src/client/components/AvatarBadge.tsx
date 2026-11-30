@@ -1,3 +1,4 @@
+import { context } from '@devvit/web/client';
 import { useState } from 'react';
 import { Bot } from 'lucide-react';
 
@@ -8,6 +9,56 @@ type AvatarBadgeProps = {
   size?: 'xs' | 'sm' | 'md' | 'lg' | undefined;
   showPrefix?: boolean | undefined;
 };
+
+function resolveContextSnoovatar(username: string): string | null {
+  try {
+    if (
+      context?.username &&
+      context.username.toLowerCase() === username.toLowerCase() &&
+      typeof context.snoovatar === 'string' &&
+      context.snoovatar.trim().length > 0
+    ) {
+      return context.snoovatar.trim();
+    }
+  } catch {
+    // Context may be unavailable in non-Devvit environments
+  }
+  return null;
+}
+
+function DefaultRedditAvatar({ dim, label }: { dim: string; label: string }) {
+  return (
+    <span
+      className={`inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full border border-orange-500/40 bg-[#FF4500] shadow-xs ${dim}`}
+      aria-label={label}
+    >
+      <svg viewBox="0 0 32 32" className="h-full w-full" aria-hidden="true">
+        <circle cx="16" cy="16" r="16" fill="#FF4500" />
+        <path
+          d="M16 10.5L18.6 5.6L22.5 6.4"
+          fill="none"
+          stroke="#FFFFFF"
+          strokeWidth="1.9"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <circle cx="23.4" cy="6.6" r="1.8" fill="#FFFFFF" />
+        <circle cx="7.4" cy="16.2" r="2.6" fill="#FFFFFF" />
+        <circle cx="24.6" cy="16.2" r="2.6" fill="#FFFFFF" />
+        <ellipse cx="16" cy="18.2" rx="8.8" ry="6.7" fill="#FFFFFF" />
+        <circle cx="12.6" cy="17.2" r="1.5" fill="#FF4500" />
+        <circle cx="19.4" cy="17.2" r="1.5" fill="#FF4500" />
+        <path
+          d="M12.3 21.1C13.4 22.3 18.6 22.3 19.7 21.1"
+          fill="none"
+          stroke="#FF4500"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+        />
+      </svg>
+    </span>
+  );
+}
 
 export function AvatarCircle({
   username,
@@ -20,7 +71,7 @@ export function AvatarCircle({
   isBot?: boolean | undefined;
   size?: 'xs' | 'sm' | 'md' | 'lg' | undefined;
 }) {
-  const [imgFailed, setImgFailed] = useState(false);
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
 
   const dim =
     size === 'xs'
@@ -42,26 +93,21 @@ export function AvatarCircle({
     );
   }
 
-  if (snoovatarUrl && !imgFailed) {
+  const trimmed = snoovatarUrl?.trim() ? snoovatarUrl.trim() : null;
+  const activeUrl = trimmed ?? resolveContextSnoovatar(username);
+
+  if (activeUrl && failedUrl !== activeUrl) {
     return (
       <img
-        src={snoovatarUrl}
+        src={activeUrl}
         alt={`u/${username}`}
-        onError={() => setImgFailed(true)}
+        onError={() => setFailedUrl(activeUrl)}
         className={`shrink-0 rounded-full border border-slate-200 bg-white object-cover dark:border-white/15 dark:bg-[#262522] ${dim}`}
       />
     );
   }
 
-  const initial = (username[0] ?? 'R').toUpperCase();
-  return (
-    <span
-      className={`inline-flex shrink-0 items-center justify-center rounded-full border border-indigo-200/80 bg-indigo-50 font-mono font-bold text-accent dark:border-[#EBA87B]/35 dark:bg-[#2A2622] dark:text-[#F5DFC9] ${dim}`}
-      aria-hidden="true"
-    >
-      {initial}
-    </span>
-  );
+  return <DefaultRedditAvatar dim={dim} label={`u/${username}`} />;
 }
 
 export function AvatarBadge({

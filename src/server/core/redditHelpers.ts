@@ -34,20 +34,50 @@ export async function resolveCurrentRedditPlayer(): Promise<ResolvedRedditPlayer
   const rawProfile = await redis.hGetAll(REDIS_KEYS.profile(userId));
   const fetchedAtRaw = rawProfile['snoovatarFetchedAt'];
   const fetchedAt = fetchedAtRaw ? Number.parseInt(fetchedAtRaw, 10) : 0;
-  const cacheFresh =
-    fetchedAt > 0 && Date.now() - fetchedAt < BOARD_CONFIG.snoovatarCacheTtlSec * 1000;
 
   let snoovatarUrl: string | null = rawProfile['snoovatarUrl']
     ? rawProfile['snoovatarUrl']
     : null;
 
-  if (!cacheFresh) {
+  const emptyRetryTtlMs = 60 * 1000;
+  const populatedTtlMs = BOARD_CONFIG.snoovatarCacheTtlSec * 1000;
+  const cacheFresh =
+    fetchedAt > 0 &&
+    Date.now() - fetchedAt < (snoovatarUrl ? populatedTtlMs : emptyRetryTtlMs);
+
+  const contextSnoovatar =
+    typeof context.snoovatar === 'string' && context.snoovatar.trim().length > 0
+      ? context.snoovatar.trim()
+      : null;
+
+  let shouldRefreshCache = false;
+
+  if (contextSnoovatar) {
+    if (contextSnoovatar !== snoovatarUrl) {
+      snoovatarUrl = contextSnoovatar;
+      shouldRefreshCache = true;
+    }
+  } else if (!cacheFresh) {
+    let lookupCompleted = false;
+    let resolvedUrl: string | null = null;
     try {
-      const user = await reddit.getCurrentUser();
-      const fetched = user ? await user.getSnoovatarUrl() : undefined;
-      snoovatarUrl = fetched ?? null;
+      const byName = await reddit.getSnoovatarUrl(username);
+      lookupCompleted = true;
+      if (byName && byName.trim().length > 0) {
+        resolvedUrl = byName.trim();
+      } else {
+        const user = await reddit.getCurrentUser();
+        const fetched = user ? await user.getSnoovatarUrl() : undefined;
+        if (fetched && fetched.trim().length > 0) {
+          resolvedUrl = fetched.trim();
+        }
+      }
     } catch {
-      // Keep existing or fallback gracefully
+      // Keep existing or retry on next request
+    }
+    if (lookupCompleted) {
+      snoovatarUrl = resolvedUrl;
+      shouldRefreshCache = true;
     }
   }
 
@@ -55,7 +85,7 @@ export async function resolveCurrentRedditPlayer(): Promise<ResolvedRedditPlayer
     userId,
     username,
     snoovatarUrl,
-    refreshSnoovatarCache: !cacheFresh,
+    refreshSnoovatarCache: shouldRefreshCache,
   });
 
   return {

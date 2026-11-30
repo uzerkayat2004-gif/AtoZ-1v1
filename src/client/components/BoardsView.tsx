@@ -136,7 +136,7 @@ export function BoardsView({
           <div className="flex items-center gap-2">
             <Trophy className="h-4 w-4 text-accent" />
             <h1 className="text-lg font-extrabold tracking-tight text-ink sm:text-xl">
-              {archiveDateLabel ? `Final Boards · ${archiveDateLabel}` : 'Global Leaderboards'}
+              {archiveDateLabel ? `Final Boards · ${archiveDateLabel}` : 'Leaderboards'}
             </h1>
           </div>
         </div>

@@ -332,6 +332,19 @@ api.post('/solo/finish', async (c) => {
         percentileFaster =
           rank !== null ? computePercentileFaster(rank, totalPlayers) : null;
       }
+    } else {
+      const existingDone = await redis.get(REDIS_KEYS.soloDone(token.dayKey, player.userId));
+      if (existingDone) {
+        isPractice = true;
+        const [ascRank, total] = await Promise.all([
+          redis.zRank(REDIS_KEYS.lbSolo(token.dayKey), player.userId),
+          redis.zCard(REDIS_KEYS.lbSolo(token.dayKey)),
+        ]);
+        rank = ascRank !== undefined ? ascRank + 1 : null;
+        totalPlayers = total;
+        percentileFaster =
+          rank !== null ? computePercentileFaster(rank, totalPlayers) : null;
+      }
     }
   } else {
     // Sprint mode

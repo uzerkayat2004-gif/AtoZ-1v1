@@ -67,7 +67,7 @@ export const DUEL_DAILY_CONFIG = {
   },
   winStreak: {
     name: 'Win Streak',
-    description: 'Win 3 consecutive single-round classic A to Z duels.',
+    description: 'Win 3 duels in a row. Lose once and start over.',
     seriesFormat: 1 as const,
     roundLimitMs: 30000,
     runs: 1,

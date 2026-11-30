@@ -132,18 +132,21 @@ export function App() {
     }
   }, []);
 
-  const launchSoloRace = useCallback(async (mode: 'solo-daily' | 'sprint') => {
-    try {
-      await syncServerClock();
-      const race = await apiClient.startRace({ mode });
-      setScreen({
-        kind: 'arena',
-        session: { kind: 'solo', race },
-      });
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to start race');
-    }
-  }, []);
+  const launchSoloRace = useCallback(
+    async (mode: 'solo-daily' | 'sprint') => {
+      try {
+        await syncServerClock();
+        const race = await apiClient.startRace({ mode });
+        setScreen({
+          kind: 'arena',
+          session: { kind: 'solo', race, viewer: init?.profile ?? null },
+        });
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Unable to start race');
+      }
+    },
+    [init]
+  );
 
   const handleSoloComplete = useCallback(
     (data: SoloFinishResponse, race: RaceStartResponse) => {
@@ -232,7 +235,7 @@ export function App() {
         },
       });
     },
-    [init?.profile]
+    [init]
   );
 
   const handleRefreshBoards = useCallback(async () => {

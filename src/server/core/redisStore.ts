@@ -1,4 +1,4 @@
-import { redis } from '@devvit/web/server';
+import { context, reddit, redis } from '@devvit/web/server';
 import {
   ANTI_CHEAT_CONFIG,
   BOARD_CONFIG,
@@ -634,7 +634,40 @@ export async function fetchBoard(
   await Promise.all(
     Array.from(userIdsToLoad).map(async (uid) => {
       const p = await getProfile(uid);
-      if (p) profileMap.set(uid, p);
+      if (!p) return;
+      if (!p.snoovatarUrl && !uid.startsWith('bot-') && p.username && p.username !== 'Player') {
+        const ctxSnoo =
+          context.username &&
+          context.username.toLowerCase() === p.username.toLowerCase() &&
+          typeof context.snoovatar === 'string' &&
+          context.snoovatar.trim().length > 0
+            ? context.snoovatar.trim()
+            : null;
+        if (ctxSnoo) {
+          p.snoovatarUrl = ctxSnoo;
+          await redis.hSet(REDIS_KEYS.profile(uid), {
+            snoovatarUrl: ctxSnoo,
+            snoovatarFetchedAt: String(Date.now()),
+          });
+        } else {
+          const fetchedAtRaw = await redis.hGet(REDIS_KEYS.profile(uid), 'snoovatarFetchedAt');
+          const fetchedAt = fetchedAtRaw ? Number.parseInt(fetchedAtRaw, 10) : 0;
+          if (!Number.isFinite(fetchedAt) || Date.now() - fetchedAt > 60_000) {
+            try {
+              const fetched = await reddit.getSnoovatarUrl(p.username);
+              const clean = fetched && fetched.trim().length > 0 ? fetched.trim() : '';
+              await redis.hSet(REDIS_KEYS.profile(uid), {
+                snoovatarUrl: clean,
+                snoovatarFetchedAt: String(Date.now()),
+              });
+              p.snoovatarUrl = clean ? clean : null;
+            } catch {
+              // Skip if lookup fails temporarily
+            }
+          }
+        }
+      }
+      profileMap.set(uid, p);
     })
   );
 

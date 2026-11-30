@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   formatUtcPostDate,
+  formatUtcResetCountdown,
   getDailyMetadata,
   getDayNumber,
   getDuelChallengeForDay,
@@ -94,5 +95,11 @@ describe('Seeded sequences and daily calendar math', () => {
     const meta = getDailyMetadata('2026-11-29');
     expect(meta.postTitle).toContain('AtoZ Daily: ');
     expect(meta.postTitle).toContain('Nov 29, 2026');
+  });
+
+  it('formats live UTC reset countdown in hours and minutes', () => {
+    expect(formatUtcResetCountdown(Date.UTC(2026, 10, 30, 0, 0, 0))).toBe('Resets in 24h 0m');
+    expect(formatUtcResetCountdown(Date.UTC(2026, 10, 30, 18, 45, 0))).toBe('Resets in 5h 15m');
+    expect(formatUtcResetCountdown(Date.UTC(2026, 10, 30, 23, 59, 30))).toBe('Resets in 0h 0m');
   });
 });
