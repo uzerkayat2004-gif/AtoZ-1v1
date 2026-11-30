@@ -865,6 +865,31 @@ function ArenaRoundRunner({
     triggerStartGo,
   ]);
 
+  // Forfeit immediately if tab/webview closes while an active 1v1 match is running
+  useEffect(() => {
+    if (session.kind !== 'live-match' || !liveMatch) return;
+    if (liveMatch.status === 'finished' || liveMatch.status === 'cancelled') return;
+
+    const matchId = liveMatch.matchId;
+    const onPageHide = () => {
+      if (terminalNotifiedRef.current) return;
+      try {
+        void fetch('/api/match/forfeit', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ matchId }),
+          keepalive: true,
+        });
+      } catch {
+        // Best-effort unload forfeit
+      }
+    };
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      window.removeEventListener('pagehide', onPageHide);
+    };
+  }, [liveMatch, session.kind]);
+
   const handleLeaveClick = async () => {
     if (
       session.kind === 'live-match' &&

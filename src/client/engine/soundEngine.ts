@@ -465,6 +465,11 @@ class SoundEngine {
     let pool = entries.filter((e) => e.category === category);
     if (pool.length === 0) return;
 
+    const spokenPool = pool.filter((e) => e.available);
+    if (spokenPool.length > 0 && this.mix.voiceEnabled && !this.mix.masterMuted) {
+      pool = spokenPool;
+    }
+
     if (category === 'rank_up' && opts?.promotedTier) {
       const needle = opts.promotedTier.toLowerCase();
       const matched = pool.filter((e) => e.caption.toLowerCase().includes(needle));

@@ -271,7 +271,9 @@ export function HomeView({
           <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <div className="eyebrow">AtoZ Day {daily.postNumber}</div>
+                <div className="eyebrow">
+                  AtoZ Day {daily.postNumber} · {daily.formattedDate}
+                </div>
                 <h1 className="text-xl font-extrabold tracking-tight text-ink sm:text-2xl">
                   Today&apos;s Challenges
                 </h1>

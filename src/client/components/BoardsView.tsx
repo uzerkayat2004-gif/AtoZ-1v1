@@ -46,7 +46,15 @@ function rowAccent(rank: number, isCurrentUser: boolean): string {
   return 'border-transparent bg-white/60 dark:bg-[#22201D]';
 }
 
-function LeaderboardRowCard({ row, isRanked }: { row: LeaderboardRow; isRanked: boolean }) {
+function LeaderboardRowCard({
+  row,
+  isRanked,
+  rowRef,
+}: {
+  row: LeaderboardRow;
+  isRanked: boolean;
+  rowRef?: ((el: HTMLDivElement | null) => void) | undefined;
+}) {
   const country = getCountryByCode(row.countryCode);
   const wins = row.rankedWins ?? 0;
   const losses = row.rankedLosses ?? 0;
@@ -57,6 +65,7 @@ function LeaderboardRowCard({ row, isRanked }: { row: LeaderboardRow; isRanked: 
 
   return (
     <div
+      ref={rowRef}
       className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-sm transition ${rowAccent(
         row.rank,
         row.isCurrentUser
@@ -119,15 +128,29 @@ function LeaderboardRowCard({ row, isRanked }: { row: LeaderboardRow; isRanked: 
 }
 
 function RankedPodium({ rows }: { rows: LeaderboardRow[] }) {
-  if (rows.length < 3) return null;
-  const ordered = [rows[1]!, rows[0]!, rows[2]!];
+  if (rows.length === 0) return null;
+  const slots: Array<{ player: LeaderboardRow | null; rankNum: 1 | 2 | 3 }> = [
+    { player: rows[1] ?? null, rankNum: 2 },
+    { player: rows[0] ?? null, rankNum: 1 },
+    { player: rows[2] ?? null, rankNum: 3 },
+  ];
 
   return (
     <div className="grid grid-cols-3 items-end gap-2.5 pt-3 sm:gap-4">
-      {ordered.map((player, idx) => {
-        const rankNum = idx === 1 ? 1 : idx === 0 ? 2 : 3;
-        const c = getCountryByCode(player.countryCode);
+      {slots.map(({ player, rankNum }) => {
         const first = rankNum === 1;
+        if (!player) {
+          return (
+            <div
+              key={`empty-${rankNum}`}
+              className="relative flex flex-col items-center rounded-2xl border border-dashed border-line bg-white/40 px-2 pt-4 pb-3 text-center opacity-70 dark:bg-[#1E1D1B]/60"
+            >
+              <span className="font-mono text-[10px] font-extrabold text-ink-3">#{rankNum}</span>
+              <span className="mt-1 text-[11px] font-semibold text-ink-3">Open</span>
+            </div>
+          );
+        }
+        const c = getCountryByCode(player.countryCode);
         return (
           <div
             key={player.userId}
@@ -201,6 +224,25 @@ export function BoardsView({
   const [countryFilter, setCountryFilter] = useState<string>(userCountry.code);
   const [scopedRanked, setScopedRanked] = useState<LeaderboardResponse | null>(null);
   const [loadingScope, setLoadingScope] = useState(false);
+  const [userRowEl, setUserRowEl] = useState<HTMLDivElement | null>(null);
+  const [userRowOnScreen, setUserRowOnScreen] = useState(false);
+
+  useEffect(() => {
+    if (!userRowEl || typeof IntersectionObserver === 'undefined') {
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        setUserRowOnScreen(Boolean(entry?.isIntersecting));
+      },
+      { threshold: 0.15 }
+    );
+    observer.observe(userRowEl);
+    return () => {
+      observer.disconnect();
+    };
+  }, [userRowEl]);
 
   useEffect(() => {
     if (topTab !== 'ranked' || scope === 'world') {
@@ -238,9 +280,12 @@ export function BoardsView({
           : boards[winsWindow];
 
   const isRankedTab = topTab === 'ranked';
+  const currentUserInVisibleList = Boolean(
+    activeBoard.currentUserRow &&
+      activeBoard.rows.some((r) => r.userId === activeBoard.currentUserRow?.userId)
+  );
   const showDuplicateSafeUserBar =
-    Boolean(activeBoard.currentUserRow) &&
-    !activeBoard.rows.some((r) => r.userId === activeBoard.currentUserRow?.userId);
+    Boolean(activeBoard.currentUserRow) && (!currentUserInVisibleList || !userRowOnScreen);
 
   const playerMatches = (profile?.rankedWins ?? 0) + (profile?.rankedLosses ?? 0);
   const playerPlaced = isPlaced(playerMatches);
@@ -562,7 +607,16 @@ export function BoardsView({
             </div>
           ) : (
             activeBoard.rows.map((row) => (
-              <LeaderboardRowCard key={row.userId} row={row} isRanked={isRankedTab} />
+              <LeaderboardRowCard
+                key={row.userId}
+                row={row}
+                isRanked={isRankedTab}
+                rowRef={
+                  activeBoard.currentUserRow && row.userId === activeBoard.currentUserRow.userId
+                    ? setUserRowEl
+                    : undefined
+                }
+              />
             ))
           )}
 

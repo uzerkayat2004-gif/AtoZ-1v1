@@ -139,3 +139,39 @@ export function getCountdownNumber(
   if (remaining <= 0) return 0;
   return Math.min(maxSeconds, Math.max(1, Math.ceil(remaining / 1000)));
 }
+
+export type ForfeitResolution = {
+  changed: boolean;
+  status: ReadyMatchPhase;
+  winnerUserId: string | null;
+  reason?: string | undefined;
+};
+
+/**
+ * Leaving during ready-check cancels cleanly; leaving once countdown or play starts counts as a loss.
+ */
+export function resolveForfeitState(params: {
+  status: ReadyMatchPhase;
+  playerIds: readonly [string, string];
+  leavingUserId: string;
+}): ForfeitResolution {
+  const { status, playerIds, leavingUserId } = params;
+  if (!playerIds.includes(leavingUserId) || status === 'finished' || status === 'cancelled') {
+    return { changed: false, status, winnerUserId: null };
+  }
+  if (status === 'ready-check') {
+    return {
+      changed: true,
+      status: 'cancelled',
+      winnerUserId: null,
+      reason: 'player-left-ready',
+    };
+  }
+  const opponentId = playerIds.find((id) => id !== leavingUserId) ?? null;
+  return {
+    changed: true,
+    status: 'finished',
+    winnerUserId: opponentId,
+    reason: 'player-forfeit',
+  };
+}

@@ -8,7 +8,7 @@ import { BOT_PRESETS } from '../shared/bots';
 import { formatUtcResetCountdown, getDailyMetadata, getUtcDayKey } from '../shared/calendar';
 import { buildBotGhostOffsets, computeGhostCursorAtElapsed } from '../shared/ghosts';
 import type { GhostRun, InitPayload } from '../shared/types';
-import { AvatarBadge, AvatarCircle } from './components/AvatarBadge';
+import { AvatarCircle } from './components/AvatarBadge';
 import { Logo } from './components/Logo';
 import { apiClient } from './engine/apiClient';
 import { formatLimitSeconds, formatMs } from './engine/typingEngine';
@@ -213,7 +213,7 @@ export function Splash() {
   }
 
   return (
-    <div className="dot-matrix flex h-full min-h-[340px] w-full flex-col justify-between gap-2 bg-[var(--color-bg)] px-3 py-2.5 text-ink sm:px-4 sm:py-3">
+    <div className="dot-matrix flex min-h-dvh w-full flex-col justify-between gap-2 bg-[var(--color-bg)] px-3 py-2.5 text-ink sm:px-4 sm:py-3">
       {/* Header + Tagline */}
       <div className="mx-auto w-full max-w-lg space-y-0.5">
         <div className="flex items-center justify-between gap-2">
@@ -259,14 +259,14 @@ export function Splash() {
           </span>
         </div>
 
-        <div className="mt-0.5 truncate text-base font-extrabold tracking-tight text-ink sm:text-lg">
+        <div className="mt-0.5 text-base font-extrabold leading-snug tracking-tight text-ink sm:text-lg">
           {daily.solo.name.toUpperCase()} · {daily.solo.letterCount} letters ·{' '}
           {formatLimitSeconds(daily.solo.limitMs)}
         </div>
-        <div className="truncate text-[11px] font-semibold italic text-ink-2">
+        <div className="mt-0.5 text-[11px] font-semibold italic leading-snug text-ink-2">
           &ldquo;{daily.trollLine}&rdquo;
         </div>
-        <div className="mt-0.5 truncate text-[10px] font-bold text-ink-3">
+        <div className="mt-0.5 text-[10px] font-bold leading-snug text-ink-3">
           1v1 Hook ({daily.duel.name}): {daily.duelHook}
         </div>
       </div>
@@ -280,15 +280,15 @@ export function Splash() {
                 <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-amber-400/25 text-amber-600 dark:text-amber-300">
                   <Crown className="h-3.5 w-3.5" />
                 </span>
+                <AvatarCircle
+                  username={king.username}
+                  snoovatarUrl={king.snoovatarUrl}
+                  size="xs"
+                />
                 <div className="min-w-0">
-                  <div className="text-[10px] font-extrabold uppercase tracking-wider text-amber-600 dark:text-amber-300">
+                  <div className="truncate text-[11px] font-extrabold text-amber-600 dark:text-amber-300">
                     Dethrone u/{king.username}
                   </div>
-                  <AvatarBadge
-                    username={king.username}
-                    snoovatarUrl={king.snoovatarUrl}
-                    size="xs"
-                  />
                 </div>
               </div>
               <span className="shrink-0 font-mono text-sm font-extrabold text-ink">

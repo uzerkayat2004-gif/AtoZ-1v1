@@ -179,15 +179,38 @@ async function synthesizeLine(apiKey, model, voiceName, caption, outMp3Path) {
     },
   };
 
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
+  let res;
+  let lastErrBody = '';
+  for (let attempt = 0; attempt < 5; attempt++) {
+    res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (res.ok) break;
+    lastErrBody = await res.text();
+    if (res.status === 429) {
+      const lower = lastErrBody.toLowerCase();
+      if (lower.includes('perday') || lower.includes('daily')) {
+        throw new Error(`QUOTA_DAILY: ${lastErrBody.slice(0, 320)}`);
+      }
+      const delayMatch = /"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/i.exec(lastErrBody);
+      const waitMs = delayMatch
+        ? Math.min(65_000, Math.ceil(Number.parseFloat(delayMatch[1]) * 1000) + 1500)
+        : 22_000;
+      console.warn(`429 rate-limited (attempt ${attempt + 1}/5), waiting ${(waitMs / 1000).toFixed(1)}s...`);
+      await new Promise((r) => setTimeout(r, waitMs));
+      continue;
+    }
+    if (res.status >= 500) {
+      await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
+      continue;
+    }
+    break;
+  }
 
-  if (!res.ok) {
-    const errText = await res.text();
-    throw new Error(`Gemini TTS failed (${res.status}): ${errText.slice(0, 220)}`);
+  if (!res || !res.ok) {
+    throw new Error(`Gemini TTS failed (${res?.status ?? 0}): ${lastErrBody.slice(0, 420)}`);
   }
 
   const json = await res.json();
@@ -265,6 +288,8 @@ async function main() {
   const args = process.argv.slice(2);
   const voiceArg = args.find((a) => a.startsWith('--voice='));
   const voiceName = voiceArg ? voiceArg.split('=')[1] : 'Puck';
+  const modelArg = args.find((a) => a.startsWith('--model='));
+  const forcedModel = modelArg ? modelArg.split('=')[1] : null;
   const dryRunManifest = args.includes('--manifest-only');
 
   fs.mkdirSync(VOICE_ROOT, { recursive: true });
@@ -285,23 +310,45 @@ async function main() {
     return;
   }
 
-  const model = await resolveTtsModel(apiKey);
+  const model = forcedModel || (await resolveTtsModel(apiKey));
   console.log(`Using Gemini TTS model ${model} with voice ${voiceName}...`);
 
-  for (const [category, lines] of Object.entries(VOICE_BANK)) {
-    for (let i = 0; i < lines.length; i++) {
-      const n = i + 1;
-      const caption = lines[i];
-      const outFile = path.join(VOICE_ROOT, category, `${n}.mp3`);
-      if (fs.existsSync(outFile)) continue;
-      console.log(`Synthesizing ${category}/${n}.mp3...`);
-      await synthesizeLine(apiKey, model, voiceName, caption, outFile);
-    }
-  }
+  const categories = Object.entries(VOICE_BANK);
+  const maxLines = Math.max(...categories.map(([, lines]) => lines.length));
+  let hitQuota = false;
 
-  const manifest = buildVoiceManifest({ voiceName, generated: true });
-  fs.writeFileSync(path.join(VOICE_ROOT, 'manifest.json'), JSON.stringify(manifest, null, 2));
-  console.log(`Generated ${manifest.entries.length} Gemini TTS voice lines into public/audio/voice.`);
+  try {
+    // Round-robin by line index so every category gets coverage even under strict quotas
+    for (let idx = 0; idx < maxLines && !hitQuota; idx++) {
+      for (const [category, lines] of categories) {
+        if (idx >= lines.length) continue;
+        const n = idx + 1;
+        const caption = lines[idx];
+        const outFile = path.join(VOICE_ROOT, category, `${n}.mp3`);
+        if (fs.existsSync(outFile) && fs.statSync(outFile).size > 512) continue;
+        console.log(`Synthesizing ${category}/${n}.mp3...`);
+        try {
+          await synthesizeLine(apiKey, model, voiceName, caption, outFile);
+          await new Promise((r) => setTimeout(r, 6200));
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          console.warn(msg);
+          if (msg.includes('QUOTA_DAILY') || msg.includes('(429)')) {
+            hitQuota = true;
+            break;
+          }
+          throw err;
+        }
+      }
+    }
+  } finally {
+    const manifest = buildVoiceManifest({ voiceName, generated: false });
+    const readyCount = manifest.entries.filter((e) => e.available).length;
+    fs.writeFileSync(path.join(VOICE_ROOT, 'manifest.json'), JSON.stringify(manifest, null, 2));
+    console.log(
+      `Updated manifest.json: ${readyCount}/${manifest.entries.length} Gemini TTS voice lines ready.`
+    );
+  }
 }
 
 if (import.meta.url === `file://${process.argv[1]?.replace(/\\/g, '/')}` || process.argv[1]?.endsWith('generate-voice.mjs')) {

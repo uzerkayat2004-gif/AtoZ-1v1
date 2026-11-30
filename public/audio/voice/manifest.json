@@ -5,37 +5,37 @@
       "category": "taunt_start",
       "file": "/audio/voice/taunt_start/1.mp3",
       "caption": "Think you're faster? Prove it.",
-      "available": false
+      "available": true
     },
     {
       "category": "taunt_start",
       "file": "/audio/voice/taunt_start/2.mp3",
       "caption": "If you think you can beat me, let's go.",
-      "available": false
+      "available": true
     },
     {
       "category": "taunt_start",
       "file": "/audio/voice/taunt_start/3.mp3",
       "caption": "Let's see what those thumbs can do.",
-      "available": false
+      "available": true
     },
     {
       "category": "taunt_start",
       "file": "/audio/voice/taunt_start/4.mp3",
       "caption": "Typing gloves on. Let's run it.",
-      "available": false
+      "available": true
     },
     {
       "category": "taunt_start",
       "file": "/audio/voice/taunt_start/5.mp3",
       "caption": "Hope you stretched. You're gonna need it.",
-      "available": false
+      "available": true
     },
     {
       "category": "roast_solo_fail",
       "file": "/audio/voice/roast_solo_fail/1.mp3",
       "caption": "Bro can't even beat the clock. How you gonna beat a player?",
-      "available": false
+      "available": true
     },
     {
       "category": "roast_solo_fail",
@@ -95,7 +95,7 @@
       "category": "roast_lost_bot",
       "file": "/audio/voice/roast_lost_bot/1.mp3",
       "caption": "You lost to a bot. A bot, bro.",
-      "available": false
+      "available": true
     },
     {
       "category": "roast_lost_bot",
@@ -143,7 +143,7 @@
       "category": "roast_lost_player",
       "file": "/audio/voice/roast_lost_player/1.mp3",
       "caption": "You got cooked. Medium rare.",
-      "available": false
+      "available": true
     },
     {
       "category": "roast_lost_player",
@@ -197,7 +197,7 @@
       "category": "hype_win",
       "file": "/audio/voice/hype_win/1.mp3",
       "caption": "Too easy! Next!",
-      "available": false
+      "available": true
     },
     {
       "category": "hype_win",
@@ -245,7 +245,7 @@
       "category": "hype_pb",
       "file": "/audio/voice/hype_pb/1.mp3",
       "caption": "New personal best! Past you is shaking.",
-      "available": false
+      "available": true
     },
     {
       "category": "hype_pb",
@@ -275,7 +275,7 @@
       "category": "hype_top5",
       "file": "/audio/voice/hype_top5/1.mp3",
       "caption": "Top five today! The leaderboard knows your name.",
-      "available": false
+      "available": true
     },
     {
       "category": "hype_top5",

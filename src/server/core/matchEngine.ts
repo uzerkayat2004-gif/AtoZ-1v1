@@ -16,6 +16,7 @@ import {
 import {
   advanceReadyAndCountdownState,
   markPlayerReadyInState,
+  resolveForfeitState,
 } from '../../shared/readyStateMachine';
 import {
   computeBo3WinningTimesSum,
@@ -946,14 +947,19 @@ export async function forfeitActiveMatch(
   userId: string
 ): Promise<MatchState | null> {
   const out = await mutateMatchAtomic(matchId, (current, nowMs) => {
-    if (!current.playerIds.includes(userId) || current.status === 'finished' || current.status === 'cancelled') {
+    const res = resolveForfeitState({
+      status: current.status,
+      playerIds: current.playerIds,
+      leavingUserId: userId,
+    });
+    if (!res.changed) {
       return { match: current, events: [], applyEndRewards: false };
     }
-    if (current.status === 'ready-check') {
+    if (res.status === 'cancelled') {
       const updated: InternalMatchState = {
         ...current,
         status: 'cancelled',
-        reason: 'player-left-ready',
+        reason: res.reason ?? 'player-left-ready',
         updatedAt: nowMs,
       };
       return {
@@ -962,12 +968,11 @@ export async function forfeitActiveMatch(
         applyEndRewards: true,
       };
     }
-    const opponent = current.players.find((p) => p.userId !== userId);
     const updated: InternalMatchState = {
       ...current,
       status: 'finished',
-      winnerUserId: opponent?.userId ?? null,
-      reason: 'player-forfeit',
+      winnerUserId: res.winnerUserId,
+      reason: res.reason ?? 'player-forfeit',
       updatedAt: nowMs,
     };
     return {

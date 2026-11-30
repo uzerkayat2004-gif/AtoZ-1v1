@@ -5,7 +5,9 @@ import {
   createInitialReadyState,
   getCountdownNumber,
   markPlayerReadyInState,
+  resolveForfeitState,
 } from '../src/shared/readyStateMachine';
+import { calculateRankedEloOutcome } from '../src/shared/elo';
 
 describe('1v1 Ready & Countdown state machine', () => {
   it('auto-readies bots immediately and starts 5s countdown once human is ready', () => {
@@ -85,5 +87,40 @@ describe('1v1 Ready & Countdown state machine', () => {
 
     const racing = advanceReadyAndCountdownState({ state: countdown, nowMs: 206_000 });
     expect(racing.status).toBe('racing');
+  });
+
+  it('treats leaving during ready-check as cancel and leaving mid-match as a loss for the leaver', () => {
+    const cancelRes = resolveForfeitState({
+      status: 'ready-check',
+      playerIds: ['u-1', 'u-2'],
+      leavingUserId: 'u-1',
+    });
+    expect(cancelRes.changed).toBe(true);
+    expect(cancelRes.status).toBe('cancelled');
+    expect(cancelRes.winnerUserId).toBeNull();
+
+    for (const activePhase of ['countdown', 'racing', 'round-over'] as const) {
+      const forfeitRes = resolveForfeitState({
+        status: activePhase,
+        playerIds: ['u-1', 'u-2'],
+        leavingUserId: 'u-1',
+      });
+      expect(forfeitRes.changed).toBe(true);
+      expect(forfeitRes.status).toBe('finished');
+      expect(forfeitRes.winnerUserId).toBe('u-2');
+      expect(forfeitRes.reason).toBe('player-forfeit');
+    }
+
+    const leaverElo = calculateRankedEloOutcome({
+      playerElo: 1200,
+      opponentElo: 1200,
+      won: false,
+      matchesPlayed: 10,
+      isSweepWin: false,
+      currentWinStreak: 4,
+      isBot: false,
+    });
+    expect(leaverElo.delta).toBeLessThan(0);
+    expect(leaverElo.newWinStreak).toBe(0);
   });
 });
