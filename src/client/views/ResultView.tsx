@@ -30,6 +30,8 @@ import type {
   ShareRequest,
   SoloFinishResponse,
   ThemeMode,
+  TwistFinishResponse,
+  TwistStartResponse,
 } from '../../shared/types';
 import { AvatarBadge } from '../components/AvatarBadge';
 import { ShareCardModal } from '../components/ShareCardModal';
@@ -91,11 +93,24 @@ export type CupResultPayload = {
   lastRoundKeyLog?: KeyLogEntry[] | undefined;
 };
 
+export type TwistResultPayload = {
+  kind: 'twist';
+  data: TwistFinishResponse;
+  twistSession: TwistStartResponse;
+  dayKey: string;
+  postNumber: number;
+  subredditName?: string | null | undefined;
+  sequence?: string[] | undefined;
+  keyLog?: KeyLogEntry[] | undefined;
+  viewer?: PlayerProfile | null | undefined;
+};
+
 export type AnyResultPayload =
   | SoloResultPayload
   | MatchResultPayload
   | DojoResultPayload
-  | CupResultPayload;
+  | CupResultPayload
+  | TwistResultPayload;
 
 type ResultViewProps = {
   result: AnyResultPayload;
@@ -259,6 +274,21 @@ export function ResultView({
               : response.seriesWon === false
                 ? { lostToBot: Boolean(opp?.isBot), lostToHuman: !opp?.isBot }
                 : { isNewPb: false },
+        gapMs: 300,
+        resumeLobbyAfter: true,
+      });
+    } else if (result.kind === 'twist') {
+      const { data } = result;
+      const bossLine = data.beatBoss
+        ? `${data.boss.name}: "${data.boss.playerWinLine}"`
+        : `${data.boss.name}: "${data.boss.playerLoseLine}"`;
+      const sting =
+        audioProfile === 'mute' ? null : data.beatBoss ? 'pb' : data.passed ? 'win' : 'lose';
+      void soundEngine.playResultAudioSequence({
+        sting,
+        voice: data.beatBoss
+          ? { wonDuel: true, captionOverride: bossLine }
+          : { lostToBot: true, captionOverride: bossLine },
         gapMs: 300,
         resumeLobbyAfter: true,
       });
@@ -870,6 +900,200 @@ export function ResultView({
           statusMessage={cardCopyMsg}
           copying={copyingCard}
           onCopyAgain={() => void handleShareCupCard()}
+          onClose={() => setShareModalOpen(false)}
+        />
+      </div>
+    );
+  }
+
+  if (result.kind === 'twist') {
+    const { data, dayKey, postNumber, subredditName, viewer } = result;
+    const bossLine = data.beatBoss ? data.boss.playerWinLine : data.boss.playerLoseLine;
+    const challengeLabel = `${data.twist.name} Twist`;
+    const activeProfile = viewer ?? data.profile;
+
+    const handleShareTwistCard = async () => {
+      await runShareCardAction({
+        variant: 'twist',
+        username: activeProfile.username,
+        snoovatarUrl: activeProfile.snoovatarUrl,
+        countryCode: activeProfile.countryCode,
+        challengeName: challengeLabel,
+        timeMs: data.timeMs,
+        accuracyPct: data.accuracyPct,
+        rankToday: data.rank,
+        totalPlayers: data.totalPlayers,
+        streak: data.twistStreak,
+        bossName: data.boss.name,
+        beatBoss: data.beatBoss,
+        postNumber,
+        subredditName,
+        theme,
+      });
+    };
+
+    return (
+      <div className="mx-auto flex min-h-dvh w-full max-w-md items-center justify-center p-3 sm:p-5">
+        <div className="glass-bezel w-full">
+          <div className="glass-chamber dot-matrix space-y-4 p-5 text-center sm:p-6">
+            <div className="space-y-1">
+              <div className="font-mono text-xs font-extrabold uppercase tracking-wider text-accent">
+                🌀 {challengeLabel}
+                {data.isPractice ? ' · Practice' : ''}
+              </div>
+
+              <div
+                className={`font-mono text-4xl font-extrabold tracking-tight ${
+                  data.deadAtLetter
+                    ? 'text-danger'
+                    : data.passed && data.completed
+                      ? 'text-ink'
+                      : 'text-danger'
+                }`}
+                data-testid="twist-result-headline"
+              >
+                {data.deadAtLetter
+                  ? `DEAD at ${data.deadAtLetter}`
+                  : data.completed && data.timeMs !== null
+                    ? formatMs(data.timeMs)
+                    : 'TIME UP'}
+              </div>
+
+              <div className="text-xs font-semibold text-ink-2">
+                {data.deadAtLetter
+                  ? `Reached ${data.reachedIndex} / ${data.totalLetters} letters before missing ${data.deadAtLetter}`
+                  : data.completed
+                    ? `${data.accuracyPct}% accuracy · ${formatLimitSeconds(data.limitMs)} limit`
+                    : `${data.reachedIndex} / ${data.totalLetters} letters reached`}
+              </div>
+            </div>
+
+            {/* Boss Duel Outcome */}
+            <div
+              className={`rounded-2xl border p-3.5 text-left ${
+                data.beatBoss
+                  ? 'border-win/40 bg-win/10'
+                  : 'border-rose-400/35 bg-rose-500/8'
+              }`}
+              data-testid="twist-boss-outcome"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono text-xs font-extrabold uppercase tracking-wider text-ink">
+                  Boss: {data.boss.name}
+                </span>
+                <span
+                  className={`rounded-full px-2.5 py-0.5 font-mono text-[11px] font-extrabold ${
+                    data.beatBoss ? 'bg-win text-white' : 'bg-rose-500/20 text-danger'
+                  }`}
+                >
+                  {data.beatBoss ? 'BOSS BEATEN 🏆' : `Target ${formatMs(data.bossTargetMs)}`}
+                </span>
+              </div>
+              <p className="mt-1.5 text-xs italic text-ink-2">“{bossLine}”</p>
+            </div>
+
+            {/* Independent Twist Rank & Streak */}
+            <div className="grid grid-cols-2 gap-2 text-left">
+              <div className="subtile rounded-xl px-3 py-2.5">
+                <div className="text-[11px] font-bold uppercase text-ink-3">Twist Rank</div>
+                <div className="mt-0.5 font-mono text-sm font-extrabold text-ink">
+                  {data.rank !== null ? `#${data.rank} of ${data.totalPlayers}` : 'Unranked'}
+                </div>
+                {data.beatenByCount >= 5 && (
+                  <div className="text-[11px] font-semibold text-ink-2">
+                    Boss beaten by {data.beatenByCount}
+                  </div>
+                )}
+              </div>
+
+              <div className="subtile rounded-xl px-3 py-2.5">
+                <div className="text-[11px] font-bold uppercase text-ink-3">Twist Streak</div>
+                <div className="mt-0.5 flex items-center gap-1 font-mono text-sm font-extrabold text-ink">
+                  <Flame className="h-4 w-4 text-amber-500" />
+                  {data.twistStreak}d
+                </div>
+                <div className="text-[11px] font-semibold text-ink-2">
+                  Best: {data.bestTwistStreak}d
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                disabled={sharing || postedTodayState}
+                onClick={(e) =>
+                  void submitPostMyResult(e, {
+                    challengeKind: 'twist-daily',
+                    dayKey,
+                    sequence: result.sequence,
+                    keyLog: result.keyLog,
+                    timeMs: data.timeMs,
+                    challengeName: challengeLabel,
+                    rank: data.rank,
+                  })
+                }
+                className="btn btn-secondary w-full"
+              >
+                {postedTodayState ? (
+                  <>
+                    <Check className="h-4 w-4 text-win" />
+                    Posted ✓
+                  </>
+                ) : (
+                  <>
+                    <MessageSquare className="h-4 w-4" />
+                    {sharing ? 'Posting...' : 'Post my result'}
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                disabled={copyingCard}
+                onClick={() => void handleShareTwistCard()}
+                className="btn btn-secondary w-full"
+              >
+                <ImageIcon className="h-4 w-4" />
+                {copyingCard ? 'Preparing card...' : 'Share Card (1080×1920)'}
+              </button>
+
+              <button type="button" onClick={onPlayAgain} className="btn btn-primary w-full">
+                <RotateCcw className="h-4 w-4" />
+                Play Twist Again
+              </button>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button type="button" onClick={onOpenBoards} className="btn btn-secondary">
+                  <Trophy className="h-4 w-4" />
+                  Boards
+                </button>
+                <button type="button" onClick={onBackHome} className="btn btn-secondary">
+                  <ArrowLeft className="h-4 w-4" />
+                  Home
+                </button>
+              </div>
+            </div>
+
+            {sharedComment && (
+              <div className="rounded-xl bg-win/12 px-3 py-2 text-xs font-semibold text-win">
+                Posted: {sharedComment}
+              </div>
+            )}
+            {shareError && <div className="text-xs font-semibold text-danger">{shareError}</div>}
+
+            <TomorrowChallengePromptCard onOpen={() => setSuggestOpen(true)} />
+          </div>
+        </div>
+
+        <SuggestChallengeModal open={suggestOpen} onClose={() => setSuggestOpen(false)} />
+
+        <ShareCardModal
+          open={shareModalOpen}
+          previewUrl={sharePreviewUrl}
+          statusMessage={cardCopyMsg}
+          copying={copyingCard}
+          onCopyAgain={() => void handleShareTwistCard()}
           onClose={() => setShareModalOpen(false)}
         />
       </div>

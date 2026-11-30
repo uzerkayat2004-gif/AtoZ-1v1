@@ -4,6 +4,10 @@ export const QWERTY_ROWS = [
   ['Z', 'X', 'C', 'V', 'B', 'N', 'M'],
 ] as const;
 
+export function getQwertyRowsForDisplay(mirrored = false): string[][] {
+  return QWERTY_ROWS.map((row) => (mirrored ? [...row].reverse() : [...row]));
+}
+
 export const QWERTY_PHONE_LAYOUT = {
   keyHeightPx: 42,
   gapPx: 4,

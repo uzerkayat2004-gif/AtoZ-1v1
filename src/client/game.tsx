@@ -25,6 +25,8 @@ import type {
   SequenceMode,
   SeriesFormat,
   SoloFinishResponse,
+  TwistFinishResponse,
+  TwistStartResponse,
 } from '../shared/types';
 import { AmbientAlphabetBg } from './components/AmbientAlphabetBg';
 import { BoardsView } from './components/BoardsView';
@@ -46,6 +48,7 @@ type ScreenState =
 type LaunchIntent = {
   tab?: 'today' | '1v1' | 'cup';
   autoStartSolo?: boolean;
+  startTwist?: boolean;
   cupAction?: 'join' | 'watch-final';
 };
 
@@ -249,6 +252,28 @@ export function App() {
           } else {
             handleRequireLogin();
           }
+        } else if (
+          initialLaunchIntent?.startTwist &&
+          !data.isPastDayPost &&
+          !autoLaunchRanRef.current
+        ) {
+          autoLaunchRanRef.current = true;
+          if (data.profile) {
+            void apiClient
+              .startTwist(data.postDayKey)
+              .then((twistSession) => {
+                if (!active) return;
+                setScreen({
+                  kind: 'arena',
+                  session: { kind: 'twist', twistSession, viewer: data.profile ?? null },
+                });
+              })
+              .catch((err) => {
+                showToast(err instanceof Error ? err.message : 'Unable to start Twist');
+              });
+          } else {
+            handleRequireLogin();
+          }
         }
       })
       .catch((err) => {
@@ -261,7 +286,13 @@ export function App() {
     return () => {
       active = false;
     };
-  }, [handleRequireLogin, initialLaunchIntent?.autoStartSolo, initialLaunchIntent?.cupAction, refreshCup]);
+  }, [
+    handleRequireLogin,
+    initialLaunchIntent?.autoStartSolo,
+    initialLaunchIntent?.cupAction,
+    initialLaunchIntent?.startTwist,
+    refreshCup,
+  ]);
 
   useEffect(() => {
     const onFocus = () => {
@@ -289,6 +320,41 @@ export function App() {
       }
     },
     [init]
+  );
+
+  const launchTwistRace = useCallback(async () => {
+    try {
+      await syncServerClock();
+      const twistSession = await apiClient.startTwist(init?.postDayKey);
+      setScreen({
+        kind: 'arena',
+        session: { kind: 'twist', twistSession, viewer: init?.profile ?? null },
+      });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to start Daily Twist');
+    }
+  }, [init]);
+
+  const handleTwistComplete = useCallback(
+    (data: TwistFinishResponse, twistSession: TwistStartResponse, keyLog: KeyLogEntry[]) => {
+      setResultSeq((s) => s + 1);
+      setScreen({
+        kind: 'result',
+        payload: {
+          kind: 'twist',
+          data,
+          twistSession,
+          dayKey: twistSession.dayKey,
+          postNumber: twistSession.postNumber ?? init?.postNumber ?? 1,
+          subredditName: init?.subredditName ?? null,
+          sequence: twistSession.sequence,
+          keyLog,
+          viewer: data.profile ?? init?.profile ?? null,
+        },
+      });
+      void refreshInit();
+    },
+    [init?.postNumber, init?.profile, init?.subredditName, refreshInit]
   );
 
   const handleSoloComplete = useCallback(
@@ -579,7 +645,11 @@ export function App() {
 
       {/* 2s Voice / Roast / Hype Caption Speech Bubble */}
       {voiceCaption && settings.captionsEnabled && (
-        <div className="pointer-events-none fixed left-1/2 top-3 z-50 w-full max-w-sm -translate-x-1/2 px-3">
+        <div
+          className={`pointer-events-none fixed left-1/2 z-50 w-full max-w-sm -translate-x-1/2 px-3 ${
+            screen.kind === 'arena' ? 'bottom-56 sm:bottom-auto sm:top-3' : 'top-3'
+          }`}
+        >
           <div className="flex items-center gap-2 rounded-2xl border border-accent/35 bg-[var(--color-surface)]/95 px-3.5 py-2 text-xs font-bold text-ink shadow-xl backdrop-blur-md">
             <MessageSquareQuote className="h-4 w-4 shrink-0 text-accent" />
             <span>{voiceCaption.caption}</span>
@@ -611,6 +681,7 @@ export function App() {
             onPlayCupMatch={(m) => void handlePlayCupMatch(m)}
             onStartSoloDaily={() => void launchSoloRace('solo-daily')}
             onStartDuelDaily={() => setActiveQueue('duel-daily')}
+            onStartTwistDaily={() => void launchTwistRace()}
             onStartRanked={handleStartRanked}
             onOpenFriendDuel={() => setFriendOpen(true)}
             onStartSprint={() => void launchSoloRace('sprint')}
@@ -645,6 +716,7 @@ export function App() {
               });
             }}
             onCupComplete={handleCupComplete}
+            onTwistComplete={handleTwistComplete}
             onExitArena={() => {
               setScreen({ kind: 'home' });
               void refreshInit();
@@ -675,6 +747,8 @@ export function App() {
               } else if (screen.payload.kind === 'cup') {
                 setHomeTab('cup');
                 setScreen({ kind: 'home' });
+              } else if (screen.payload.kind === 'twist') {
+                void launchTwistRace();
               } else {
                 const mode = screen.payload.match.mode;
                 if (mode === 'duel-daily') setActiveQueue('duel-daily');

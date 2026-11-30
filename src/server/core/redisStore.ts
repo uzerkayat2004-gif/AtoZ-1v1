@@ -7,6 +7,7 @@ import {
   GAME_CONFIG,
   LIVE_MATCH_CONFIG,
 } from '../../shared/config';
+import { pickBossForDay } from '../../shared/bosses';
 import { getCountryByCode, isValidCountryCode } from '../../shared/countries';
 import { computeInactivityDecay } from '../../shared/elo';
 import {
@@ -20,6 +21,10 @@ import {
   computePercentileFaster,
   decodeWinStreakBoardScore,
 } from '../../shared/scoring';
+import {
+  computeTwistBossTargetMs,
+  getTwistForDay,
+} from '../../shared/twists';
 import type {
   BoardTabId,
   DuelDailyStatus,
@@ -32,6 +37,7 @@ import type {
   RankedStanding,
   RankingScope,
   SoloStatus,
+  TwistStatus,
 } from '../../shared/types';
 
 export const REDIS_KEYS = {
@@ -41,6 +47,11 @@ export const REDIS_KEYS = {
   lbDuel: (dayKey: string) => `lb:duel:${dayKey}`,
   duelDone: (dayKey: string, userId: string) => `duel:done:${dayKey}:${userId}`,
   duelStreak: (dayKey: string, userId: string) => `duel:streak:${dayKey}:${userId}`,
+  lbTwist: (dayKey: string) => `lb:twist:${dayKey}`,
+  twistDone: (dayKey: string, userId: string) => `twist:done:${dayKey}:${userId}`,
+  twistTimes: (dayKey: string) => `twist:times:${dayKey}`,
+  twistBeaten: (dayKey: string) => `twist:beaten:${dayKey}`,
+  twistRace: (raceId: string) => `twist:race:${raceId}`,
   winsDay: (dayKey: string) => `wins:day:${dayKey}`,
   winsMonth: (monthKey: string) => `wins:month:${monthKey}`,
   lbCupWins: 'lb:cup:wins',
@@ -75,8 +86,11 @@ export const REDIS_KEYS = {
   userMatch: (userId: string) => `user:match:${userId}`,
   match: (matchId: string) => `match:${matchId}`,
   room: (code: string) => `room:${code.toUpperCase()}`,
-  shareLock: (dayKey: string, kind: 'solo-daily' | 'duel-daily', userId: string) =>
-    `share:${dayKey}:${kind}:${userId}`,
+  shareLock: (
+    dayKey: string,
+    kind: 'solo-daily' | 'duel-daily' | 'cup-daily' | 'twist-daily',
+    userId: string
+  ) => `share:${dayKey}:${kind}:${userId}`,
   flaggedIds: 'flagged:runs:ids',
   flaggedRun: (id: string) => `flagged:run:${id}`,
 };
@@ -1091,6 +1105,8 @@ function getBoardConfig(
       return { key: REDIS_KEYS.lbSolo(dayKey), reverse: false };
     case 'today-1v1':
       return { key: REDIS_KEYS.lbDuel(dayKey), reverse: false };
+    case 'today-twist':
+      return { key: REDIS_KEYS.lbTwist(dayKey), reverse: false };
     case 'wins-today':
       return { key: REDIS_KEYS.winsDay(dayKey), reverse: true };
     case 'wins-month':
@@ -1149,7 +1165,7 @@ export async function getRankedStanding(profile: PlayerProfile): Promise<RankedS
 
 function formatBoardValue(tab: BoardTabId, rawScore: number): string {
   const intScore = Math.floor(rawScore);
-  if (tab === 'today-solo' || tab === 'sprint') {
+  if (tab === 'today-solo' || tab === 'today-twist' || tab === 'sprint') {
     return formatMs(intScore);
   }
   if (tab === 'today-1v1') {
@@ -1336,9 +1352,10 @@ export async function fetchAllBoards(
   dayKey: string,
   monthKey: string
 ): Promise<Record<BoardTabId, LeaderboardResponse>> {
-  const [todaySolo, today1v1, winsToday, winsMonth, cupWins, ranked, sprint] = await Promise.all([
+  const [todaySolo, today1v1, todayTwist, winsToday, winsMonth, cupWins, ranked, sprint] = await Promise.all([
     fetchBoard('today-solo', currentUserId, dayKey, monthKey),
     fetchBoard('today-1v1', currentUserId, dayKey, monthKey),
+    fetchBoard('today-twist', currentUserId, dayKey, monthKey),
     fetchBoard('wins-today', currentUserId, dayKey, monthKey),
     fetchBoard('wins-month', currentUserId, dayKey, monthKey),
     fetchBoard('cup-wins', currentUserId, dayKey, monthKey),
@@ -1349,6 +1366,7 @@ export async function fetchAllBoards(
   return {
     'today-solo': todaySolo,
     'today-1v1': today1v1,
+    'today-twist': todayTwist,
     'wins-today': winsToday,
     'wins-month': winsMonth,
     'cup-wins': cupWins,
@@ -1599,4 +1617,254 @@ export async function resolveFlaggedRun(
   }
 
   return updated;
+}
+
+export type StoredTwistToken = {
+  raceId: string;
+  userId: string;
+  dayKey: string;
+  twistId: TwistStatus['twist']['id'];
+  bossId: string;
+  bossTargetMs: number;
+  sequence: string[];
+  limitMs: number;
+  issuedAtMs: number;
+  isPractice: boolean;
+  used: boolean;
+};
+
+export async function getTwistBossTargetForDay(dayKey: string): Promise<number> {
+  const twist = getTwistForDay(dayKey);
+  const raw = await redis.get(REDIS_KEYS.twistTimes(dayKey));
+  if (!raw) return twist.defaultBossMs;
+  try {
+    const parsed = JSON.parse(raw) as number[];
+    return computeTwistBossTargetMs(twist, Array.isArray(parsed) ? parsed : []);
+  } catch {
+    return twist.defaultBossMs;
+  }
+}
+
+export async function getTwistStatus(
+  userId: string | null,
+  dayKey: string
+): Promise<TwistStatus> {
+  const twist = getTwistForDay(dayKey);
+  const boss = pickBossForDay(dayKey);
+  const [totalPlayers, beatenRaw, bossTargetMs, doneRaw, rankZero] = await Promise.all([
+    redis.zCard(REDIS_KEYS.lbTwist(dayKey)),
+    redis.get(REDIS_KEYS.twistBeaten(dayKey)),
+    getTwistBossTargetForDay(dayKey),
+    userId ? redis.get(REDIS_KEYS.twistDone(dayKey, userId)) : Promise.resolve(undefined),
+    userId ? redis.zRank(REDIS_KEYS.lbTwist(dayKey), userId) : Promise.resolve(undefined),
+  ]);
+
+  const beatenByCount = beatenRaw ? Number.parseInt(beatenRaw, 10) : 0;
+
+  if (!doneRaw) {
+    return {
+      completed: false,
+      officialTimeMs: null,
+      beatBoss: false,
+      deadAtLetter: null,
+      rank: null,
+      totalPlayers,
+      beatenByCount: Number.isFinite(beatenByCount) ? beatenByCount : 0,
+      twist,
+      boss,
+      bossTargetMs,
+    };
+  }
+
+  try {
+    const parsed = JSON.parse(doneRaw) as {
+      officialTimeMs?: number | null;
+      beatBoss?: boolean;
+      deadAtLetter?: string | null;
+    };
+    const rank = rankZero !== undefined ? rankZero + 1 : null;
+    return {
+      completed: true,
+      officialTimeMs: parsed.officialTimeMs ?? null,
+      beatBoss: Boolean(parsed.beatBoss),
+      deadAtLetter: parsed.deadAtLetter ?? null,
+      rank,
+      totalPlayers,
+      beatenByCount: Number.isFinite(beatenByCount) ? beatenByCount : 0,
+      twist,
+      boss,
+      bossTargetMs,
+    };
+  } catch {
+    return {
+      completed: false,
+      officialTimeMs: null,
+      beatBoss: false,
+      deadAtLetter: null,
+      rank: null,
+      totalPlayers,
+      beatenByCount: Number.isFinite(beatenByCount) ? beatenByCount : 0,
+      twist,
+      boss,
+      bossTargetMs,
+    };
+  }
+}
+
+export async function issueTwistRaceToken(params: {
+  userId: string;
+  dayKey: string;
+  twistId: TwistStatus['twist']['id'];
+  bossId: string;
+  bossTargetMs: number;
+  sequence: string[];
+  limitMs: number;
+  issuedAtMs: number;
+  isPractice: boolean;
+}): Promise<StoredTwistToken> {
+  const raceId = createRandomId('twist');
+  const token: StoredTwistToken = {
+    raceId,
+    userId: params.userId,
+    dayKey: params.dayKey,
+    twistId: params.twistId,
+    bossId: params.bossId,
+    bossTargetMs: params.bossTargetMs,
+    sequence: params.sequence,
+    limitMs: params.limitMs,
+    issuedAtMs: params.issuedAtMs,
+    isPractice: params.isPractice,
+    used: false,
+  };
+  await redis.set(REDIS_KEYS.twistRace(raceId), JSON.stringify(token), {
+    expiration: new Date(Date.now() + ANTI_CHEAT_CONFIG.raceTokenTtlSec * 1000),
+  });
+  return token;
+}
+
+export async function consumeTwistRaceToken(
+  raceId: string,
+  userId: string
+): Promise<StoredTwistToken | null> {
+  const key = REDIS_KEYS.twistRace(raceId);
+  const raw = await redis.get(key);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as StoredTwistToken;
+    if (parsed.used || parsed.userId !== userId) return null;
+    await redis.set(key, JSON.stringify({ ...parsed, used: true }), {
+      expiration: new Date(Date.now() + 60_000),
+    });
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export async function recordTwistDailyFinish(params: {
+  userId: string;
+  dayKey: string;
+  yesterdayKey: string;
+  timeMs: number | null;
+  passed: boolean;
+  beatBoss: boolean;
+  deadAtLetter: string | null;
+  bossBadgeLabel: string;
+  nowMs?: number | undefined;
+}): Promise<{
+  isOfficialFirstFinish: boolean;
+  rank: number | null;
+  totalPlayers: number;
+  twistStreak: number;
+  bestTwistStreak: number;
+  beatenByCount: number;
+}> {
+  const nowMs = params.nowMs ?? Date.now();
+  const doneKey = REDIS_KEYS.twistDone(params.dayKey, params.userId);
+  const existingDone = await redis.get(doneKey);
+  const lbKey = REDIS_KEYS.lbTwist(params.dayKey);
+
+  let isOfficialFirstFinish = false;
+
+  if (!existingDone && params.passed && params.timeMs !== null) {
+    isOfficialFirstFinish = true;
+    await Promise.all([
+      redis.set(
+        doneKey,
+        JSON.stringify({
+          officialTimeMs: params.timeMs,
+          beatBoss: params.beatBoss,
+          deadAtLetter: params.deadAtLetter,
+        }),
+        { expiration: new Date(nowMs + BOARD_CONFIG.dailyKeyTtlSec * 1000) }
+      ),
+      redis.zAdd(lbKey, {
+        member: params.userId,
+        score: buildTieBreakScore(params.timeMs, nowMs),
+      }),
+      redis.expire(lbKey, BOARD_CONFIG.dailyKeyTtlSec),
+    ]);
+
+    // Track real run times for adaptive Boss difficulty
+    const timesRaw = await redis.get(REDIS_KEYS.twistTimes(params.dayKey));
+    const prevTimes: number[] = timesRaw ? (JSON.parse(timesRaw) as number[]) : [];
+    const nextTimes = [...prevTimes, params.timeMs].slice(-100);
+    await redis.set(REDIS_KEYS.twistTimes(params.dayKey), JSON.stringify(nextTimes), {
+      expiration: new Date(nowMs + BOARD_CONFIG.dailyKeyTtlSec * 1000),
+    });
+
+    // Advance Twist streak independently from Solo/1v1 streak
+    const profRaw = await redis.hGetAll(REDIS_KEYS.profile(params.userId));
+    const prevTwistStreak = parseIntOrDefault(profRaw['twistStreak'], 0);
+    const prevBest = parseIntOrDefault(profRaw['bestTwistStreak'], 0);
+    const lastDay = profRaw['lastTwistStreakDay'] ? profRaw['lastTwistStreakDay'] : null;
+    const streakOut = advanceDailyStreak(
+      {
+        streak: prevTwistStreak,
+        bestStreak: prevBest,
+        lastStreakDay: lastDay,
+      },
+      params.dayKey,
+      params.yesterdayKey
+    );
+    await redis.hSet(REDIS_KEYS.profile(params.userId), {
+      twistStreak: String(streakOut.streak),
+      bestTwistStreak: String(streakOut.bestStreak),
+      lastTwistStreakDay: streakOut.lastStreakDay ?? params.dayKey,
+    });
+  }
+
+  // Boss beaten credit (if first time beating today's Boss on any attempt!)
+  if (params.beatBoss) {
+    const prof = await getProfile(params.userId, nowMs);
+    const badges = prof?.bossBadges ?? [];
+    if (!badges.includes(params.bossBadgeLabel)) {
+      const updatedBadges = [params.bossBadgeLabel, ...badges].slice(0, 50);
+      await Promise.all([
+        redis.incrBy(REDIS_KEYS.twistBeaten(params.dayKey), 1),
+        redis.hIncrBy(REDIS_KEYS.profile(params.userId), 'bossesBeaten', 1),
+        redis.hSet(REDIS_KEYS.profile(params.userId), {
+          bossBadges: JSON.stringify(updatedBadges),
+        }),
+      ]);
+      await redis.expire(REDIS_KEYS.twistBeaten(params.dayKey), BOARD_CONFIG.dailyKeyTtlSec);
+    }
+  }
+
+  const [rankZero, totalPlayers, beatenRaw, finalProfile] = await Promise.all([
+    redis.zRank(lbKey, params.userId),
+    redis.zCard(lbKey),
+    redis.get(REDIS_KEYS.twistBeaten(params.dayKey)),
+    getProfile(params.userId, nowMs),
+  ]);
+
+  const beatenByCount = beatenRaw ? Number.parseInt(beatenRaw, 10) : 0;
+  return {
+    isOfficialFirstFinish,
+    rank: rankZero !== undefined ? rankZero + 1 : null,
+    totalPlayers,
+    twistStreak: finalProfile?.twistStreak ?? 0,
+    bestTwistStreak: finalProfile?.bestTwistStreak ?? 0,
+    beatenByCount: Number.isFinite(beatenByCount) ? beatenByCount : 0,
+  };
 }

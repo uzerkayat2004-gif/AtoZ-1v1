@@ -26,6 +26,9 @@ import type {
   ShareResponse,
   SoloFinishRequest,
   SoloFinishResponse,
+  TwistFinishRequest,
+  TwistFinishResponse,
+  TwistStartResponse,
 } from '../../shared/types';
 
 let serverClockOffsetMs = 0;
@@ -355,5 +358,23 @@ export const apiClient = {
       champion: CupParticipant | null;
       serverNow: number;
     }>(`/api/cup/watch?${qs.toString()}`, { cache: 'no-store' }, 2);
+  },
+  startTwist(dayKey?: string): Promise<TwistStartResponse> {
+    return fetchJson<TwistStartResponse>('/api/twist/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dayKey }),
+    });
+  },
+  finishTwist(body: TwistFinishRequest): Promise<TwistFinishResponse> {
+    return fetchJson<TwistFinishResponse>(
+      '/api/twist/finish',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      },
+      3
+    );
   },
 };

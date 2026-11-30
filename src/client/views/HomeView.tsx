@@ -73,6 +73,7 @@ type HomeViewProps = {
   onPlayCupMatch: (match: CupMatch) => void;
   onStartSoloDaily: () => void;
   onStartDuelDaily: () => void;
+  onStartTwistDaily: () => void;
   onStartRanked: () => void;
   onOpenFriendDuel: () => void;
   onStartSprint: () => void;
@@ -108,6 +109,7 @@ export function HomeView({
   onPlayCupMatch,
   onStartSoloDaily,
   onStartDuelDaily,
+  onStartTwistDaily,
   onStartRanked,
   onOpenFriendDuel,
   onStartSprint,
@@ -126,7 +128,7 @@ export function HomeView({
     return () => window.clearInterval(t);
   }, []);
 
-  const { daily, profile, soloStatus, duelStatus, loggedIn, rankedStanding } = init;
+  const { daily, profile, soloStatus, duelStatus, twistStatus, loggedIn, rankedStanding } = init;
   const resetLabel = formatUtcResetCountdown(nowMs);
   const elo = profile?.rating ?? 1000;
   const rankedPlayed = (profile?.rankedWins ?? 0) + (profile?.rankedLosses ?? 0);
@@ -452,6 +454,60 @@ export function HomeView({
                 {!loggedIn ? 'Log in for 1v1' : '1v1 Me'}
                 <ArrowRight className="h-4 w-4" />
               </button>
+            </div>
+
+            {/* 3rd Daily: Daily Twist + Boss (medium Play Twist button, max 2 big buttons kept) */}
+            <div
+              className="card space-y-2 rounded-2xl border border-purple-400/30 bg-purple-500/5 p-3.5"
+              data-testid="today-twist-card"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5 font-mono text-xs font-extrabold uppercase tracking-wider text-purple-600 dark:text-purple-300">
+                    <span>🌀 Daily Twist: {twistStatus.twist.name}</span>
+                    <span className="text-ink-3">·</span>
+                    <span>{formatLimitSeconds(twistStatus.twist.limitMs)} limit</span>
+                    {twistStatus.completed && twistStatus.officialTimeMs !== null && (
+                      <span className="rounded-full bg-win/15 px-2 py-0.5 text-[10px] text-win">
+                        ✓ {formatMs(twistStatus.officialTimeMs)}
+                        {twistStatus.rank ? ` (#${twistStatus.rank})` : ''}
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-0.5 text-xs font-semibold text-ink">{twistStatus.twist.rule}</p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={loggedIn ? onStartTwistDaily : onRequireLogin}
+                  className="btn btn-secondary btn-sm shrink-0"
+                  data-testid="play-twist-btn"
+                >
+                  <Zap className="h-3.5 w-3.5 text-purple-500" />
+                  {loggedIn ? 'Play Twist' : 'Log in'}
+                </button>
+              </div>
+
+              <div className="subtile flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-[11px]">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-ink-2">
+                  <Bot className="h-3.5 w-3.5 text-accent" />
+                  <span>
+                    Boss: <strong className="text-ink">{twistStatus.boss.name}</strong> ·{' '}
+                    <span className="font-mono">{formatMs(twistStatus.bossTargetMs)}</span>
+                    {twistStatus.beatenByCount >= 5
+                      ? ` · beaten by ${twistStatus.beatenByCount}`
+                      : ''}
+                  </span>
+                  {twistStatus.beatBoss && (
+                    <span className="rounded-full bg-win/15 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-win">
+                      Boss Beaten ✓
+                    </span>
+                  )}
+                </span>
+                <span className="font-mono text-[10px] font-bold text-ink-3">
+                  Tomorrow&apos;s twist: ???
+                </span>
+              </div>
             </div>
 
             {/* Daily Cup Strip + Featured Watch the Grand Final Banner */}

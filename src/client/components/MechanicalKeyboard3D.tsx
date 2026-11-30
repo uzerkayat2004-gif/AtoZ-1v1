@@ -1,14 +1,10 @@
 import { type ReactNode } from 'react';
 import { motion } from 'framer-motion';
 import {
-  QWERTY_ROWS,
   computeQwertyKeyStates,
+  getQwertyRowsForDisplay,
   getRunSliceInfo,
 } from '../../shared/qwertyLayout';
-
-const QWERTY_ROW_1 = QWERTY_ROWS[0];
-const QWERTY_ROW_2 = QWERTY_ROWS[1];
-const QWERTY_ROW_3 = QWERTY_ROWS[2];
 
 type MechanicalKeyboard3DProps = {
   sequence: string[];
@@ -21,6 +17,8 @@ type MechanicalKeyboard3DProps = {
   recentHitLetter?: string | null | undefined;
   hitKey?: number | undefined;
   shakeKey: number;
+  mirrored?: boolean | undefined;
+  blackout?: boolean | undefined;
   spaceLabel?: string | undefined;
   onLetterPress?: ((letter: string) => void) | undefined;
   onReset?: (() => void) | undefined;
@@ -40,6 +38,8 @@ export function MechanicalKeyboard3D({
   recentHitLetter,
   hitKey = 0,
   shakeKey,
+  mirrored = false,
+  blackout = false,
   spaceLabel = 'A → Z  CUSTOM MECHANICAL',
   onLetterPress,
   onReset,
@@ -47,6 +47,7 @@ export function MechanicalKeyboard3D({
   topSlot,
   bottomSlot,
 }: MechanicalKeyboard3DProps) {
+  const [row1 = [], row2 = [], row3 = []] = getQwertyRowsForDisplay(mirrored);
   const slice = getRunSliceInfo(sequence, cursor);
   const { sliceStart, visibleSlice } = slice;
   const keyStates = computeQwertyKeyStates({
@@ -61,20 +62,24 @@ export function MechanicalKeyboard3D({
 
   const justHitLetter = cursor > 0 ? sequence[cursor - 1] : undefined;
   const rivalTargetLetter =
-    running && active && rivalCursor !== undefined && rivalCursor < sequence.length
+    !blackout && running && active && rivalCursor !== undefined && rivalCursor < sequence.length
       ? sequence[rivalCursor]
       : undefined;
 
   const renderAlphaCap = (letter: string) => {
-    const visualState = keyStates.get(letter) ?? 'idle';
-    const isTarget = visualState === 'active';
-    const isNext = visualState === 'next';
-    const isJustHitState = visualState === 'just-hit';
-    const isDone = visualState === 'done';
-    const isWrong = visualState === 'wrong';
+    const rawVisualState = keyStates.get(letter) ?? 'idle';
+    const isWrong = rawVisualState === 'wrong';
+    const isJustHitState = rawVisualState === 'just-hit';
+    const isTarget = !blackout && rawVisualState === 'active';
+    const isNext = !blackout && rawVisualState === 'next';
+    const isDone = !blackout && rawVisualState === 'done';
     const isJustHit = (isJustHitState || letter === justHitLetter) && running;
     const isRivalTarget = letter === rivalTargetLetter && !isTarget;
-    const isHoming = letter === 'F' || letter === 'J';
+    const isHoming = !blackout && (letter === 'F' || letter === 'J');
+    const visualState =
+      blackout && rawVisualState !== 'wrong' && rawVisualState !== 'just-hit'
+        ? 'idle'
+        : rawVisualState;
 
     let cls = 'mech-cap';
     if (isWrong) {
@@ -115,7 +120,13 @@ export function MechanicalKeyboard3D({
           onLetterPress ? 'cursor-pointer' : 'cursor-default'
         } ${cls}`}
       >
-        <span className="relative z-10">{letter}</span>
+        <span
+          className={`relative z-10 transition-opacity duration-500 ${
+            blackout ? 'opacity-0' : 'opacity-100'
+          }`}
+        >
+          {letter}
+        </span>
         {isHoming && (
           <span
             aria-hidden="true"
@@ -189,7 +200,11 @@ export function MechanicalKeyboard3D({
           })}
         </div>
 
-        <div className="mech-plate-well space-y-2 p-3">
+        <div
+          className="mech-plate-well space-y-2 p-3"
+          data-blackout={blackout ? 'true' : undefined}
+          data-mirrored={mirrored ? 'true' : undefined}
+        >
           <div className="flex items-center gap-2">
             <button
               type="button"
@@ -200,7 +215,7 @@ export function MechanicalKeyboard3D({
             >
               ESC
             </button>
-            {QWERTY_ROW_1.map(renderAlphaCap)}
+            {row1.map(renderAlphaCap)}
             <div className="mech-cap-mod flex h-12 w-14 shrink-0 select-none items-center justify-center font-mono text-xs font-bold">
               ⌫
             </div>
@@ -210,7 +225,7 @@ export function MechanicalKeyboard3D({
             <div className="mech-cap-mod flex h-12 w-16 shrink-0 select-none items-center justify-center font-mono text-[10px] font-bold">
               TAB
             </div>
-            <div className="flex flex-1 items-center gap-2">{QWERTY_ROW_2.map(renderAlphaCap)}</div>
+            <div className="flex flex-1 items-center gap-2">{row2.map(renderAlphaCap)}</div>
             <button
               type="button"
               tabIndex={-1}
@@ -226,7 +241,7 @@ export function MechanicalKeyboard3D({
               SHIFT
             </div>
             <div className="flex flex-1 items-center gap-2 px-1">
-              {QWERTY_ROW_3.map(renderAlphaCap)}
+              {row3.map(renderAlphaCap)}
             </div>
             <div className="mech-cap-mod flex h-12 w-22 shrink-0 select-none items-center justify-center font-mono text-[10px] font-bold">
               SHIFT

@@ -1,8 +1,8 @@
 import { motion } from 'framer-motion';
 import {
   QWERTY_PHONE_LAYOUT,
-  QWERTY_ROWS,
   computeQwertyKeyStates,
+  getQwertyRowsForDisplay,
   getRunSliceInfo,
 } from '../../shared/qwertyLayout';
 import type { RoundPhase } from '../../shared/typingEngine';
@@ -20,6 +20,8 @@ type KeyRibbonProps = {
   shakeKey: number;
   phase: RoundPhase;
   stunRemainingRatio?: number | undefined;
+  mirrored?: boolean | undefined;
+  blackout?: boolean | undefined;
   onLetterPress?: ((letter: string) => void) | undefined;
 };
 
@@ -33,6 +35,8 @@ function PhoneQwertyKeyboard({
   recentHitLetter,
   hitKey = 0,
   shakeKey,
+  mirrored = false,
+  blackout = false,
   onLetterPress,
 }: {
   sequence: string[];
@@ -44,8 +48,11 @@ function PhoneQwertyKeyboard({
   recentHitLetter?: string | null | undefined;
   hitKey?: number | undefined;
   shakeKey: number;
+  mirrored?: boolean | undefined;
+  blackout?: boolean | undefined;
   onLetterPress?: ((letter: string) => void) | undefined;
 }) {
+  const rows = getQwertyRowsForDisplay(mirrored);
   const keyStates = computeQwertyKeyStates({
     sequence,
     cursor,
@@ -60,8 +67,10 @@ function PhoneQwertyKeyboard({
     <div
       className="phone-kb-dock w-full space-y-1.5 p-1.5 select-none"
       data-testid="phone-qwerty-keyboard"
+      data-blackout={blackout ? 'true' : undefined}
+      data-mirrored={mirrored ? 'true' : undefined}
     >
-      {QWERTY_ROWS.map((row, rowIndex) => {
+      {rows.map((row, rowIndex) => {
         const insetPct = QWERTY_PHONE_LAYOUT.rowSideInsetPct[rowIndex] ?? 0;
         return (
           <div
@@ -74,11 +83,13 @@ function PhoneQwertyKeyboard({
             }}
           >
             {row.map((letter) => {
-              const visualState = keyStates.get(letter) ?? 'idle';
-              const isWrong = visualState === 'wrong';
-              const isJustHit = visualState === 'just-hit';
-              const isTarget = visualState === 'active';
-              const isDone = visualState === 'done';
+              const rawVisualState = keyStates.get(letter) ?? 'idle';
+              const isWrong = rawVisualState === 'wrong';
+              const isJustHit = rawVisualState === 'just-hit';
+              const isTarget = !blackout && rawVisualState === 'active';
+              const isDone = !blackout && rawVisualState === 'done';
+              const visualState =
+                blackout && !isWrong && !isJustHit ? 'idle' : rawVisualState;
 
               let cls = 'phone-key';
               if (isWrong) cls = 'phone-key-wrong animate-key-shake';
@@ -108,7 +119,13 @@ function PhoneQwertyKeyboard({
                     onLetterPress ? 'cursor-pointer' : 'cursor-default'
                   } ${cls}`}
                 >
-                  {letter}
+                  <span
+                    className={`transition-opacity duration-500 ${
+                      blackout ? 'opacity-0' : 'opacity-100'
+                    }`}
+                  >
+                    {letter}
+                  </span>
                 </motion.button>
               );
             })}
@@ -131,6 +148,8 @@ export function KeyRibbon({
   shakeKey,
   phase,
   stunRemainingRatio = 1,
+  mirrored = false,
+  blackout = false,
   onLetterPress,
 }: KeyRibbonProps) {
   const slice = getRunSliceInfo(sequence, cursor);
@@ -181,6 +200,8 @@ export function KeyRibbon({
           recentHitLetter={recentHitLetter}
           hitKey={hitKey}
           shakeKey={shakeKey}
+          mirrored={mirrored}
+          blackout={blackout}
           onLetterPress={onLetterPress}
         />
       </div>
@@ -198,6 +219,8 @@ export function KeyRibbon({
           recentHitLetter={recentHitLetter}
           hitKey={hitKey}
           shakeKey={shakeKey}
+          mirrored={mirrored}
+          blackout={blackout}
           spaceLabel={spaceLabel}
           onLetterPress={onLetterPress}
         />

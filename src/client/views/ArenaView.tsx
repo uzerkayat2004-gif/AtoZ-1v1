@@ -17,6 +17,7 @@ import { LIVE_MATCH_CONFIG, MATCH_EMOTES, getMatchRealtimeChannel } from '../../
 import { computeGhostCursorAtElapsed } from '../../shared/ghosts';
 import { getCountdownNumber } from '../../shared/readyStateMachine';
 import { generateSequence } from '../../shared/sequences';
+import { isTwistDesktopKeyboardDisabled } from '../../shared/twists';
 import type {
   AudioProfile,
   BotPreset,
@@ -33,6 +34,8 @@ import type {
   SeriesFormat,
   SoloFinishResponse,
   ThemeMode,
+  TwistFinishResponse,
+  TwistStartResponse,
 } from '../../shared/types';
 import { AvatarBadge, AvatarCircle } from '../components/AvatarBadge';
 import { KeyRibbon } from '../components/KeyRibbon';
@@ -73,6 +76,11 @@ export type ArenaSession =
       kind: 'cup-match';
       cupSession: CupStartMatchResponse;
       viewer: PlayerProfile;
+    }
+  | {
+      kind: 'twist';
+      twistSession: TwistStartResponse;
+      viewer?: PlayerProfile | null | undefined;
     };
 
 type CupSubmittedRound = {
@@ -117,6 +125,11 @@ type ArenaViewProps = {
       lastRoundSequence: string[];
       lastRoundKeyLog: KeyLogEntry[];
     }
+  ) => void;
+  onTwistComplete: (
+    res: TwistFinishResponse,
+    twistSession: TwistStartResponse,
+    keyLog: KeyLogEntry[]
   ) => void;
   onExitArena: () => void;
 };
@@ -172,6 +185,7 @@ function ArenaRoundRunner({
   onDismissHint,
   onSoloComplete,
   onLiveMatchComplete,
+  onTwistComplete,
   onExitArena,
 }: RoundRunnerProps) {
   const cupRoundSpec = useMemo(() => {
@@ -187,6 +201,7 @@ function ArenaRoundRunner({
     if (session.kind === 'solo') return session.race.sequence;
     if (session.kind === 'live-match') return liveMatch?.sequence ?? session.match.sequence;
     if (session.kind === 'cup-match') return cupRoundSpec?.sequence ?? generateSequence('classic');
+    if (session.kind === 'twist') return session.twistSession.sequence;
     return generateSequence(session.sequenceMode);
   }, [cupRoundSpec?.sequence, liveMatch?.sequence, session]);
 
@@ -283,8 +298,16 @@ function ArenaRoundRunner({
       if (Math.random() < 0.5) {
         void soundEngine.playVoiceLine('taunt_start');
       }
+      return;
     }
-  }, [initialMatchStatus, session.kind]);
+    if (session.kind === 'twist' && !tauntPlayedRef.current) {
+      tauntPlayedRef.current = true;
+      const boss = session.twistSession.boss;
+      void soundEngine.playVoiceLine('taunt_start', {
+        captionOverride: `${boss.name}: "${boss.introLine}"`,
+      });
+    }
+  }, [initialMatchStatus, session]);
 
   useEffect(() => {
     soloStartRef.current = soloStartAtMs;
@@ -297,7 +320,9 @@ function ArenaRoundRunner({
   const viewerUserId =
     session.kind === 'live-match' || session.kind === 'bot-dojo' || session.kind === 'cup-match'
       ? session.viewer.userId
-      : 'solo';
+      : session.kind === 'twist'
+        ? (session.viewer?.userId ?? 'twist')
+        : 'solo';
 
   const limitMs =
     session.kind === 'solo'
@@ -306,7 +331,9 @@ function ArenaRoundRunner({
         ? (liveMatch?.roundLimitMs ?? session.match.roundLimitMs)
         : session.kind === 'cup-match'
           ? session.cupSession.limitMs
-          : null;
+          : session.kind === 'twist'
+            ? session.twistSession.limitMs
+            : null;
 
   const showEmoteBubble = useCallback((userId: string, emote: MatchEmote) => {
     const seq = ++emoteSeqRef.current;
@@ -377,6 +404,44 @@ function ArenaRoundRunner({
     [audioProfile, onDismissHint, onSoloComplete, session]
   );
 
+  const submitTwistAttempt = useCallback(
+    async (stateSnapshot: TypingState, timedOut: boolean, deadAtLetter?: string | null) => {
+      if (session.kind !== 'twist' || submittedRef.current) return;
+      submittedRef.current = true;
+      lastRoundKeyLogRef.current = stateSnapshot.keyLog;
+
+      const exec = async () => {
+        setSubmitting(true);
+        setSubmitError(null);
+        try {
+          const res = await apiClient.finishTwist({
+            raceId: session.twistSession.raceId,
+            keyLog: stateSnapshot.keyLog,
+            mistakes: stateSnapshot.mistakes,
+            falseStarted: stateSnapshot.falseStarted,
+            timedOut,
+            deadAtLetter: deadAtLetter ?? null,
+          });
+          soundEngine.playFinish(audioProfile);
+          onDismissHint();
+          onTwistComplete(res, session.twistSession, stateSnapshot.keyLog);
+        } catch (err) {
+          setSubmitError(
+            err instanceof Error
+              ? err.message
+              : 'Network error while saving Twist run. Tap Retry.'
+          );
+        } finally {
+          setSubmitting(false);
+        }
+      };
+
+      pendingRetryRef.current = exec;
+      await exec();
+    },
+    [audioProfile, onDismissHint, onTwistComplete, session]
+  );
+
   const submitLiveMatchRound = useCallback(
     async (stateSnapshot: TypingState, timedOut: boolean) => {
       if (session.kind !== 'live-match' || !liveMatch || submittedRef.current) return;
@@ -441,7 +506,11 @@ function ArenaRoundRunner({
       return;
     }
 
-    if (session.kind === 'bot-dojo' || session.kind === 'cup-match') {
+    if (
+      session.kind === 'bot-dojo' ||
+      session.kind === 'cup-match' ||
+      session.kind === 'twist'
+    ) {
       startingGoRef.current = true;
       const startAt = Date.now() + 3000;
       dojoStartRef.current = startAt;
@@ -665,7 +734,11 @@ function ArenaRoundRunner({
             : dojoStartRef.current;
 
       const refNow =
-        session.kind === 'bot-dojo' || session.kind === 'cup-match' ? Date.now() : nowServer;
+        session.kind === 'bot-dojo' ||
+        session.kind === 'cup-match' ||
+        session.kind === 'twist'
+          ? Date.now()
+          : nowServer;
 
       if (st.phase === 'countdown' && targetStartMs !== null && targetStartMs > 0) {
         const maxCdSec = session.kind === 'live-match' ? 5 : 3;
@@ -724,6 +797,12 @@ function ArenaRoundRunner({
         } else if (session.kind === 'cup-match' && cupRoundSpec) {
           const cIdx = computeGhostCursorAtElapsed(cupRoundSpec.ghost.offsetsMs, raceElapsed);
           setBotGhostCursor(cIdx);
+        } else if (session.kind === 'twist') {
+          const bIdx = computeGhostCursorAtElapsed(
+            session.twistSession.bossGhost.offsetsMs,
+            raceElapsed
+          );
+          setBotGhostCursor(bIdx);
         }
 
         if (limitMs !== null) {
@@ -747,6 +826,8 @@ function ArenaRoundRunner({
             setStunRatio(0);
             if (session.kind === 'solo') {
               void submitSoloAttempt(timedOutState, true);
+            } else if (session.kind === 'twist') {
+              void submitTwistAttempt(timedOutState, true, null);
             } else if (session.kind === 'live-match') {
               void submitLiveMatchRound(timedOutState, true);
             } else if (session.kind === 'cup-match' && cupRoundSpec) {
@@ -788,6 +869,7 @@ function ArenaRoundRunner({
     session,
     submitLiveMatchRound,
     submitSoloAttempt,
+    submitTwistAttempt,
     viewerUserId,
   ]);
 
@@ -825,6 +907,25 @@ function ArenaRoundRunner({
       }
 
       if (outcome.type === 'miss') {
+        if (session.kind === 'twist' && session.twistSession.twist.suddenDeath) {
+          const deadLetter = current.sequence[current.cursor] ?? null;
+          const diedState: TypingState = {
+            ...outcome.state,
+            phase: 'finished',
+            finishTimeMs: keyTs,
+            stunnedUntilMs: 0,
+          };
+          typingRef.current = diedState;
+          setTypingState(diedState);
+          comboRef.current = 0;
+          setComboCount(0);
+          soundEngine.playStun(audioProfile);
+          setStunRatio(0);
+          setWrongLetter(outcome.pressedKey);
+          setShakeKey((k) => k + 1);
+          void submitTwistAttempt(diedState, false, deadLetter);
+          return;
+        }
         typingRef.current = outcome.state;
         setTypingState(outcome.state);
         comboRef.current = 0;
@@ -900,6 +1001,8 @@ function ArenaRoundRunner({
         soundEngine.playFinish(audioProfile);
         if (session.kind === 'solo') {
           void submitSoloAttempt(outcome.state, false);
+        } else if (session.kind === 'twist') {
+          void submitTwistAttempt(outcome.state, false, null);
         } else if (session.kind === 'live-match') {
           void submitLiveMatchRound(outcome.state, false);
         } else if (session.kind === 'bot-dojo' && dojoBotSchedule) {
@@ -940,8 +1043,12 @@ function ArenaRoundRunner({
       session,
       submitLiveMatchRound,
       submitSoloAttempt,
+      submitTwistAttempt,
     ]
   );
+
+  const twistDesktopKeyboardDisabled =
+    session.kind === 'twist' && isTwistDesktopKeyboardDisabled(session.twistSession.twist);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -974,11 +1081,16 @@ function ArenaRoundRunner({
       const letter = extractLetter(e.key);
       if (!letter) return;
       e.preventDefault();
+      if (twistDesktopKeyboardDisabled) {
+        return;
+      }
       handleLetterInput(letter, keyTs);
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
-      if (!e.isTrusted || e.isComposing || !settings.keyUpSound) return;
+      if (!e.isTrusted || e.isComposing || !settings.keyUpSound || twistDesktopKeyboardDisabled) {
+        return;
+      }
       if (typingRef.current.phase === 'racing' && extractLetter(e.key)) {
         soundEngine.playKeyUp(audioProfile);
       }
@@ -997,6 +1109,7 @@ function ArenaRoundRunner({
     settings.keyUpSound,
     triggerLiveReady,
     triggerStartGo,
+    twistDesktopKeyboardDisabled,
   ]);
 
   // Forfeit immediately if tab/webview closes while an active 1v1 match is running
@@ -1066,11 +1179,25 @@ function ArenaRoundRunner({
                 : session.cupSession.opponent.snoovatarUrl,
               isBot: session.cupSession.againstPacer || session.cupSession.opponent.isBot,
             }
-          : null;
+          : session.kind === 'twist'
+            ? {
+                userId: session.twistSession.boss.id,
+                username: `${session.twistSession.boss.name} (${formatMs(session.twistSession.bossTargetMs)})`,
+                snoovatarUrl: null,
+                isBot: true,
+              }
+            : null;
 
-  const isBotOpp = Boolean(oppPlayer?.isBot) || session.kind === 'cup-match';
+  const isBotOpp =
+    Boolean(oppPlayer?.isBot) || session.kind === 'cup-match' || session.kind === 'twist';
   const rivalCursor = isBotOpp ? botGhostCursor : realtimeRivalCursor;
   const stunned = typingState.phase === 'racing' && stunRatio > 0;
+  const twistMirrored = session.kind === 'twist' && session.twistSession.twist.mirrored;
+  const twistBlackoutActive =
+    session.kind === 'twist' &&
+    session.twistSession.twist.blackoutAfterMs !== null &&
+    typingState.phase === 'racing' &&
+    elapsedMs >= session.twistSession.twist.blackoutAfterMs;
 
   const selfScore =
     session.kind === 'live-match' && liveMatch
@@ -1125,7 +1252,9 @@ function ArenaRoundRunner({
               : `Ranked 1v1 · Round ${liveMatch?.currentRound ?? 1}`
         : session.kind === 'cup-match'
           ? `${session.cupSession.match.roundLabel} · R${cupRound}/${session.cupSession.seriesFormat}`
-          : `Dojo vs ${session.bot.name} · Round ${dojoRound}`;
+          : session.kind === 'twist'
+            ? `Daily Twist · ${session.twistSession.twist.name}`
+            : `Dojo vs ${session.bot.name} · Round ${dojoRound}`;
 
   return (
     <div className="dot-matrix flex h-dvh w-full flex-col justify-between overflow-hidden bg-[var(--color-bg)] px-2 py-1.5 sm:px-5 sm:py-4">
@@ -1145,6 +1274,9 @@ function ArenaRoundRunner({
           </div>
           {session.kind === 'solo' && session.race.isPractice && (
             <div className="text-[10px] font-bold text-ink-3">Practice Attempt</div>
+          )}
+          {session.kind === 'twist' && session.twistSession.isPractice && (
+            <div className="text-[10px] font-bold text-ink-3">Practice Twist</div>
           )}
         </div>
 
@@ -1240,7 +1372,7 @@ function ArenaRoundRunner({
               />
             </div>
             <span className="font-mono text-xs font-bold text-ink">
-              {oppPlayer ? `${selfScore} · ` : ''}
+              {oppPlayer && session.kind !== 'twist' ? `${selfScore} · ` : ''}
               {typingState.cursor}/{totalLetters}
             </span>
           </div>
@@ -1268,7 +1400,8 @@ function ArenaRoundRunner({
                 on {rivalLetter}
               </span>
               <span className="font-mono text-xs font-bold text-ink-2">
-                {oppScore} · {rivalCursor}/{totalLetters}
+                {session.kind !== 'twist' ? `${oppScore} · ` : ''}
+                {rivalCursor}/{totalLetters}
               </span>
             </div>
           )}
@@ -1310,11 +1443,39 @@ function ArenaRoundRunner({
           })}
         </div>
 
-        {/* Ready Gate (Solo / Dojo START or 1v1 READY check) */}
+        {/* Ready Gate (Solo / Dojo / Twist START or 1v1 READY check) */}
         {typingState.phase === 'ready' && !isReadyCheck && (
           <div className="card-glass flex flex-col items-center justify-center gap-2 px-4 py-4 text-center">
+            {session.kind === 'twist' && (
+              <div className="w-full max-w-xl space-y-1.5 rounded-2xl border border-indigo-200/60 bg-indigo-500/8 px-3.5 py-2.5 dark:border-[#EBA87B]/25 dark:bg-[#EBA87B]/8">
+                <div className="flex flex-wrap items-center justify-center gap-2 text-xs font-extrabold uppercase tracking-wider text-accent">
+                  <span>🌀 {session.twistSession.twist.name}</span>
+                  <span className="text-ink-3">·</span>
+                  <span>
+                    Boss: {session.twistSession.boss.name} (
+                    {formatMs(session.twistSession.bossTargetMs)})
+                  </span>
+                </div>
+                <div className="text-xs font-semibold text-ink">
+                  {session.twistSession.twist.rule}
+                </div>
+                <div className="text-[11px] italic text-ink-2">
+                  “{session.twistSession.boss.introLine}”
+                </div>
+                {session.twistSession.twist.clickOnly && (
+                  <div
+                    className="rounded-xl bg-amber-500/15 px-3 py-1 text-xs font-extrabold text-amber-700 dark:text-amber-300"
+                    data-testid="twist-click-only-note"
+                  >
+                    Mouse only today, your keyboard won't work.
+                  </div>
+                )}
+              </div>
+            )}
             <div className="font-mono text-xs font-bold uppercase tracking-wider text-ink-3">
-              Ready when you are · Press Space / Enter or tap START
+              {session.kind === 'twist' && session.twistSession.twist.clickOnly
+                ? 'Tap START or press Space / Enter · Click keys below once GO! appears'
+                : 'Ready when you are · Press Space / Enter or tap START'}
             </div>
             <button
               type="button"
@@ -1325,6 +1486,37 @@ function ArenaRoundRunner({
               <Play className="h-4 w-4 fill-current" />
               {startingGo ? 'Starting...' : 'START'}
             </button>
+          </div>
+        )}
+
+        {session.kind === 'twist' && typingState.phase === 'racing' && (
+          <div className="flex flex-wrap items-center justify-center gap-2 text-[11px] font-bold">
+            {session.twistSession.twist.clickOnly && (
+              <span
+                className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-amber-700 dark:text-amber-300"
+                data-testid="twist-racing-click-only"
+              >
+                Mouse only today, your keyboard won't work.
+              </span>
+            )}
+            {session.twistSession.twist.blackoutAfterMs !== null && (
+              <span
+                className={`rounded-full px-2.5 py-0.5 font-mono uppercase ${
+                  twistBlackoutActive
+                    ? 'bg-purple-600 text-white'
+                    : 'bg-purple-500/15 text-purple-600 dark:text-purple-300'
+                }`}
+              >
+                {twistBlackoutActive
+                  ? 'BLACKOUT ACTIVE · CLICK FROM MEMORY'
+                  : `Blackout in ${Math.max(1, Math.ceil((session.twistSession.twist.blackoutAfterMs - elapsedMs) / 1000))}s`}
+              </span>
+            )}
+            {session.twistSession.twist.suddenDeath && (
+              <span className="rounded-full bg-rose-500/15 px-2.5 py-0.5 font-mono uppercase text-danger">
+                Sudden Death · 1 Mistake = Instant Out
+              </span>
+            )}
           </div>
         )}
 
@@ -1433,7 +1625,9 @@ function ArenaRoundRunner({
 
         {showFirstRaceHint && typingState.cursor < 4 && typingState.phase !== 'ready' && (
           <div className="rounded-xl border border-accent/25 bg-accent/10 px-3 py-1.5 text-center text-xs font-semibold text-accent">
-            Tap highlighted letter tiles or use your keyboard as soon as GO! appears.
+            {twistDesktopKeyboardDisabled
+              ? 'Click or tap each letter key below once GO! appears.'
+              : 'Tap highlighted letter tiles or use your keyboard as soon as GO! appears.'}
           </div>
         )}
 
@@ -1478,6 +1672,8 @@ function ArenaRoundRunner({
           shakeKey={shakeKey}
           phase={typingState.phase}
           stunRemainingRatio={stunRatio}
+          mirrored={twistMirrored}
+          blackout={twistBlackoutActive}
           onLetterPress={(l) => handleLetterInput(l)}
         />
       </div>
@@ -1644,7 +1840,9 @@ export function ArenaView(props: ArenaViewProps) {
         ? `${liveMatch?.matchId ?? session.match.matchId}_r${liveMatch?.currentRound ?? 1}_${liveMatch?.roundSeed ?? ''}`
         : session.kind === 'cup-match'
           ? `cup_${session.cupSession.match.matchId}_r${cupRound}`
-          : `dojo_r${dojoRound}`;
+          : session.kind === 'twist'
+            ? session.twistSession.raceId
+            : `dojo_r${dojoRound}`;
 
   return (
     <ArenaRoundRunner

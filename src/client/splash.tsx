@@ -51,6 +51,7 @@ function resolveContextUsername(): string | null {
 function setLaunchIntent(intent: {
   tab: 'today' | '1v1' | 'cup';
   autoStartSolo?: boolean | undefined;
+  startTwist?: boolean | undefined;
   cupAction?: 'join' | 'watch-final' | undefined;
 }) {
   try {
@@ -159,7 +160,7 @@ export function Splash() {
     (duelsCount >= 1 ? ` · ${duelsCount} ${duelsCount === 1 ? 'duel' : 'duels'} live` : '');
 
   return (
-    <div className="dot-matrix flex min-h-dvh w-full flex-col justify-between gap-2 bg-[var(--color-bg)] px-3 py-2.5 text-ink sm:px-4 sm:py-3">
+    <div className="dot-matrix flex min-h-dvh w-full flex-col justify-between gap-1 bg-[var(--color-bg)] px-3 py-1.5 text-ink sm:px-4 sm:py-2">
       {/* Header + Tagline */}
       <div className="mx-auto w-full max-w-lg space-y-0.5">
         <div className="flex items-center justify-between gap-2">
@@ -199,7 +200,7 @@ export function Splash() {
       </div>
 
       {/* Challenge Headline + Troll Line + 1v1 Line */}
-      <div className="mx-auto w-full max-w-lg rounded-2xl border border-line bg-white/85 px-3 py-2 shadow-2xs dark:bg-[#1E1D1B]">
+      <div className="mx-auto w-full max-w-lg rounded-2xl border border-line bg-white/85 px-3 py-1.5 shadow-2xs dark:bg-[#1E1D1B]">
         <div className="flex items-center justify-between gap-2">
           <span className="font-mono text-[10px] font-extrabold uppercase tracking-wider text-accent">
             Day {daily.postNumber} · {daily.formattedDate}
@@ -220,39 +221,51 @@ export function Splash() {
         <div className="mt-0.5 text-[10px] font-bold leading-snug text-ink-3">
           ⚔️ 1v1 today: {duelHookText}
         </div>
-        {init?.cupSummary && !isPastPost && (
-          <div className="mt-1 flex flex-wrap items-center justify-between gap-1.5 border-t border-line/70 pt-1 text-[10px]">
-            <button
-              type="button"
-              onClick={(e) => {
-                setLaunchIntent({
-                  tab: 'cup',
-                  cupAction: init.cupSummary.grandFinalReadyToWatch
-                    ? 'watch-final'
+        {(init?.cupSummary || init?.twistStatus) && !isPastPost && (
+          <div className="mt-1 flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 border-t border-line/70 pt-1 text-[10px]">
+            {init.cupSummary && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  setLaunchIntent({
+                    tab: 'cup',
+                    cupAction: init.cupSummary.grandFinalReadyToWatch
+                      ? 'watch-final'
+                      : init.cupSummary.canJoin && !init.cupSummary.joined
+                        ? 'join'
+                        : undefined,
+                  });
+                  requestExpandedMode(e.nativeEvent, 'game');
+                }}
+                className="inline-flex cursor-pointer items-center gap-1 font-mono font-extrabold text-amber-600 hover:underline dark:text-amber-300"
+              >
+                <span>
+                  🏆 Cup:{' '}
+                  {init.cupSummary.grandFinalReadyToWatch
+                    ? 'Watch Final'
                     : init.cupSummary.canJoin && !init.cupSummary.joined
-                      ? 'join'
-                      : undefined,
-                });
-                requestExpandedMode(e.nativeEvent, 'game');
-              }}
-              className="inline-flex cursor-pointer items-center gap-1 font-mono font-extrabold text-amber-600 hover:underline dark:text-amber-300"
-            >
-              <span>
-                🏆 Daily Cup:{' '}
-                {init.cupSummary.grandFinalReadyToWatch
-                  ? 'Watch the Grand Final'
-                  : init.cupSummary.canJoin && !init.cupSummary.joined
-                    ? `Join now · ${formatRemainingTimeShort(init.cupSummary.windowEndAt - nowMs)}`
-                    : `${init.cupSummary.phaseLabel} · ${formatRemainingTimeShort(init.cupSummary.windowEndAt - nowMs)}`}
-              </span>
-            </button>
-            {init.cupSummary.yesterdayChampion && (
-              <span className="truncate font-mono font-semibold text-ink-3">
-                Yesterday&apos;s champ:{' '}
-                {init.cupSummary.yesterdayChampion.isBot
-                  ? init.cupSummary.yesterdayChampion.username
-                  : `u/${init.cupSummary.yesterdayChampion.username}`}
-              </span>
+                      ? `Join · ${formatRemainingTimeShort(init.cupSummary.windowEndAt - nowMs)}`
+                      : `${init.cupSummary.phaseLabel}`}
+                </span>
+              </button>
+            )}
+            {init.twistStatus && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  setLaunchIntent({ tab: 'today', startTwist: true });
+                  requestExpandedMode(e.nativeEvent, 'game');
+                }}
+                className="inline-flex cursor-pointer items-center gap-1 font-mono font-extrabold text-purple-600 hover:underline dark:text-purple-300"
+              >
+                <span>
+                  🌀 Today&apos;s Twist: {init.twistStatus.twist.name} · Boss:{' '}
+                  {init.twistStatus.boss.name}
+                  {init.twistStatus.beatenByCount >= 5
+                    ? ` (${init.twistStatus.beatenByCount} wins)`
+                    : ''}
+                </span>
+              </button>
             )}
           </div>
         )}

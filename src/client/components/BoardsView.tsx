@@ -223,7 +223,7 @@ export function BoardsView({
   onPlayToday,
 }: BoardsViewProps) {
   const [topTab, setTopTab] = useState<TopTab>(initialTab);
-  const [dailySub, setDailySub] = useState<'today-solo' | 'today-1v1'>('today-solo');
+  const [dailySub, setDailySub] = useState<'today-solo' | 'today-1v1' | 'today-twist'>('today-solo');
   const [recordsSub, setRecordsSub] = useState<'sprint' | 'wins' | 'cup-wins'>('sprint');
   const [winsWindow, setWinsWindow] = useState<'wins-today' | 'wins-month'>('wins-today');
 
@@ -383,7 +383,7 @@ export function BoardsView({
       {/* Daily Sub-Toggle */}
       {topTab === 'daily' && (
         <div className="flex items-center justify-between gap-2">
-          <div className="inline-grid grid-cols-2 gap-1 rounded-xl border border-line bg-white/70 p-1 dark:bg-[#1A1917]">
+          <div className="inline-grid grid-cols-3 gap-1 rounded-xl border border-line bg-white/70 p-1 dark:bg-[#1A1917]">
             <button
               type="button"
               onClick={() => setDailySub('today-solo')}
@@ -405,6 +405,17 @@ export function BoardsView({
               }`}
             >
               1v1
+            </button>
+            <button
+              type="button"
+              onClick={() => setDailySub('today-twist')}
+              className={`cursor-pointer rounded-lg px-3 py-1 text-xs font-bold transition ${
+                dailySub === 'today-twist'
+                  ? 'bg-accent text-[var(--color-accent-ink)]'
+                  : 'text-ink-2 hover:text-ink'
+              }`}
+            >
+              Twist
             </button>
           </div>
           <span className="font-mono text-xs font-semibold text-ink-3">

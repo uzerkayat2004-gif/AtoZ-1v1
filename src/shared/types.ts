@@ -160,6 +160,7 @@ export type BotPreset = {
 export type BoardTabId =
   | 'today-solo'
   | 'today-1v1'
+  | 'today-twist'
   | 'wins-today'
   | 'wins-month'
   | 'cup-wins'
@@ -428,6 +429,96 @@ export type CupFinishMatchResponse = {
   botTookCup: boolean;
 };
 
+export type TwistId =
+  | 'reverse'
+  | 'skip'
+  | 'sudden-death'
+  | 'vowel-free'
+  | 'blackout'
+  | 'mirror';
+
+export type TwistSpec = {
+  id: TwistId;
+  name: string;
+  rule: string;
+  limitMs: number;
+  clickOnly: boolean;
+  suddenDeath: boolean;
+  blackoutAfterMs: number | null;
+  mirrored: boolean;
+  defaultBossMs: number;
+  letterCount: number;
+};
+
+export type DailyBossSpec = {
+  id: string;
+  name: string;
+  title: string;
+  accentColor: string;
+  introLine: string;
+  playerWinLine: string;
+  playerLoseLine: string;
+};
+
+export type TwistStatus = {
+  completed: boolean;
+  officialTimeMs: number | null;
+  beatBoss: boolean;
+  deadAtLetter: string | null;
+  rank: number | null;
+  totalPlayers: number;
+  beatenByCount: number;
+  twist: TwistSpec;
+  boss: DailyBossSpec;
+  bossTargetMs: number;
+};
+
+export type TwistStartResponse = {
+  raceId: string;
+  dayKey: string;
+  postNumber: number;
+  twist: TwistSpec;
+  boss: DailyBossSpec;
+  bossTargetMs: number;
+  bossGhost: GhostRun;
+  sequence: string[];
+  limitMs: number;
+  isPractice: boolean;
+};
+
+export type TwistFinishRequest = {
+  raceId: string;
+  keyLog: KeyLogEntry[];
+  mistakes: number;
+  falseStarted: boolean;
+  timedOut?: boolean | undefined;
+  deadAtLetter?: string | null | undefined;
+};
+
+export type TwistFinishResponse = {
+  accepted: boolean;
+  timeMs: number | null;
+  completed: boolean;
+  passed: boolean;
+  beatBoss: boolean;
+  deadAtLetter: string | null;
+  bossTargetMs: number;
+  boss: DailyBossSpec;
+  twist: TwistSpec;
+  limitMs: number;
+  reachedIndex: number;
+  totalLetters: number;
+  accuracyPct: number;
+  isOfficialFirstFinish: boolean;
+  isPractice: boolean;
+  rank: number | null;
+  totalPlayers: number;
+  twistStreak: number;
+  bestTwistStreak: number;
+  beatenByCount: number;
+  profile: PlayerProfile;
+};
+
 export type InitPayload = {
   loggedIn: boolean;
   serverNow: number;
@@ -448,6 +539,7 @@ export type InitPayload = {
   profile: PlayerProfile | null;
   soloStatus: SoloStatus;
   duelStatus: DuelDailyStatus;
+  twistStatus: TwistStatus;
   cupSummary: CupSummary;
   postedResultToday?: boolean | undefined;
   boards: Record<BoardTabId, LeaderboardResponse>;

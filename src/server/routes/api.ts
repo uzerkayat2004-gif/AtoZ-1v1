@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { context, redis } from '@devvit/web/server';
+import { DAILY_BOSSES, pickBossForDay } from '../../shared/bosses';
 import {
   isRedditSafeChallengeText,
   type SuggestedChallengeRule,
@@ -18,6 +19,14 @@ import {
 } from '../../shared/ghosts';
 import { computePercentileFaster, evaluateSoloAttempt } from '../../shared/scoring';
 import { generateSequence } from '../../shared/sequences';
+import {
+  buildTwistBossGhost,
+  didBeatDailyBoss,
+  evaluateTwistKeyLog,
+  getTwistForDay,
+  getTwistSequence,
+  getTwistSpecById,
+} from '../../shared/twists';
 import { validateKeyLog } from '../../shared/validation';
 import type {
   BoardTabId,
@@ -33,6 +42,9 @@ import type {
   ShareRequest,
   SoloFinishRequest,
   SoloFinishResponse,
+  TwistFinishRequest,
+  TwistFinishResponse,
+  TwistStartResponse,
 } from '../../shared/types';
 import {
   getCupMatchWatchData,
@@ -74,6 +86,7 @@ import {
   appendNormalizedRecentTime,
   applyDailyCompletionStreak,
   consumeRaceToken,
+  consumeTwistRaceToken,
   createRandomId,
   fetchAllBoards,
   fetchBoard,
@@ -84,12 +97,16 @@ import {
   getRankedStanding,
   getSoloGhostPack,
   getSoloStatus,
+  getTwistBossTargetForDay,
+  getTwistStatus,
   issueRaceToken,
+  issueTwistRaceToken,
   markPlayerRacedToday,
   mergePlayerLetterStats,
   recordFlaggedRun,
   recordGhostRun,
   recordSoloDailyBoardEntry,
+  recordTwistDailyFinish,
   triggerSoloRaceCountdown,
   updatePlayerCountry,
   updatePlayerPreferences,
@@ -157,6 +174,7 @@ api.get('/init', async (c) => {
     todayPostId,
     soloStatus,
     duelStatus,
+    twistStatus,
     cupSummary,
     boards,
     activity,
@@ -169,6 +187,7 @@ api.get('/init', async (c) => {
     redis.get(REDIS_KEYS.dailyPost(todayKey)),
     getSoloStatus(viewerId, activePostDayKey),
     getDuelDailyStatus(viewerId, activePostDayKey),
+    getTwistStatus(viewerId, activePostDayKey),
     getCupSummaryForInit(activePostDayKey, viewerId, nowMs),
     fetchAllBoards(viewerId, activePostDayKey, boardMonthKey),
     getFeedActivityStats(activePostDayKey),
@@ -209,6 +228,7 @@ api.get('/init', async (c) => {
     profile,
     soloStatus,
     duelStatus,
+    twistStatus,
     cupSummary,
     postedResultToday: Boolean(postedCommentLock),
     boards,
@@ -235,6 +255,7 @@ api.get('/boards', async (c) => {
   const validTabs: BoardTabId[] = [
     'today-solo',
     'today-1v1',
+    'today-twist',
     'wins-today',
     'wins-month',
     'cup-wins',
@@ -993,6 +1014,15 @@ api.post('/share', async (c) => {
     officialTimeMs = status.officialTimeMs;
     rank = status.rank;
     challengeLabel = `${daily.duel.name} 1v1`;
+  } else if (kind === 'twist-daily') {
+    const status = await getTwistStatus(player.userId, dayKey);
+    challengeLabel = `${status.twist.name} Twist`;
+    if (status.completed && status.officialTimeMs !== null) {
+      officialTimeMs = status.officialTimeMs;
+      rank = status.rank;
+    } else if (body.timeMs === undefined) {
+      return c.json({ error: 'Play today’s Twist before posting.' }, 400);
+    }
   }
 
   const result = await submitDailyShareComment({
@@ -1002,7 +1032,10 @@ api.post('/share', async (c) => {
     challengeName: challengeLabel,
     timeMs: officialTimeMs,
     rank,
-    streak: profile?.streak ?? 0,
+    streak:
+      kind === 'twist-daily'
+        ? profile?.twistStreak ?? 0
+        : profile?.streak ?? 0,
     allowRunAsUser: Boolean(body.allowRunAsUser),
     sequence: body.sequence,
     keyLog: body.keyLog,
@@ -1013,7 +1046,7 @@ api.post('/share', async (c) => {
       redis.set(dailyLockKey, '1', {
         expiration: new Date(Date.now() + BOARD_CONFIG.dailyKeyTtlSec * 1000),
       }),
-      kind === 'solo-daily' || kind === 'duel-daily'
+      kind === 'solo-daily' || kind === 'duel-daily' || kind === 'twist-daily'
         ? redis.set(REDIS_KEYS.shareLock(dayKey, kind, player.userId), '1', {
             expiration: new Date(Date.now() + BOARD_CONFIG.dailyKeyTtlSec * 1000),
           })
@@ -1153,4 +1186,191 @@ api.get('/cup/watch', async (c) => {
   }
   c.header('Cache-Control', 'no-store, no-cache, must-revalidate');
   return c.json({ ...res, serverNow: Date.now() }, 200);
+});
+
+api.post('/twist/start', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) {
+    return c.json({ error: 'Log in to Reddit to play Daily Twist.' }, 401);
+  }
+
+  let requestedDayKey: string | undefined;
+  try {
+    const body = await c.req.json<{ dayKey?: string }>();
+    requestedDayKey = body.dayKey;
+  } catch {
+    requestedDayKey = undefined;
+  }
+
+  const dayKey =
+    requestedDayKey && isValidDayKey(requestedDayKey) ? requestedDayKey : getUtcDayKey();
+  const postNumber = await getOrAssignPostNumber(dayKey, false);
+  const twist = getTwistForDay(dayKey);
+  const boss = pickBossForDay(dayKey);
+  const bossTargetMs = await getTwistBossTargetForDay(dayKey);
+  const sequence = getTwistSequence(twist.id);
+  const bossGhost = buildTwistBossGhost({
+    dayKey,
+    twist,
+    boss,
+    targetMs: bossTargetMs,
+  });
+  const existingDone = await redis.get(REDIS_KEYS.twistDone(dayKey, player.userId));
+  const nowMs = Date.now();
+
+  const token = await issueTwistRaceToken({
+    userId: player.userId,
+    dayKey,
+    twistId: twist.id,
+    bossId: boss.id,
+    bossTargetMs,
+    sequence,
+    limitMs: twist.limitMs,
+    issuedAtMs: nowMs,
+    isPractice: Boolean(existingDone),
+  });
+
+  const payload: TwistStartResponse = {
+    raceId: token.raceId,
+    dayKey,
+    postNumber,
+    twist,
+    boss,
+    bossTargetMs,
+    bossGhost,
+    sequence,
+    limitMs: twist.limitMs,
+    isPractice: token.isPractice,
+  };
+
+  return c.json(payload, 200);
+});
+
+api.post('/twist/finish', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) {
+    return c.json({ error: 'Log in required.' }, 401);
+  }
+
+  const body = await c.req.json<TwistFinishRequest>();
+  if (!body.raceId || typeof body.raceId !== 'string') {
+    return c.json({ error: 'Missing raceId.' }, 400);
+  }
+
+  const token = await consumeTwistRaceToken(body.raceId, player.userId);
+  if (!token) {
+    return c.json({ error: 'Invalid, expired, or already-used raceId.' }, 409);
+  }
+
+  const nowMs = Date.now();
+  const twist = getTwistSpecById(token.twistId);
+  const boss = DAILY_BOSSES.find((b) => b.id === token.bossId) ?? pickBossForDay(token.dayKey);
+  const keyLog: KeyLogEntry[] = Array.isArray(body.keyLog) ? body.keyLog : [];
+
+  const sdEval = evaluateTwistKeyLog({
+    twist,
+    sequence: token.sequence,
+    keyLog,
+  });
+
+  const allowIncomplete = Boolean(body.timedOut || sdEval.suddenDeathDied);
+  const validation = validateKeyLog({
+    keyLog,
+    expectedLength: token.sequence.length,
+    startedAtMs: token.issuedAtMs,
+    serverNowMs: nowMs,
+    falseStarted: Boolean(body.falseStarted),
+    allowIncomplete,
+  });
+
+  if (!validation.valid) {
+    return c.json(
+      { error: `Validation rejected: ${validation.reason}`, reason: validation.reason },
+      400
+    );
+  }
+
+  const completed = !sdEval.suddenDeathDied && validation.completed;
+  const finalTimeMs = completed ? validation.timeMs : null;
+  const passed =
+    completed &&
+    finalTimeMs !== null &&
+    finalTimeMs <= token.limitMs &&
+    !validation.flaggedUnverified;
+  const deadAtLetter = sdEval.suddenDeathDied
+    ? sdEval.deadAtLetter ??
+      body.deadAtLetter ??
+      token.sequence[validation.reachedIndex] ??
+      null
+    : null;
+  const beatBoss =
+    !validation.flaggedUnverified &&
+    didBeatDailyBoss({
+      completed,
+      passed,
+      timeMs: finalTimeMs,
+      bossTargetMs: token.bossTargetMs,
+    });
+
+  await markPlayerRacedToday(token.dayKey, player.userId);
+
+  const rec = await recordTwistDailyFinish({
+    userId: player.userId,
+    dayKey: token.dayKey,
+    yesterdayKey: getYesterdayDayKey(token.dayKey),
+    timeMs: finalTimeMs,
+    passed,
+    beatBoss,
+    deadAtLetter,
+    bossBadgeLabel: `${twist.name} vs ${boss.name} (${token.dayKey})`,
+    nowMs,
+  });
+
+  const updatedProfile = (await getProfile(player.userId, nowMs)) ?? {
+    userId: player.userId,
+    username: player.username,
+    snoovatarUrl: player.snoovatarUrl,
+    countryCode: 'US',
+    countryUpdatedAt: 0,
+    countryChosen: false,
+    rating: ELO_CONFIG.startingElo,
+    rankedWins: 0,
+    rankedLosses: 0,
+    rankedWinStreak: 0,
+    lastRankedAt: 0,
+    sprintPbMs: null,
+    pbOffsetsMs: null,
+    recentTimes: [],
+    streak: 0,
+    bestStreak: 0,
+    lastStreakDay: null,
+    letterStats: {},
+    createdAt: nowMs,
+  };
+
+  const response: TwistFinishResponse = {
+    accepted: true,
+    timeMs: finalTimeMs,
+    completed,
+    passed,
+    beatBoss,
+    deadAtLetter,
+    bossTargetMs: token.bossTargetMs,
+    boss,
+    twist,
+    limitMs: token.limitMs,
+    reachedIndex: sdEval.suddenDeathDied ? sdEval.reachedIndex : validation.reachedIndex,
+    totalLetters: token.sequence.length,
+    accuracyPct: validation.accuracyPct,
+    isOfficialFirstFinish: rec.isOfficialFirstFinish,
+    isPractice: token.isPractice && !rec.isOfficialFirstFinish,
+    rank: rec.rank,
+    totalPlayers: rec.totalPlayers,
+    twistStreak: rec.twistStreak,
+    bestTwistStreak: rec.bestTwistStreak,
+    beatenByCount: rec.beatenByCount,
+    profile: updatedProfile,
+  };
+
+  return c.json(response, 200);
 });

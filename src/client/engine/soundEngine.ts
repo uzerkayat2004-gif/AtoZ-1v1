@@ -47,6 +47,7 @@ export type ResultVoiceParams = {
   lostToHuman?: boolean | undefined;
   soloFailed?: boolean | undefined;
   keptStreak?: number | undefined;
+  captionOverride?: string | undefined;
 };
 
 export type VoicePlayOutcome = {
@@ -807,7 +808,11 @@ export class SoundEngine {
 
   async playVoiceLine(
     category: VoiceCategory,
-    opts?: { promotedTier?: TierName | undefined; suppressCaption?: boolean | undefined }
+    opts?: {
+      promotedTier?: TierName | undefined;
+      suppressCaption?: boolean | undefined;
+      captionOverride?: string | undefined;
+    }
   ): Promise<VoicePlayOutcome> {
     const mySeq = ++this.voicePlaySeq;
     const isCountdownLine = category.startsWith('countdown_');
@@ -851,33 +856,34 @@ export class SoundEngine {
     }
 
     this.lastVoiceFileByCategory.set(category, pick.file);
+    const captionText = opts?.captionOverride ?? pick.caption;
 
     if (!this.mix.voiceEnabled) {
       if (!opts?.suppressCaption) {
-        this.emitCaption(category, pick.caption, (pick.durationMs ?? 2400) + 450);
+        this.emitCaption(category, captionText, (pick.durationMs ?? 2400) + 450);
       }
       console.info(`[voice] category=${category} file=${pick.file} ok=false error=voice_toggle_off`);
-      return { ok: false, category, file: pick.file, caption: pick.caption, error: 'voice_toggle_off' };
+      return { ok: false, category, file: pick.file, caption: captionText, error: 'voice_toggle_off' };
     }
     if (this.mix.masterMuted || this.mix.voiceVolume <= 0.01) {
       if (!opts?.suppressCaption) {
-        this.emitCaption(category, pick.caption, (pick.durationMs ?? 2400) + 450);
+        this.emitCaption(category, captionText, (pick.durationMs ?? 2400) + 450);
       }
       console.info(`[voice] category=${category} file=${pick.file} ok=false error=muted_or_zero_volume`);
       return {
         ok: false,
         category,
         file: pick.file,
-        caption: pick.caption,
+        caption: captionText,
         error: 'muted_or_zero_volume',
       };
     }
     if (!pick.available) {
       if (!opts?.suppressCaption) {
-        this.emitCaption(category, pick.caption, (pick.durationMs ?? 2400) + 450);
+        this.emitCaption(category, captionText, (pick.durationMs ?? 2400) + 450);
       }
       console.info(`[voice] category=${category} file=${pick.file} ok=false error=clip_unavailable`);
-      return { ok: false, category, file: pick.file, caption: pick.caption, error: 'clip_unavailable' };
+      return { ok: false, category, file: pick.file, caption: captionText, error: 'clip_unavailable' };
     }
 
     const ctx = await this.ensureResumedContext();
@@ -886,7 +892,7 @@ export class SoundEngine {
     }
     if (!ctx || !this.voiceGain) {
       console.info(`[voice] category=${category} file=${pick.file} ok=false error=audiocontext_locked`);
-      return { ok: false, category, file: pick.file, caption: pick.caption, error: 'audiocontext_locked' };
+      return { ok: false, category, file: pick.file, caption: captionText, error: 'audiocontext_locked' };
     }
 
     let buf = this.voiceBuffers.get(pick.file) ?? null;
@@ -901,7 +907,7 @@ export class SoundEngine {
       } else {
         const errMsg = res.error ?? 'decode_failed';
         console.info(`[voice] category=${category} file=${pick.file} ok=false error=${errMsg}`);
-        return { ok: false, category, file: pick.file, caption: pick.caption, error: errMsg };
+        return { ok: false, category, file: pick.file, caption: captionText, error: errMsg };
       }
     }
 
@@ -921,7 +927,7 @@ export class SoundEngine {
         : pick.durationMs ?? 2200;
 
     if (!opts?.suppressCaption) {
-      this.emitCaption(category, pick.caption, decodedDurMs + 450);
+      this.emitCaption(category, captionText, decodedDurMs + 450);
     }
 
     this.voiceDuckActive = true;
@@ -957,7 +963,7 @@ export class SoundEngine {
       }
     });
 
-    return { ok: true, category, file: pick.file, caption: pick.caption };
+    return { ok: true, category, file: pick.file, caption: captionText };
   }
 
   async playTestVoice(): Promise<VoicePlayOutcome> {
@@ -979,10 +985,11 @@ export class SoundEngine {
     this.preloadAfterFirstRace();
     const resolved = resolveResultVoicePriority(params);
     if (!resolved) return;
-    void this.playVoiceLine(
-      resolved.category,
-      resolved.promotedTier ? { promotedTier: resolved.promotedTier } : undefined
-    );
+    const opts = {
+      ...(resolved.promotedTier ? { promotedTier: resolved.promotedTier } : {}),
+      ...(params.captionOverride ? { captionOverride: params.captionOverride } : {}),
+    };
+    void this.playVoiceLine(resolved.category, Object.keys(opts).length > 0 ? opts : undefined);
   }
 
   /**
@@ -1022,9 +1029,15 @@ export class SoundEngine {
     let voiceOutcome: VoicePlayOutcome | null = null;
     const resolved = resolveResultVoicePriority(params.voice);
     if (resolved) {
+      const opts = {
+        ...(resolved.promotedTier ? { promotedTier: resolved.promotedTier } : {}),
+        ...(params.voice.captionOverride
+          ? { captionOverride: params.voice.captionOverride }
+          : {}),
+      };
       voiceOutcome = await this.playVoiceLine(
         resolved.category,
-        resolved.promotedTier ? { promotedTier: resolved.promotedTier } : undefined
+        Object.keys(opts).length > 0 ? opts : undefined
       );
     }
 

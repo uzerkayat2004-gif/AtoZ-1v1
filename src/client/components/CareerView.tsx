@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Check, Flag, Flame, Share2, Shield, Timer, Trophy } from 'lucide-react';
+import { Bot, Check, Flag, Flame, Share2, Shield, Timer, Trophy } from 'lucide-react';
 import { getCountryByCode } from '../../shared/countries';
 import { formatPlacementLabel, getTierInfo, isPlaced } from '../../shared/elo';
 import { ALPHABET } from '../../shared/sequences';
@@ -141,6 +141,11 @@ export function CareerView({
                     {(profile.challengeMakerCount ?? 0) > 1 ? ` ×${profile.challengeMakerCount}` : ''}
                   </span>
                 )}
+                {(profile.bossesBeaten ?? 0) > 0 && (
+                  <span className="inline-flex shrink-0 whitespace-nowrap rounded-full border border-purple-400/40 bg-purple-500/15 px-2.5 py-0.5 font-mono text-[11px] font-extrabold text-purple-700 dark:text-purple-300">
+                    🤖 Boss Slayer ×{profile.bossesBeaten}
+                  </span>
+                )}
               </div>
               <p className="mt-0.5 font-mono text-xs font-semibold text-ink-3">
                 {country.name} · {country.continent}
@@ -228,6 +233,37 @@ export function CareerView({
             {soloStatus.rank ? `Today Solo #${soloStatus.rank}` : 'Daily Cup Wins'}
           </div>
         </div>
+      </div>
+
+      {/* Daily Twist & Boss Badges */}
+      <div className="card space-y-2.5 rounded-3xl p-4 sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Bot className="h-4 w-4 text-accent" />
+            <h2 className="text-sm font-extrabold text-ink sm:text-base">
+              Twist Bosses Beaten ({profile.bossesBeaten ?? 0})
+            </h2>
+          </div>
+          <span className="font-mono text-xs font-bold text-ink-2">
+            Twist Streak: {profile.twistStreak ?? 0}d (Best {profile.bestTwistStreak ?? 0}d)
+          </span>
+        </div>
+        {profile.bossBadges && profile.bossBadges.length > 0 ? (
+          <div className="flex flex-wrap gap-1.5">
+            {profile.bossBadges.map((badge) => (
+              <span
+                key={badge}
+                className="rounded-xl border border-purple-400/35 bg-purple-500/10 px-2.5 py-1 font-mono text-[11px] font-bold text-purple-700 dark:text-purple-300"
+              >
+                🏆 {badge}
+              </span>
+            ))}
+          </div>
+        ) : (
+          <p className="text-xs text-ink-2">
+            Beat a Daily Twist Boss to collect your first Boss badge.
+          </p>
+        )}
       </div>
 
       {/* Slowest-Letter Heatmap (A–Z) */}
