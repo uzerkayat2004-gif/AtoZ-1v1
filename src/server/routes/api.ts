@@ -1,7 +1,10 @@
 import { Hono } from 'hono';
 import { context, redis } from '@devvit/web/server';
 import {
-  getDailyMetadata,
+  isRedditSafeChallengeText,
+  type SuggestedChallengeRule,
+} from '../../shared/communityChallenge';
+import {
   getUtcDayKey,
   getUtcMonthKey,
   getYesterdayDayKey,
@@ -14,10 +17,11 @@ import {
   extractOffsetsFromKeyLog,
 } from '../../shared/ghosts';
 import { computePercentileFaster, evaluateSoloAttempt } from '../../shared/scoring';
-import { generateSequence, getDailySoloSequence } from '../../shared/sequences';
+import { generateSequence } from '../../shared/sequences';
 import { validateKeyLog } from '../../shared/validation';
 import type {
   BoardTabId,
+  ChallengeSuggestRequest,
   CupFinishMatchRequest,
   FriendRoomCreateRequest,
   InitPayload,
@@ -57,10 +61,12 @@ import {
   leaveMatchmakingQueue,
   pollQueueStatus,
 } from '../core/matchmaking';
-import { getOrAssignPostNumber } from '../core/post';
+import { getEffectiveDailyMetadata, getOrAssignPostNumber } from '../core/post';
 import {
   resolveCurrentRedditPlayer,
+  submitChallengeSuggestionComment,
   submitDailyShareComment,
+  syncUserRankedAndCupFlair,
   updateFlairAfterDailyCompletion,
 } from '../core/redditHelpers';
 import {
@@ -86,6 +92,7 @@ import {
   recordSoloDailyBoardEntry,
   triggerSoloRaceCountdown,
   updatePlayerCountry,
+  updatePlayerPreferences,
   updateSprintPbIfFaster,
 } from '../core/redisStore';
 
@@ -169,8 +176,11 @@ api.get('/init', async (c) => {
   ]);
 
   const postNumber = readPostNumberFromPostData(context.postData) ?? postDayNumber;
-  const daily = getDailyMetadata(todayKey, todayPostNumber);
-  const postDaily = getDailyMetadata(activePostDayKey, postNumber);
+  const [daily, postDaily, postedCommentLock] = await Promise.all([
+    getEffectiveDailyMetadata(todayKey, todayPostNumber),
+    getEffectiveDailyMetadata(activePostDayKey, postNumber),
+    viewerId ? redis.get(REDIS_KEYS.postResultLock(activePostDayKey, viewerId)) : Promise.resolve(undefined),
+  ]);
   const topGhosts = await getFeedTopGhosts(
     activePostDayKey,
     postDaily.solo.letterCount,
@@ -200,6 +210,7 @@ api.get('/init', async (c) => {
     soloStatus,
     duelStatus,
     cupSummary,
+    postedResultToday: Boolean(postedCommentLock),
     boards,
   };
 
@@ -262,6 +273,23 @@ api.post('/profile/country', async (c) => {
   return c.json({ profile: res.profile, standing }, 200);
 });
 
+api.post('/profile/preferences', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) {
+    return c.json({ error: 'Log in required.' }, 401);
+  }
+  const body = await c.req.json<{ showRankFlair?: boolean }>();
+  if (typeof body.showRankFlair !== 'boolean') {
+    return c.json({ error: 'Invalid preferences payload.' }, 400);
+  }
+  const updated = await updatePlayerPreferences({
+    userId: player.userId,
+    showRankFlair: body.showRankFlair,
+  });
+  await syncUserRankedAndCupFlair(player.userId).catch(() => false);
+  return c.json({ profile: updated }, 200);
+});
+
 api.post('/race/start', async (c) => {
   const player = await resolveCurrentRedditPlayer();
   if (!player) {
@@ -272,7 +300,7 @@ api.post('/race/start', async (c) => {
   const mode = body.mode === 'sprint' ? 'sprint' : 'solo-daily';
   const dayKey = getUtcDayKey();
   const postNumber = await getOrAssignPostNumber(dayKey, false);
-  const daily = getDailyMetadata(dayKey, postNumber);
+  const daily = await getEffectiveDailyMetadata(dayKey, postNumber);
 
   let sequence: string[];
   let limitMs: number | null = null;
@@ -283,7 +311,10 @@ api.post('/race/start', async (c) => {
   if (mode === 'solo-daily') {
     const soloDone = await redis.get(REDIS_KEYS.soloDone(dayKey, player.userId));
     isPractice = Boolean(soloDone);
-    sequence = getDailySoloSequence(dayKey, daily.solo.kind);
+    sequence =
+      daily.solo.sequenceMode === 'shuffled'
+        ? generateSequence('shuffled', { seed: `${dayKey}:solo-community-or-daily`, runs: daily.solo.runs })
+        : generateSequence(daily.solo.sequenceMode, { runs: daily.solo.runs });
     limitMs = daily.solo.limitMs;
     runs = daily.solo.runs;
     challengeName = daily.solo.name;
@@ -911,15 +942,16 @@ api.post('/match/rematch', async (c) => {
 api.post('/share', async (c) => {
   const player = await resolveCurrentRedditPlayer();
   if (!player) {
-    return c.json({ error: 'Log in required to share.' }, 401);
+    return c.json({ error: 'Log in required to post result.' }, 401);
   }
 
   const body = await c.req.json<ShareRequest>();
   const dayKey = isValidDayKey(body.dayKey) ? body.dayKey : getUtcDayKey();
-  const kind = body.challengeKind === 'duel-daily' ? 'duel-daily' : 'solo-daily';
+  const kind = body.challengeKind ?? 'solo-daily';
 
-  const lockKey = REDIS_KEYS.shareLock(dayKey, kind, player.userId);
-  const existingShare = await redis.get(lockKey);
+  // Once per user per day comment lock across daily results
+  const dailyLockKey = REDIS_KEYS.postResultLock(dayKey, player.userId);
+  const existingShare = await redis.get(dailyLockKey);
   if (existingShare) {
     return c.json(
       {
@@ -927,7 +959,7 @@ api.post('/share', async (c) => {
         alreadyShared: true,
         postedAs: 'USER',
         commentText: '',
-        error: 'You already shared this daily result today.',
+        error: 'You already posted your daily result today.',
       },
       200
     );
@@ -939,28 +971,24 @@ api.post('/share', async (c) => {
     getProfile(player.userId),
   ]);
 
-  const targetPostId = postIdFromDay ?? context.postId;
-  if (!targetPostId) {
-    return c.json({ error: 'Daily post not found for sharing.' }, 404);
-  }
-
-  const daily = getDailyMetadata(dayKey, postNumber);
-  let officialTimeMs: number;
-  let rank: number | null;
-  let challengeLabel: string;
+  const targetPostId = postIdFromDay ?? context.postId ?? '';
+  const daily = await getEffectiveDailyMetadata(dayKey, postNumber);
+  let officialTimeMs: number | null = body.timeMs ?? null;
+  let rank: number | null = body.rank ?? null;
+  let challengeLabel = body.challengeName ?? daily.solo.name;
 
   if (kind === 'solo-daily') {
     const status = await getSoloStatus(player.userId, dayKey);
     if (!status.completed || status.officialTimeMs === null) {
-      return c.json({ error: 'Complete today’s Solo Daily before sharing.' }, 400);
+      return c.json({ error: 'Complete today’s Solo Daily before posting.' }, 400);
     }
     officialTimeMs = status.officialTimeMs;
     rank = status.rank;
     challengeLabel = daily.solo.name;
-  } else {
+  } else if (kind === 'duel-daily') {
     const status = await getDuelDailyStatus(player.userId, dayKey);
     if (!status.completed || status.officialTimeMs === null) {
-      return c.json({ error: 'Complete today’s 1v1 Daily before sharing.' }, 400);
+      return c.json({ error: 'Complete today’s 1v1 Daily before posting.' }, 400);
     }
     officialTimeMs = status.officialTimeMs;
     rank = status.rank;
@@ -976,18 +1004,68 @@ api.post('/share', async (c) => {
     rank,
     streak: profile?.streak ?? 0,
     allowRunAsUser: Boolean(body.allowRunAsUser),
+    sequence: body.sequence,
+    keyLog: body.keyLog,
   });
 
-  await redis.set(lockKey, '1', {
-    expiration: new Date(Date.now() + BOARD_CONFIG.dailyKeyTtlSec * 1000),
+  if (result.postedAs !== 'CLIPBOARD') {
+    await Promise.all([
+      redis.set(dailyLockKey, '1', {
+        expiration: new Date(Date.now() + BOARD_CONFIG.dailyKeyTtlSec * 1000),
+      }),
+      kind === 'solo-daily' || kind === 'duel-daily'
+        ? redis.set(REDIS_KEYS.shareLock(dayKey, kind, player.userId), '1', {
+            expiration: new Date(Date.now() + BOARD_CONFIG.dailyKeyTtlSec * 1000),
+          })
+        : Promise.resolve(),
+    ]);
+  }
+
+  return c.json(
+    {
+      ok: result.postedAs !== 'CLIPBOARD',
+      alreadyShared: false,
+      postedAs: result.postedAs,
+      commentText: result.commentText,
+    },
+    200
+  );
+});
+
+api.post('/challenge/suggest', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) {
+    return c.json({ error: 'Log in required to suggest a challenge.' }, 401);
+  }
+  const body = await c.req.json<ChallengeSuggestRequest>();
+  const kind = body.kind === 'duel' ? 'duel' : 'solo';
+  const validRules: SuggestedChallengeRule[] = ['classic', 'reverse', 'shuffled', 'double', 'triple'];
+  const rule = validRules.includes(body.rule) ? body.rule : 'classic';
+  const limitSec = Math.max(8, Math.min(90, Math.round(Number(body.limitSec) || 25)));
+  const cleanName = body.name ? body.name.trim() : undefined;
+
+  if (cleanName && !isRedditSafeChallengeText(cleanName)) {
+    return c.json({ error: 'Please keep challenge names Reddit-safe and friendly.' }, 400);
+  }
+
+  const dayKey = getUtcDayKey();
+  const postId = (await redis.get(REDIS_KEYS.dailyPost(dayKey))) ?? context.postId ?? '';
+
+  const res = await submitChallengeSuggestionComment({
+    postId,
+    username: player.username,
+    kind,
+    rule,
+    limitSec,
+    name: cleanName,
+    allowRunAsUser: Boolean(body.allowRunAsUser),
   });
 
   return c.json(
     {
-      ok: true,
-      alreadyShared: false,
-      postedAs: result.postedAs,
-      commentText: result.commentText,
+      ok: res.postedAs !== 'CLIPBOARD',
+      postedAs: res.postedAs,
+      commentText: res.commentText,
     },
     200
   );

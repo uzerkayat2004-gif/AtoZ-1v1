@@ -135,6 +135,12 @@ export function CareerView({
                     {formatPlacementLabel(totalRanked)}
                   </span>
                 )}
+                {(profile.challengeMakerCount ?? 0) > 0 && (
+                  <span className="inline-flex shrink-0 whitespace-nowrap rounded-full border border-amber-400/40 bg-amber-500/15 px-2.5 py-0.5 font-mono text-[11px] font-extrabold text-amber-700 dark:text-amber-300">
+                    💡 Challenge Maker
+                    {(profile.challengeMakerCount ?? 0) > 1 ? ` ×${profile.challengeMakerCount}` : ''}
+                  </span>
+                )}
               </div>
               <p className="mt-0.5 font-mono text-xs font-semibold text-ink-3">
                 {country.name} · {country.continent}

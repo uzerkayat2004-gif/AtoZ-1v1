@@ -1,5 +1,7 @@
 import type {
   BoardTabId,
+  ChallengeSuggestRequest,
+  ChallengeSuggestResponse,
   CupFinishMatchRequest,
   CupFinishMatchResponse,
   CupMatch,
@@ -296,6 +298,20 @@ export const apiClient = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
+    });
+  },
+  suggestChallenge(body: ChallengeSuggestRequest): Promise<ChallengeSuggestResponse> {
+    return fetchJson<ChallengeSuggestResponse>('/api/challenge/suggest', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  },
+  updatePreferences(showRankFlair: boolean): Promise<{ profile: PlayerProfile | null }> {
+    return fetchJson<{ profile: PlayerProfile | null }>('/api/profile/preferences', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ showRankFlair }),
     });
   },
   getCupState(dayKey?: string): Promise<CupTournamentView> {

@@ -314,6 +314,11 @@ export function HomeView({
                 <h1 className="text-xl font-extrabold tracking-tight text-ink sm:text-2xl">
                   Today&apos;s Challenges
                 </h1>
+                {daily.communityAuthorUsername && (
+                  <div className="mt-1 inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 font-mono text-[11px] font-extrabold text-amber-700 dark:text-amber-300">
+                    💡 Today&apos;s challenge by u/{daily.communityAuthorUsername}
+                  </div>
+                )}
               </div>
 
               <div className="flex shrink-0 items-center gap-2">

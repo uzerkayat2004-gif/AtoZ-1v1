@@ -1,6 +1,39 @@
 import { ELO_CONFIG } from './config';
 import type { TierName } from './types';
 
+export const TIER_FLAIR_EMOJIS: Record<TierName, string> = {
+  Bronze: '🥉',
+  Silver: '🥈',
+  Gold: '🥇',
+  Platinum: '💠',
+  Diamond: '💎',
+  Master: '🔮',
+  Grandmaster: '👑',
+};
+
+export function formatRankedUserFlair(params: {
+  rating: number;
+  rankedGamesPlayed: number;
+  cupWins: number;
+  isCupChamp: boolean;
+}): { text: string; backgroundColor: string; textColor: 'light' | 'dark' } {
+  const placed = isPlaced(params.rankedGamesPlayed);
+  const info = getTierInfo(params.rating);
+  const emoji = TIER_FLAIR_EMOJIS[info.tier.name];
+  const cupCount = Math.max(0, Math.floor(params.cupWins));
+
+  const tierPart = placed ? `${emoji} ${info.label}` : '🎯 Unranked';
+  const cupPart = `🏆 ${cupCount}`;
+  const champPrefix = params.isCupChamp ? '🏆 Cup Champ · ' : '';
+  const body = `${champPrefix}${tierPart} · ${cupPart}`;
+  const trimmed = body.length <= 64 ? body : body.slice(0, 64);
+
+  const bg = params.isCupChamp ? '#F59E0B' : info.tier.color;
+  const darkTextTiers = new Set(['#EAB308', '#2DD4BF', '#A1A8B3', '#F59E0B', '#60A5FA']);
+  const textColor: 'light' | 'dark' = darkTextTiers.has(bg) ? 'dark' : 'light';
+  return { text: trimmed, backgroundColor: bg, textColor };
+}
+
 export type TierDefinition = {
   name: TierName;
   minElo: number;

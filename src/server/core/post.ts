@@ -1,8 +1,16 @@
 import { context, reddit, redis } from '@devvit/web/server';
 import { getDailyMetadata, getUtcDayKey, getYesterdayDayKey } from '../../shared/calendar';
+import {
+  applyCommunityChallengeToMetadata,
+  type CommunityChallengeSpec,
+} from '../../shared/communityChallenge';
 import { BOARD_CONFIG } from '../../shared/config';
-import { clearChampionsFlairForDay } from './redditHelpers';
-import { REDIS_KEYS } from './redisStore';
+import type { DailyMetadata } from '../../shared/types';
+import {
+  clearChampionsFlairForDay,
+  pickTopChallengeSuggestionFromPost,
+} from './redditHelpers';
+import { REDIS_KEYS, recordCommunityChallengeWinner } from './redisStore';
 
 export type DailyPostResult = {
   postId: string;
@@ -40,9 +48,25 @@ export async function getOrAssignPostNumber(
   return nextNum;
 }
 
+export async function getEffectiveDailyMetadata(
+  dayKey: string,
+  postNumber?: number | undefined
+): Promise<DailyMetadata> {
+  const base = getDailyMetadata(dayKey, postNumber);
+  try {
+    const raw = await redis.get(REDIS_KEYS.dailyChallengeOverride(dayKey));
+    if (!raw) return base;
+    const spec = JSON.parse(raw) as CommunityChallengeSpec;
+    return applyCommunityChallengeToMetadata(base, spec);
+  } catch {
+    return base;
+  }
+}
+
 /**
  * Ensures today's AtoZ Daily custom post exists (idempotent per UTC dayKey).
- * Clears yesterday's "Today's #1" champion flairs on fresh day rollover.
+ * Evaluates yesterday's top-voted `!challenge` comment, stores community pick for today,
+ * awards Challenge Maker credit, and clears yesterday's "Today's #1" champion flairs.
  */
 export async function ensureTodaysDailyPost(options?: {
   dayKey?: string | undefined;
@@ -53,7 +77,7 @@ export async function ensureTodaysDailyPost(options?: {
 
   if (existingPostId) {
     const postNumber = await getOrAssignPostNumber(dayKey, false);
-    const daily = getDailyMetadata(dayKey, postNumber);
+    const daily = await getEffectiveDailyMetadata(dayKey, postNumber);
     return {
       postId: existingPostId,
       dayKey,
@@ -68,8 +92,25 @@ export async function ensureTodaysDailyPost(options?: {
     throw new Error('subredditName is required to submit daily post');
   }
 
+  const yesterdayKey = getYesterdayDayKey(dayKey);
+  const yesterdayPostId = await redis.get(REDIS_KEYS.dailyPost(yesterdayKey));
+  if (yesterdayPostId) {
+    const winnerSpec = await pickTopChallengeSuggestionFromPost(yesterdayPostId);
+    if (winnerSpec) {
+      await Promise.all([
+        redis.set(REDIS_KEYS.dailyChallengeOverride(dayKey), JSON.stringify(winnerSpec), {
+          expiration: new Date(Date.now() + BOARD_CONFIG.dailyKeyTtlSec * 1000),
+        }),
+        recordCommunityChallengeWinner(winnerSpec.authorUsername, winnerSpec.authorUserId),
+      ]);
+      console.info(
+        `[challenge] Selected community pick for ${dayKey} by u/${winnerSpec.authorUsername}: ${winnerSpec.name}`
+      );
+    }
+  }
+
   const postNumber = await getOrAssignPostNumber(dayKey, true);
-  const daily = getDailyMetadata(dayKey, postNumber);
+  const daily = await getEffectiveDailyMetadata(dayKey, postNumber);
 
   const post = await reddit.submitCustomPost({
     subredditName,
@@ -89,7 +130,6 @@ export async function ensureTodaysDailyPost(options?: {
     }),
   ]);
 
-  const yesterdayKey = getYesterdayDayKey(dayKey);
   await clearChampionsFlairForDay(yesterdayKey);
 
   return {

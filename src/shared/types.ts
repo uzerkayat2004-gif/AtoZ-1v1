@@ -110,6 +110,7 @@ export type DailyMetadata = {
   postTitle: string;
   trollLine: string;
   duelHook: string;
+  communityAuthorUsername?: string | undefined;
   solo: SoloChallengeSpec;
   duel: DuelChallengeSpec;
 };
@@ -448,6 +449,7 @@ export type InitPayload = {
   soloStatus: SoloStatus;
   duelStatus: DuelDailyStatus;
   cupSummary: CupSummary;
+  postedResultToday?: boolean | undefined;
   boards: Record<BoardTabId, LeaderboardResponse>;
 };
 
@@ -699,15 +701,35 @@ export type FlaggedRunRecord = {
 };
 
 export type ShareRequest = {
-  challengeKind: 'solo-daily' | 'duel-daily';
+  challengeKind: 'solo-daily' | 'duel-daily' | 'cup-daily' | 'twist-daily';
   dayKey: string;
   allowRunAsUser?: boolean | undefined;
+  keyLog?: KeyLogEntry[] | undefined;
+  sequence?: string[] | undefined;
+  timeMs?: number | null | undefined;
+  challengeName?: string | undefined;
+  rank?: number | null | undefined;
 };
 
 export type ShareResponse = {
   ok: boolean;
   alreadyShared: boolean;
-  postedAs: 'USER' | 'APP';
+  postedAs: 'USER' | 'APP' | 'CLIPBOARD';
+  commentText: string;
+  error?: string | undefined;
+};
+
+export type ChallengeSuggestRequest = {
+  kind: 'solo' | 'duel';
+  rule: 'classic' | 'reverse' | 'shuffled' | 'double' | 'triple';
+  limitSec: number;
+  name?: string | undefined;
+  allowRunAsUser?: boolean | undefined;
+};
+
+export type ChallengeSuggestResponse = {
+  ok: boolean;
+  postedAs: 'USER' | 'APP' | 'CLIPBOARD';
   commentText: string;
   error?: string | undefined;
 };

@@ -57,7 +57,11 @@ export const REDIS_KEYS = {
   dailyPost: (dayKey: string) => `daily:${dayKey}:postId`,
   postDay: (postId: string) => `post:${postId}:dayKey`,
   champions: (dayKey: string) => `daily:champions:${dayKey}`,
+  dailyChallengeOverride: (dayKey: string) => `daily:communityChallenge:${dayKey}`,
+  challengeMakerByUsername: (usernameLower: string) =>
+    `challenge:maker:${usernameLower.toLowerCase()}`,
   appFlair: (userId: string) => `flair:appSet:${userId}`,
+  postResultLock: (dayKey: string, userId: string) => `share:resultComment:${dayKey}:${userId}`,
   ghostsSolo: (dayKey: string) => `ghosts:solo:${dayKey}`,
   ghostsSprint: 'ghosts:sprint',
   racedToday: (dayKey: string) => `raced:day:${dayKey}`,
@@ -195,9 +199,15 @@ export async function getProfile(
     }
   }
 
+  const rawUsername = raw['username'] ?? 'Player';
+  const effectiveChallengeMakerCount = await getEffectiveChallengeMakerCount(
+    rawUsername,
+    parseIntOrDefault(raw['challengeMakerCount'], 0)
+  );
+
   return {
     userId,
-    username: raw['username'] ?? 'Player',
+    username: rawUsername,
     snoovatarUrl: raw['snoovatarUrl'] ? raw['snoovatarUrl'] : null,
     countryCode: country.code,
     countryUpdatedAt,
@@ -214,7 +224,7 @@ export async function getProfile(
     bestStreak: parseIntOrDefault(raw['bestStreak'], 0),
     lastStreakDay: raw['lastStreakDay'] ? raw['lastStreakDay'] : null,
     cupWins: parseIntOrDefault(raw['cupWins'], 0),
-    challengeMakerCount: parseIntOrDefault(raw['challengeMakerCount'], 0),
+    challengeMakerCount: effectiveChallengeMakerCount,
     twistStreak: parseIntOrDefault(raw['twistStreak'], 0),
     bestTwistStreak: parseIntOrDefault(raw['bestTwistStreak'], 0),
     lastTwistStreakDay: raw['lastTwistStreakDay'] ? raw['lastTwistStreakDay'] : null,
@@ -1272,6 +1282,40 @@ export async function fetchBoard(
     totalPlayers,
     currentUserRow,
   };
+}
+
+export async function updatePlayerPreferences(params: {
+  userId: string;
+  showRankFlair: boolean;
+}): Promise<PlayerProfile | null> {
+  await redis.hSet(REDIS_KEYS.profile(params.userId), {
+    showRankFlair: params.showRankFlair ? '1' : '0',
+  });
+  return getProfile(params.userId);
+}
+
+export async function recordCommunityChallengeWinner(
+  authorUsername: string,
+  authorUserId?: string | undefined
+): Promise<void> {
+  const cleanName = authorUsername.trim().toLowerCase();
+  if (!cleanName || cleanName === '[deleted]') return;
+  await redis.incrBy(REDIS_KEYS.challengeMakerByUsername(cleanName), 1);
+  if (authorUserId) {
+    const exists = await redis.hGet(REDIS_KEYS.profile(authorUserId), 'username');
+    if (exists) {
+      await redis.hIncrBy(REDIS_KEYS.profile(authorUserId), 'challengeMakerCount', 1);
+    }
+  }
+}
+
+export async function getEffectiveChallengeMakerCount(
+  username: string,
+  storedCount: number
+): Promise<number> {
+  const byNameRaw = await redis.get(REDIS_KEYS.challengeMakerByUsername(username));
+  const byNameCount = byNameRaw ? Number.parseInt(byNameRaw, 10) : 0;
+  return Math.max(storedCount, Number.isFinite(byNameCount) ? byNameCount : 0);
 }
 
 export async function incrementCupChampionWin(

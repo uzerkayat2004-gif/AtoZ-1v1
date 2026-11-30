@@ -7,8 +7,9 @@ import {
   Crown,
   Flame,
   Image as ImageIcon,
+  Lightbulb,
+  MessageSquare,
   RotateCcw,
-  Share2,
   Sparkles,
   Swords,
   Trophy,
@@ -26,11 +27,13 @@ import type {
   MatchState,
   PlayerProfile,
   RealtimeMatchEvent,
+  ShareRequest,
   SoloFinishResponse,
   ThemeMode,
 } from '../../shared/types';
 import { AvatarBadge } from '../components/AvatarBadge';
 import { ShareCardModal } from '../components/ShareCardModal';
+import { SuggestChallengeModal } from '../components/SuggestChallengeModal';
 import { TierBadge } from '../components/TierBadge';
 import { apiClient, getServerNowMs } from '../engine/apiClient';
 import {
@@ -98,6 +101,8 @@ type ResultViewProps = {
   result: AnyResultPayload;
   theme: ThemeMode;
   audioProfile: AudioProfile;
+  postedResultToday?: boolean | undefined;
+  onResultPostedToday?: (() => void) | undefined;
   onRematchReady?: ((newMatch: MatchState) => void) | undefined;
   onPlayAgain: () => void;
   onNextOpponent?: (() => void) | undefined;
@@ -105,10 +110,33 @@ type ResultViewProps = {
   onBackHome: () => void;
 };
 
+function TomorrowChallengePromptCard({ onOpen }: { onOpen: () => void }) {
+  return (
+    <div className="subtile space-y-2 rounded-2xl p-3 text-left">
+      <div className="flex items-start gap-2 text-xs font-semibold text-ink-2">
+        <Lightbulb className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+        <span>
+          Pick tomorrow&apos;s challenge 👇 Comment your idea starting with{' '}
+          <code className="rounded bg-black/8 px-1 py-0.5 font-mono text-[11px] font-bold text-ink dark:bg-white/10">
+            !challenge
+          </code>{' '}
+          , the top-voted one becomes tomorrow&apos;s AtoZ.
+        </span>
+      </div>
+      <button type="button" onClick={onOpen} className="btn btn-secondary btn-sm w-full">
+        <Lightbulb className="h-3.5 w-3.5 text-amber-500" />
+        Suggest a challenge
+      </button>
+    </div>
+  );
+}
+
 export function ResultView({
   result,
   theme,
   audioProfile,
+  postedResultToday = false,
+  onResultPostedToday,
   onRematchReady,
   onPlayAgain,
   onNextOpponent,
@@ -117,6 +145,8 @@ export function ResultView({
 }: ResultViewProps) {
   const [sharing, setSharing] = useState(false);
   const [sharedComment, setSharedComment] = useState<string | null>(null);
+  const [postedTodayState, setPostedTodayState] = useState(postedResultToday);
+  const [suggestOpen, setSuggestOpen] = useState(false);
   const [shareError, setShareError] = useState<string | null>(null);
   const [cardCopyMsg, setCardCopyMsg] = useState<string | null>(null);
   const [copyingCard, setCopyingCard] = useState(false);
@@ -359,42 +389,63 @@ export function ResultView({
     }
   };
 
+  const submitPostMyResult = async (
+    e: MouseEvent<HTMLButtonElement>,
+    payload: Omit<ShareRequest, 'allowRunAsUser'>
+  ) => {
+    if (postedTodayState || sharing) return;
+    setSharing(true);
+    setShareError(null);
+    try {
+      let allowRunAsUser = false;
+      try {
+        allowRunAsUser = await canRunAsUser(e.nativeEvent);
+      } catch {
+        allowRunAsUser = false;
+      }
+      const res = await apiClient.shareResult({ ...payload, allowRunAsUser });
+      if (res.ok) {
+        setSharedComment(res.commentText);
+        setPostedTodayState(true);
+        onResultPostedToday?.();
+        showToast({ appearance: 'success', text: 'Posted your Wordle result on today’s post!' });
+      } else if (res.alreadyShared) {
+        setPostedTodayState(true);
+        onResultPostedToday?.();
+        setShareError(res.error ?? 'Already posted today.');
+      } else if (res.postedAs === 'CLIPBOARD' && res.commentText) {
+        try {
+          await navigator.clipboard.writeText(res.commentText);
+        } catch {
+          // ignore restricted clipboard
+        }
+        showToast({ appearance: 'neutral', text: 'Copied, paste it in the comments' });
+      } else {
+        setShareError(res.error ?? 'Unable to post right now.');
+      }
+    } catch (err) {
+      setShareError(err instanceof Error ? err.message : 'Unable to post right now.');
+    } finally {
+      setSharing(false);
+    }
+  };
+
   if (result.kind === 'solo') {
     const { data, challengeName, mode, dayKey, postNumber, viewer, subredditName } = result;
-    const canShowShare =
-      mode === 'solo-daily' &&
-      data.passed &&
-      !data.unverified &&
-      data.canShare &&
-      !data.sharedToday &&
-      !sharedComment;
+    const isDailySolo = mode === 'solo-daily';
+    const canPostDailyResult =
+      isDailySolo && data.passed && !data.unverified && data.canShare;
 
-    const handleShare = async (e: MouseEvent<HTMLButtonElement>) => {
-      setSharing(true);
-      setShareError(null);
-      try {
-        let allowRunAsUser = false;
-        try {
-          allowRunAsUser = await canRunAsUser(e.nativeEvent);
-        } catch {
-          allowRunAsUser = false;
-        }
-        const res = await apiClient.shareResult({
-          challengeKind: 'solo-daily',
-          dayKey,
-          allowRunAsUser,
-        });
-        if (res.ok) {
-          setSharedComment(res.commentText);
-          showToast({ appearance: 'success', text: 'Shared result comment on today’s post!' });
-        } else {
-          setShareError(res.error ?? 'Already shared today.');
-        }
-      } catch (err) {
-        setShareError(err instanceof Error ? err.message : 'Unable to share right now.');
-      } finally {
-        setSharing(false);
-      }
+    const handleShare = (e: MouseEvent<HTMLButtonElement>) => {
+      void submitPostMyResult(e, {
+        challengeKind: 'solo-daily',
+        dayKey,
+        sequence: result.sequence,
+        keyLog: result.keyLog,
+        timeMs: data.timeMs,
+        challengeName,
+        rank: data.rank,
+      });
     };
 
     const handleCopyCard = async () => {
@@ -536,15 +587,24 @@ export function ResultView({
             )}
 
             <div className="flex flex-col gap-2">
-              {canShowShare && (
+              {canPostDailyResult && (
                 <button
                   type="button"
-                  disabled={sharing}
-                  onClick={(e) => void handleShare(e)}
+                  disabled={sharing || postedTodayState || data.sharedToday}
+                  onClick={handleShare}
                   className="btn btn-secondary w-full"
                 >
-                  <Share2 className="h-4 w-4" />
-                  {sharing ? 'Sharing...' : 'Share my time'}
+                  {postedTodayState || data.sharedToday ? (
+                    <>
+                      <Check className="h-4 w-4 text-win" />
+                      Posted ✓
+                    </>
+                  ) : (
+                    <>
+                      <MessageSquare className="h-4 w-4" />
+                      {sharing ? 'Posting...' : 'Post my result'}
+                    </>
+                  )}
                 </button>
               )}
               <button
@@ -557,6 +617,12 @@ export function ResultView({
                 {copyingCard ? 'Preparing card...' : 'Share Card'}
               </button>
             </div>
+
+            {isDailySolo && (
+              <TomorrowChallengePromptCard onOpen={() => setSuggestOpen(true)} />
+            )}
+
+            <SuggestChallengeModal open={suggestOpen} onClose={() => setSuggestOpen(false)} />
 
             {cardCopyMsg && (
               <div className="rounded-xl bg-accent/12 px-3 py-2 text-xs font-semibold text-accent">
@@ -751,6 +817,34 @@ export function ResultView({
             <div className="flex flex-col gap-2">
               <button
                 type="button"
+                disabled={sharing || postedTodayState}
+                onClick={(e) =>
+                  void submitPostMyResult(e, {
+                    challengeKind: 'cup-daily',
+                    dayKey: response.cup.dayKey,
+                    sequence: result.lastRoundSequence,
+                    keyLog: result.lastRoundKeyLog,
+                    timeMs: bestSplitMs > 0 ? bestSplitMs : null,
+                    challengeName: response.isChampion ? 'Daily Cup Champion' : cm.roundLabel,
+                    rank: response.isChampion ? 1 : null,
+                  })
+                }
+                className="btn btn-secondary w-full"
+              >
+                {postedTodayState ? (
+                  <>
+                    <Check className="h-4 w-4 text-win" />
+                    Posted ✓
+                  </>
+                ) : (
+                  <>
+                    <MessageSquare className="h-4 w-4" />
+                    {sharing ? 'Posting...' : 'Post my result'}
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
                 disabled={copyingCard}
                 onClick={() => void handleShareCupCard()}
                 className="btn btn-primary w-full"
@@ -763,8 +857,12 @@ export function ResultView({
                 Back to Cup Bracket
               </button>
             </div>
+
+            <TomorrowChallengePromptCard onOpen={() => setSuggestOpen(true)} />
           </div>
         </div>
+
+        <SuggestChallengeModal open={suggestOpen} onClose={() => setSuggestOpen(false)} />
 
         <ShareCardModal
           open={shareModalOpen}
@@ -792,41 +890,24 @@ export function ResultView({
   const streakTotal = match.streakUpdate?.streak ?? streakAfter;
   const afterInfo = eloChange ? getTierInfo(eloChange.after) : null;
 
+  const isDailyMatch = match.mode === 'duel-daily';
   const canShareMatchDaily =
-    match.mode === 'duel-daily' &&
-    Boolean(dailyMeta && dailyMeta.officialTimeMs !== null) &&
-    !sharedComment;
+    isDailyMatch && Boolean(dailyMeta && dailyMeta.officialTimeMs !== null);
 
   const canRematch = rematchLeftSec > 0 && !match.rematchMatchId;
   const oppRematched = Boolean(match.rematchVotes?.[oppPlayer.userId]);
   const selfRematched = rematchRequested || Boolean(match.rematchVotes?.[selfPlayer.userId]);
 
-  const handleShareDuel = async (e: MouseEvent<HTMLButtonElement>) => {
-    setSharing(true);
-    setShareError(null);
-    try {
-      let allowRunAsUser = false;
-      try {
-        allowRunAsUser = await canRunAsUser(e.nativeEvent);
-      } catch {
-        allowRunAsUser = false;
-      }
-      const res = await apiClient.shareResult({
-        challengeKind: 'duel-daily',
-        dayKey: match.dayKey,
-        allowRunAsUser,
-      });
-      if (res.ok) {
-        setSharedComment(res.commentText);
-        showToast({ appearance: 'success', text: 'Shared 1v1 result on today’s post!' });
-      } else {
-        setShareError(res.error ?? 'Already shared today.');
-      }
-    } catch (err) {
-      setShareError(err instanceof Error ? err.message : 'Unable to share right now.');
-    } finally {
-      setSharing(false);
-    }
+  const handleShareDuel = (e: MouseEvent<HTMLButtonElement>) => {
+    void submitPostMyResult(e, {
+      challengeKind: 'duel-daily',
+      dayKey: match.dayKey,
+      sequence: result.lastRoundSequence,
+      keyLog: result.lastRoundKeyLog,
+      timeMs: dailyMeta?.officialTimeMs ?? null,
+      challengeName: '1v1 Daily',
+      rank: dailyMeta?.rank ?? null,
+    });
   };
 
   const handleCopyMatchCard = async () => {
@@ -1172,12 +1253,21 @@ export function ResultView({
             {canShareMatchDaily && (
               <button
                 type="button"
-                disabled={sharing}
-                onClick={(e) => void handleShareDuel(e)}
+                disabled={sharing || postedTodayState}
+                onClick={handleShareDuel}
                 className="btn btn-secondary w-full"
               >
-                <Share2 className="h-4 w-4" />
-                {sharing ? 'Sharing...' : 'Share my time'}
+                {postedTodayState ? (
+                  <>
+                    <Check className="h-4 w-4 text-win" />
+                    Posted ✓
+                  </>
+                ) : (
+                  <>
+                    <MessageSquare className="h-4 w-4" />
+                    {sharing ? 'Posting...' : 'Post my result'}
+                  </>
+                )}
               </button>
             )}
             <button
@@ -1190,6 +1280,10 @@ export function ResultView({
               {copyingCard ? 'Preparing card...' : 'Share Card'}
             </button>
           </div>
+
+          {isDailyMatch && <TomorrowChallengePromptCard onOpen={() => setSuggestOpen(true)} />}
+
+          <SuggestChallengeModal open={suggestOpen} onClose={() => setSuggestOpen(false)} />
 
           {cardCopyMsg && (
             <div className="rounded-xl bg-accent/12 px-3 py-2 text-xs font-semibold text-accent">

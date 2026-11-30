@@ -204,6 +204,11 @@ export function Splash() {
           <span className="font-mono text-[10px] font-extrabold uppercase tracking-wider text-accent">
             Day {daily.postNumber} · {daily.formattedDate}
           </span>
+          {daily.communityAuthorUsername && (
+            <span className="truncate rounded-full bg-amber-500/15 px-2 py-0.5 font-mono text-[9.5px] font-extrabold text-amber-700 dark:text-amber-300">
+              💡 Today&apos;s challenge by u/{daily.communityAuthorUsername}
+            </span>
+          )}
         </div>
 
         <div className="mt-0.5 text-base font-extrabold leading-snug tracking-tight text-ink sm:text-lg">

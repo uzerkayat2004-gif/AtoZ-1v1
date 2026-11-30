@@ -658,6 +658,10 @@ export function App() {
             result={screen.payload}
             theme={theme}
             audioProfile={audioProfile}
+            postedResultToday={Boolean(init.postedResultToday)}
+            onResultPostedToday={() =>
+              setInit((prev) => (prev ? { ...prev, postedResultToday: true } : prev))
+            }
             onRematchReady={(newMatch) => void handleLiveMatchFound(newMatch)}
             onPlayAgain={() => {
               if (screen.payload.kind === 'solo') {
@@ -762,6 +766,21 @@ export function App() {
         onUpdateSetting={updateSetting}
         profile={init.profile}
         onOpenCountryPicker={() => setCountryPickerOpen(true)}
+        onToggleShowRankFlair={(next) => {
+          setInit((prev) =>
+            prev?.profile
+              ? { ...prev, profile: { ...prev.profile, showRankFlair: next } }
+              : prev
+          );
+          void apiClient
+            .updatePreferences(next)
+            .then((res) => {
+              if (res.profile) {
+                setInit((prev) => (prev ? { ...prev, profile: res.profile } : prev));
+              }
+            })
+            .catch(() => showToast('Failed to update flair preference.'));
+        }}
       />
     </div>
   );

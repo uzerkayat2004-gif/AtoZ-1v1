@@ -1,0 +1,304 @@
+import { ALPHABET } from './sequences';
+import type {
+  DailyMetadata,
+  KeyLogEntry,
+  SequenceMode,
+  SoloDailyKind,
+} from './types';
+
+export type EmojiTile = '🟩' | '🟨' | '🟥';
+
+export function buildWordleEmojiGrid(params: {
+  sequence: readonly string[];
+  keyLog: readonly KeyLogEntry[];
+}): { rows: [string, string]; gridString: string; tiles: EmojiTile[] } {
+  const { sequence, keyLog } = params;
+  const mistakenLetters = new Set<string>();
+  const letterGaps = new Map<string, number[]>();
+
+  let prevMs = 0;
+  for (const [idx, msSinceGo, correct] of keyLog) {
+    const ch = (sequence[idx] ?? '').toUpperCase();
+    if (!ch || ch < 'A' || ch > 'Z') continue;
+    if (!correct) {
+      mistakenLetters.add(ch);
+      continue;
+    }
+    const gap = Math.max(1, msSinceGo - prevMs);
+    prevMs = msSinceGo;
+    const list = letterGaps.get(ch) ?? [];
+    list.push(gap);
+    letterGaps.set(ch, list);
+  }
+
+  const allAvgGaps: number[] = [];
+  for (const [, gaps] of letterGaps.entries()) {
+    const avg = gaps.reduce((s, v) => s + v, 0) / gaps.length;
+    allAvgGaps.push(avg);
+  }
+  const sortedGaps = [...allAvgGaps].sort((a, b) => a - b);
+  const medianGap =
+    sortedGaps.length > 0 ? sortedGaps[Math.floor(sortedGaps.length / 2)]! : 260;
+  const slowThreshold = Math.max(380, medianGap * 1.45);
+
+  const tiles: EmojiTile[] = ALPHABET.map((letter) => {
+    if (mistakenLetters.has(letter)) {
+      return '🟥';
+    }
+    const gaps = letterGaps.get(letter);
+    if (!gaps || gaps.length === 0) {
+      // Unreached letter in sequence counts as red miss if present in sequence
+      return sequence.includes(letter) ? '🟥' : '🟩';
+    }
+    const avg = gaps.reduce((s, v) => s + v, 0) / gaps.length;
+    return avg >= slowThreshold ? '🟨' : '🟩';
+  });
+
+  const row1 = tiles.slice(0, 13).join('');
+  const row2 = tiles.slice(13, 26).join('');
+  return {
+    rows: [row1, row2],
+    gridString: `${row1}\n${row2}`,
+    tiles,
+  };
+}
+
+export function formatWordleResultComment(params: {
+  postNumber: number;
+  challengeName: string;
+  timeMs: number | null;
+  rank: number | null;
+  streak: number;
+  gridString: string;
+  username?: string | undefined;
+  prefixUsername?: boolean | undefined;
+}): string {
+  const timeText =
+    params.timeMs !== null ? `${(params.timeMs / 1000).toFixed(3)}s` : 'DNF';
+  const rankPart = params.rank !== null ? ` · #${params.rank} today` : '';
+  const streakPart = params.streak > 0 ? ` · 🔥 ${params.streak}` : '';
+  const header =
+    params.prefixUsername && params.username
+      ? `u/${params.username} · AtoZ Day ${params.postNumber} · ${params.challengeName}`
+      : `AtoZ Day ${params.postNumber} · ${params.challengeName}`;
+  return `${header}\n⏱ ${timeText}${rankPart}${streakPart}\n${params.gridString}`;
+}
+
+const BLOCKED_WORDS = [
+  'fuck',
+  'shit',
+  'bitch',
+  'asshole',
+  'bastard',
+  'cunt',
+  'dick',
+  'pussy',
+  'whore',
+  'slut',
+  'faggot',
+  'fag',
+  'nigger',
+  'nigga',
+  'retard',
+  'kike',
+  'chink',
+  'spic',
+  'tranny',
+  'rape',
+  'kys',
+  'kill yourself',
+  'porn',
+  'hentai',
+  'nude',
+  'nsfw',
+  'http://',
+  'https://',
+] as const;
+
+export function isRedditSafeChallengeText(text: string): boolean {
+  const normalized = text.toLowerCase().trim();
+  if (!normalized) return false;
+  for (const word of BLOCKED_WORDS) {
+    const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = word.includes('://') || word.includes(' ')
+      ? new RegExp(escaped, 'i')
+      : new RegExp(`\\b${escaped}\\b`, 'i');
+    if (re.test(normalized)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export type SuggestedChallengeRule = 'classic' | 'reverse' | 'shuffled' | 'double' | 'triple';
+
+export type CommunityChallengeSpec = {
+  kind: 'solo' | 'duel';
+  rule: SuggestedChallengeRule;
+  limitSec: number;
+  name: string;
+  authorUsername: string;
+  authorUserId?: string | undefined;
+  commentId?: string | undefined;
+  score: number;
+};
+
+export type ChallengeParseResult =
+  | { valid: true; spec: CommunityChallengeSpec }
+  | { valid: false; reason: 'missing-prefix' | 'unsafe-language' | 'invalid-rule' | 'invalid-limit' | 'invalid-name' };
+
+const RULE_LABELS: Record<SuggestedChallengeRule, { name: string; sequenceMode: SequenceMode; runs: number; soloKind: SoloDailyKind }> = {
+  classic: { name: 'Community Classic', sequenceMode: 'classic', runs: 1, soloKind: 'beat-the-clock' },
+  reverse: { name: 'Community Reverse', sequenceMode: 'reverse', runs: 1, soloKind: 'reverse' },
+  shuffled: { name: 'Community Shuffle', sequenceMode: 'shuffled', runs: 1, soloKind: 'random-letters' },
+  double: { name: 'Community Double A→Z', sequenceMode: 'classic', runs: 2, soloKind: 'triple-run' },
+  triple: { name: 'Community Triple Run', sequenceMode: 'classic', runs: 3, soloKind: 'triple-run' },
+};
+
+export function formatChallengeSuggestionComment(input: {
+  kind: 'solo' | 'duel';
+  rule: SuggestedChallengeRule;
+  limitSec: number;
+  name?: string | undefined;
+}): string {
+  const cleanName = (input.name ?? '').replace(/[\r\n|]/g, ' ').trim().slice(0, 32);
+  const parts = [
+    `!challenge mode=${input.kind}`,
+    `rule=${input.rule}`,
+    `limit=${input.limitSec}s`,
+  ];
+  if (cleanName) {
+    parts.push(`name=${cleanName}`);
+  }
+  return parts.join(' | ');
+}
+
+export function parseAndValidateChallengeComment(params: {
+  body: string;
+  authorUsername: string;
+  authorUserId?: string | undefined;
+  commentId?: string | undefined;
+  score?: number | undefined;
+}): ChallengeParseResult {
+  const trimmed = params.body.trim();
+  if (!/^!challenge\b/i.test(trimmed)) {
+    return { valid: false, reason: 'missing-prefix' };
+  }
+
+  const afterPrefix = trimmed.replace(/^!challenge\b[:\s-]*/i, '').trim();
+  if (!afterPrefix || !isRedditSafeChallengeText(afterPrefix)) {
+    return { valid: false, reason: 'unsafe-language' };
+  }
+
+  let kind: 'solo' | 'duel' = 'solo';
+  if (/\b(?:mode=)?duel\b|\b1v1\b/i.test(afterPrefix)) {
+    kind = 'duel';
+  }
+
+  let rule: SuggestedChallengeRule | null = null;
+  const explicitRule = /rule=([a-z-]+)/i.exec(afterPrefix)?.[1]?.toLowerCase();
+  if (explicitRule === 'classic' || explicitRule === 'reverse' || explicitRule === 'shuffled' || explicitRule === 'double' || explicitRule === 'triple') {
+    rule = explicitRule;
+  } else if (/\btriple\b|\b78\b/i.test(afterPrefix)) {
+    rule = 'triple';
+  } else if (/\bdouble\b|\b52\b/i.test(afterPrefix)) {
+    rule = 'double';
+  } else if (/\breverse\b|\bz\s*to\s*a\b|\bbackwards\b/i.test(afterPrefix)) {
+    rule = 'reverse';
+  } else if (/\bshuffle(?:d)?\b|\brandom\b/i.test(afterPrefix)) {
+    rule = 'shuffled';
+  } else if (/\bclassic\b|\ba\s*to\s*z\b/i.test(afterPrefix)) {
+    rule = 'classic';
+  }
+
+  if (!rule) {
+    return { valid: false, reason: 'invalid-rule' };
+  }
+
+  let limitSec = 25;
+  const limitMatch = /(?:limit=)?(\d{1,3})\s*s\b/i.exec(afterPrefix) ?? /limit=(\d{1,3})\b/i.exec(afterPrefix);
+  if (limitMatch?.[1]) {
+    const parsed = Number.parseInt(limitMatch[1], 10);
+    if (!Number.isFinite(parsed) || parsed < 8 || parsed > 90) {
+      return { valid: false, reason: 'invalid-limit' };
+    }
+    limitSec = parsed;
+  }
+
+  let customName = RULE_LABELS[rule].name;
+  const nameMatch = /name=([^|\n\r]+)/i.exec(afterPrefix) ?? /"([^"]{2,32})"/.exec(afterPrefix);
+  if (nameMatch?.[1]) {
+    const rawName = nameMatch[1].trim().replace(/\s+/g, ' ');
+    if (rawName.length < 2 || rawName.length > 36 || /[^a-zA-Z0-9 '\-!?→]/.test(rawName)) {
+      return { valid: false, reason: 'invalid-name' };
+    }
+    if (!isRedditSafeChallengeText(rawName)) {
+      return { valid: false, reason: 'unsafe-language' };
+    }
+    customName = rawName;
+  }
+
+  return {
+    valid: true,
+    spec: {
+      kind,
+      rule,
+      limitSec,
+      name: customName,
+      authorUsername: params.authorUsername,
+      authorUserId: params.authorUserId,
+      commentId: params.commentId,
+      score: params.score ?? 1,
+    },
+  };
+}
+
+export function applyCommunityChallengeToMetadata(
+  base: DailyMetadata,
+  spec: CommunityChallengeSpec | null | undefined
+): DailyMetadata {
+  if (!spec) return base;
+  const meta = RULE_LABELS[spec.rule];
+  const limitMs = spec.limitSec * 1000;
+  const letterCount = 26 * meta.runs;
+
+  if (spec.kind === 'solo') {
+    const trollLine = `Community pick by u/${spec.authorUsername}: ${spec.name} (${letterCount} letters, ${spec.limitSec}s).`;
+    const postTitle = `AtoZ Day ${base.postNumber}: ${spec.name} (by u/${spec.authorUsername}) • ${spec.name} + ${base.duel.name}`;
+    return {
+      ...base,
+      postTitle: postTitle.length <= 300 ? postTitle : `${postTitle.slice(0, 297)}...`,
+      trollLine,
+      communityAuthorUsername: spec.authorUsername,
+      solo: {
+        ...base.solo,
+        kind: meta.soloKind,
+        name: spec.name,
+        description: `Community-voted challenge by u/${spec.authorUsername}`,
+        sequenceMode: meta.sequenceMode,
+        runs: meta.runs,
+        letterCount,
+        limitMs,
+      },
+    };
+  }
+
+  const duelHook = `Community 1v1 pick by u/${spec.authorUsername}: ${spec.name}!`;
+  const postTitle = `AtoZ Day ${base.postNumber}: ${base.trollLine} • ${base.solo.name} + ${spec.name} (by u/${spec.authorUsername})`;
+  return {
+    ...base,
+    postTitle: postTitle.length <= 300 ? postTitle : `${postTitle.slice(0, 297)}...`,
+    duelHook,
+    communityAuthorUsername: spec.authorUsername,
+    duel: {
+      ...base.duel,
+      kind: spec.rule === 'reverse' ? 'reverse' : spec.rule === 'shuffled' ? 'random-letters' : 'double-atoz',
+      name: spec.name,
+      description: `Community-voted 1v1 challenge by u/${spec.authorUsername}`,
+      sequenceMode: meta.sequenceMode,
+      runs: meta.runs,
+      letterCount,
+      roundLimitMs: limitMs,
+    },
+  };
+}

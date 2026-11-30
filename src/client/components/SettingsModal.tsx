@@ -21,6 +21,7 @@ type SettingsModalProps = {
   onUpdateSetting: <K extends keyof GameSettings>(key: K, value: GameSettings[K]) => void;
   profile: PlayerProfile | null;
   onOpenCountryPicker: () => void;
+  onToggleShowRankFlair?: ((next: boolean) => void) | undefined;
 };
 
 const AUDIO_OPTIONS: Array<{ value: AudioProfile; label: string }> = [
@@ -96,6 +97,7 @@ export function SettingsModal({
   onUpdateSetting,
   profile,
   onOpenCountryPicker,
+  onToggleShowRankFlair,
 }: SettingsModalProps) {
   const [testingVoice, setTestingVoice] = useState(false);
   const [testResult, setTestResult] = useState<string | null>(null);
@@ -294,6 +296,13 @@ export function SettingsModal({
                 checked={settings.showAmbientBg}
                 onChange={(v) => onUpdateSetting('showAmbientBg', v)}
               />
+              {profile && onToggleShowRankFlair && (
+                <CreamySwitch
+                  label="Show my rank as flair"
+                  checked={profile.showRankFlair !== false}
+                  onChange={(v) => onToggleShowRankFlair(v)}
+                />
+              )}
             </div>
           </div>
         </div>

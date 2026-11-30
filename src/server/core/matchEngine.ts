@@ -34,7 +34,10 @@ import type {
   MatchState,
   RoundSubmission,
 } from '../../shared/types';
-import { updateFlairAfterDailyCompletion } from './redditHelpers';
+import {
+  syncUserRankedAndCupFlair,
+  updateFlairAfterDailyCompletion,
+} from './redditHelpers';
 import { buildInitialMatchState } from './matchmaking';
 import {
   REDIS_KEYS,
@@ -549,6 +552,7 @@ async function applyMatchCompletionRewards(
         calc.newWinStreak,
         nowMs
       );
+      await syncUserRankedAndCupFlair(p.userId).catch(() => false);
 
       eloChanges[p.userId] = {
         before: prof.rating,
