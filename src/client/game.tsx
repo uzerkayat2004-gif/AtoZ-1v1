@@ -157,6 +157,16 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    const unlock = () => soundEngine.unlockFromGesture();
+    window.addEventListener('pointerdown', unlock, { capture: true, once: true, passive: true });
+    window.addEventListener('keydown', unlock, { capture: true, once: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlock, { capture: true });
+      window.removeEventListener('keydown', unlock, { capture: true });
+    };
+  }, []);
+
+  useEffect(() => {
     return soundEngine.subscribeCaptions(setVoiceCaption);
   }, []);
 
@@ -244,6 +254,7 @@ export function App() {
           data,
           dayKey: race.dayKey,
           postNumber: race.postNumber ?? init?.postNumber ?? 1,
+          subredditName: init?.subredditName ?? null,
           sequence: race.sequence,
           keyLog,
           viewer: data.profile ?? init?.profile ?? null,
@@ -251,7 +262,7 @@ export function App() {
       });
       void refreshInit();
     },
-    [init?.postNumber, init?.profile, refreshInit]
+    [init?.postNumber, init?.profile, init?.subredditName, refreshInit]
   );
 
   const handleLiveMatchFound = useCallback(
@@ -306,13 +317,14 @@ export function App() {
           viewerUserId: viewerId,
           streakAfter,
           postNumber: finalMatch.postNumber ?? init?.postNumber ?? 1,
+          subredditName: init?.subredditName ?? null,
           lastRoundSequence,
           lastRoundKeyLog,
         },
       });
       void refreshInit();
     },
-    [init?.postNumber, init?.profile?.streak, init?.profile?.userId, refreshInit]
+    [init?.postNumber, init?.profile?.streak, init?.profile?.userId, init?.subredditName, refreshInit]
   );
 
   const handleStartRanked = useCallback(() => {
@@ -440,11 +452,9 @@ export function App() {
 
   return (
     <div className="dot-matrix relative min-h-dvh bg-[var(--color-bg)] text-ink">
-      <AmbientAlphabetBg
-        theme={theme}
-        hidden={!settings.showAmbientBg}
-        dimmed={screen.kind === 'arena'}
-      />
+      {screen.kind === 'arena' && (
+        <AmbientAlphabetBg theme={theme} hidden={!settings.showAmbientBg} dimmed />
+      )}
 
       {/* 2s Voice / Roast / Hype Caption Speech Bubble */}
       {voiceCaption && settings.captionsEnabled && (

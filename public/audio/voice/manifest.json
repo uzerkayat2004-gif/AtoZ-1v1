@@ -3,7 +3,7 @@
   "entries": [
     {
       "category": "taunt_start",
-      "file": "/audio/voice/taunt_start/1.mp3",
+      "file": "audio/voice/taunt_start/1.mp3",
       "caption": "Think you're faster? Prove it.",
       "model": "flux-cole-en",
       "gender": "male",
@@ -11,7 +11,7 @@
     },
     {
       "category": "taunt_start",
-      "file": "/audio/voice/taunt_start/2.mp3",
+      "file": "audio/voice/taunt_start/2.mp3",
       "caption": "If you think you can beat me, let's go.",
       "model": "flux-brooke-en",
       "gender": "female",
@@ -19,7 +19,7 @@
     },
     {
       "category": "taunt_start",
-      "file": "/audio/voice/taunt_start/3.mp3",
+      "file": "audio/voice/taunt_start/3.mp3",
       "caption": "Let's see what those thumbs can do.",
       "model": "flux-wade-en",
       "gender": "male",
@@ -27,7 +27,7 @@
     },
     {
       "category": "taunt_start",
-      "file": "/audio/voice/taunt_start/4.mp3",
+      "file": "audio/voice/taunt_start/4.mp3",
       "caption": "Typing gloves on. Let's run it.",
       "model": "flux-heather-en",
       "gender": "female",
@@ -35,7 +35,7 @@
     },
     {
       "category": "taunt_start",
-      "file": "/audio/voice/taunt_start/5.mp3",
+      "file": "audio/voice/taunt_start/5.mp3",
       "caption": "Hope you stretched. You're gonna need it.",
       "model": "flux-kit-en",
       "gender": "male",
@@ -43,7 +43,7 @@
     },
     {
       "category": "roast_solo_fail",
-      "file": "/audio/voice/roast_solo_fail/1.mp3",
+      "file": "audio/voice/roast_solo_fail/1.mp3",
       "caption": "Bro can't even beat the clock. How you gonna beat a player?",
       "model": "flux-heather-en",
       "gender": "female",
@@ -51,7 +51,7 @@
     },
     {
       "category": "roast_solo_fail",
-      "file": "/audio/voice/roast_solo_fail/2.mp3",
+      "file": "audio/voice/roast_solo_fail/2.mp3",
       "caption": "The alphabet has twenty-six letters. You knew like nineteen.",
       "model": "flux-wade-en",
       "gender": "male",
@@ -59,7 +59,7 @@
     },
     {
       "category": "roast_solo_fail",
-      "file": "/audio/voice/roast_solo_fail/3.mp3",
+      "file": "audio/voice/roast_solo_fail/3.mp3",
       "caption": "Skill issue. Massive skill issue.",
       "model": "flux-meghan-en",
       "gender": "female",
@@ -67,7 +67,7 @@
     },
     {
       "category": "roast_solo_fail",
-      "file": "/audio/voice/roast_solo_fail/4.mp3",
+      "file": "audio/voice/roast_solo_fail/4.mp3",
       "caption": "The timer won. The timer doesn't even have hands.",
       "model": "flux-kit-en",
       "gender": "male",
@@ -75,7 +75,7 @@
     },
     {
       "category": "roast_solo_fail",
-      "file": "/audio/voice/roast_solo_fail/5.mp3",
+      "file": "audio/voice/roast_solo_fail/5.mp3",
       "caption": "Were you typing or sending a voice note?",
       "model": "flux-maeve-en",
       "gender": "female",
@@ -83,7 +83,7 @@
     },
     {
       "category": "roast_solo_fail",
-      "file": "/audio/voice/roast_solo_fail/6.mp3",
+      "file": "audio/voice/roast_solo_fail/6.mp3",
       "caption": "That wasn't a run. That was a walk.",
       "model": "flux-cliff-en",
       "gender": "male",
@@ -91,7 +91,7 @@
     },
     {
       "category": "roast_solo_fail",
-      "file": "/audio/voice/roast_solo_fail/7.mp3",
+      "file": "audio/voice/roast_solo_fail/7.mp3",
       "caption": "Kindergarten called. They want their alphabet back.",
       "model": "flux-hannah-en",
       "gender": "female",
@@ -99,7 +99,7 @@
     },
     {
       "category": "roast_solo_fail",
-      "file": "/audio/voice/roast_solo_fail/8.mp3",
+      "file": "audio/voice/roast_solo_fail/8.mp3",
       "caption": "So close! Just kidding. Not close at all.",
       "model": "flux-rufus-en",
       "gender": "male",
@@ -107,7 +107,7 @@
     },
     {
       "category": "roast_solo_fail",
-      "file": "/audio/voice/roast_solo_fail/9.mp3",
+      "file": "audio/voice/roast_solo_fail/9.mp3",
       "caption": "Even a flip phone types faster than that.",
       "model": "flux-gemma-en",
       "gender": "female",
@@ -115,7 +115,7 @@
     },
     {
       "category": "roast_solo_fail",
-      "file": "/audio/voice/roast_solo_fail/10.mp3",
+      "file": "audio/voice/roast_solo_fail/10.mp3",
       "caption": "Don't worry, the clock won't tell anyone. I will, though.",
       "model": "flux-cole-en",
       "gender": "male",
@@ -123,7 +123,7 @@
     },
     {
       "category": "roast_lost_bot",
-      "file": "/audio/voice/roast_lost_bot/1.mp3",
+      "file": "audio/voice/roast_lost_bot/1.mp3",
       "caption": "You lost to a bot. A bot, bro.",
       "model": "flux-kit-en",
       "gender": "male",
@@ -131,7 +131,7 @@
     },
     {
       "category": "roast_lost_bot",
-      "file": "/audio/voice/roast_lost_bot/2.mp3",
+      "file": "audio/voice/roast_lost_bot/2.mp3",
       "caption": "The robot didn't even try. It was on low battery.",
       "model": "flux-meghan-en",
       "gender": "female",
@@ -139,7 +139,7 @@
     },
     {
       "category": "roast_lost_bot",
-      "file": "/audio/voice/roast_lost_bot/3.mp3",
+      "file": "audio/voice/roast_lost_bot/3.mp3",
       "caption": "Beep boop. That's bot for 'get good.'",
       "model": "flux-cliff-en",
       "gender": "male",
@@ -147,7 +147,7 @@
     },
     {
       "category": "roast_lost_bot",
-      "file": "/audio/voice/roast_lost_bot/4.mp3",
+      "file": "audio/voice/roast_lost_bot/4.mp3",
       "caption": "Lost to a toaster with Wi-Fi. Incredible.",
       "model": "flux-maeve-en",
       "gender": "female",
@@ -155,7 +155,7 @@
     },
     {
       "category": "roast_lost_bot",
-      "file": "/audio/voice/roast_lost_bot/5.mp3",
+      "file": "audio/voice/roast_lost_bot/5.mp3",
       "caption": "The bot's putting this on its resume.",
       "model": "flux-rufus-en",
       "gender": "male",
@@ -163,7 +163,7 @@
     },
     {
       "category": "roast_lost_bot",
-      "file": "/audio/voice/roast_lost_bot/6.mp3",
+      "file": "audio/voice/roast_lost_bot/6.mp3",
       "caption": "Bro, the bot was lagging and still won.",
       "model": "flux-hannah-en",
       "gender": "female",
@@ -171,7 +171,7 @@
     },
     {
       "category": "roast_lost_bot",
-      "file": "/audio/voice/roast_lost_bot/7.mp3",
+      "file": "audio/voice/roast_lost_bot/7.mp3",
       "caption": "Humanity was counting on you. Humanity is disappointed.",
       "model": "flux-cole-en",
       "gender": "male",
@@ -179,7 +179,7 @@
     },
     {
       "category": "roast_lost_bot",
-      "file": "/audio/voice/roast_lost_bot/8.mp3",
+      "file": "audio/voice/roast_lost_bot/8.mp3",
       "caption": "Imagine losing to code. Couldn't be me. It's you, though.",
       "model": "flux-gemma-en",
       "gender": "female",
@@ -187,7 +187,7 @@
     },
     {
       "category": "roast_lost_player",
-      "file": "/audio/voice/roast_lost_player/1.mp3",
+      "file": "audio/voice/roast_lost_player/1.mp3",
       "caption": "You got cooked. Medium rare.",
       "model": "flux-maeve-en",
       "gender": "female",
@@ -195,7 +195,7 @@
     },
     {
       "category": "roast_lost_player",
-      "file": "/audio/voice/roast_lost_player/2.mp3",
+      "file": "audio/voice/roast_lost_player/2.mp3",
       "caption": "GG. Mostly G for them.",
       "model": "flux-cliff-en",
       "gender": "male",
@@ -203,7 +203,7 @@
     },
     {
       "category": "roast_lost_player",
-      "file": "/audio/voice/roast_lost_player/3.mp3",
+      "file": "audio/voice/roast_lost_player/3.mp3",
       "caption": "That's an L. Twenty-six letters and you picked L.",
       "model": "flux-hannah-en",
       "gender": "female",
@@ -211,7 +211,7 @@
     },
     {
       "category": "roast_lost_player",
-      "file": "/audio/voice/roast_lost_player/4.mp3",
+      "file": "audio/voice/roast_lost_player/4.mp3",
       "caption": "They typed the alphabet. You typed a cry for help.",
       "model": "flux-rufus-en",
       "gender": "male",
@@ -219,7 +219,7 @@
     },
     {
       "category": "roast_lost_player",
-      "file": "/audio/voice/roast_lost_player/5.mp3",
+      "file": "audio/voice/roast_lost_player/5.mp3",
       "caption": "Rematch? Or do you need a minute to stretch those thumbs?",
       "model": "flux-gemma-en",
       "gender": "female",
@@ -227,7 +227,7 @@
     },
     {
       "category": "roast_lost_player",
-      "file": "/audio/voice/roast_lost_player/6.mp3",
+      "file": "audio/voice/roast_lost_player/6.mp3",
       "caption": "Your keyboard wants a new owner.",
       "model": "flux-cole-en",
       "gender": "male",
@@ -235,7 +235,7 @@
     },
     {
       "category": "roast_lost_player",
-      "file": "/audio/voice/roast_lost_player/7.mp3",
+      "file": "audio/voice/roast_lost_player/7.mp3",
       "caption": "Respectfully... that was embarrassing.",
       "model": "flux-brooke-en",
       "gender": "female",
@@ -243,7 +243,7 @@
     },
     {
       "category": "roast_lost_player",
-      "file": "/audio/voice/roast_lost_player/8.mp3",
+      "file": "audio/voice/roast_lost_player/8.mp3",
       "caption": "They didn't beat you. They deleted you.",
       "model": "flux-wade-en",
       "gender": "male",
@@ -251,7 +251,7 @@
     },
     {
       "category": "roast_lost_player",
-      "file": "/audio/voice/roast_lost_player/9.mp3",
+      "file": "audio/voice/roast_lost_player/9.mp3",
       "caption": "Go practice on the bots. Oh wait, you lose to those too.",
       "model": "flux-heather-en",
       "gender": "female",
@@ -259,7 +259,7 @@
     },
     {
       "category": "hype_win",
-      "file": "/audio/voice/hype_win/1.mp3",
+      "file": "audio/voice/hype_win/1.mp3",
       "caption": "Too easy! Next!",
       "model": "flux-rufus-en",
       "gender": "male",
@@ -267,7 +267,7 @@
     },
     {
       "category": "hype_win",
-      "file": "/audio/voice/hype_win/2.mp3",
+      "file": "audio/voice/hype_win/2.mp3",
       "caption": "Absolutely cooked them!",
       "model": "flux-hannah-en",
       "gender": "female",
@@ -275,7 +275,7 @@
     },
     {
       "category": "hype_win",
-      "file": "/audio/voice/hype_win/3.mp3",
+      "file": "audio/voice/hype_win/3.mp3",
       "caption": "Fingers of a god!",
       "model": "flux-cole-en",
       "gender": "male",
@@ -283,7 +283,7 @@
     },
     {
       "category": "hype_win",
-      "file": "/audio/voice/hype_win/4.mp3",
+      "file": "audio/voice/hype_win/4.mp3",
       "caption": "Go tell them who the boss is!",
       "model": "flux-gemma-en",
       "gender": "female",
@@ -291,7 +291,7 @@
     },
     {
       "category": "hype_win",
-      "file": "/audio/voice/hype_win/5.mp3",
+      "file": "audio/voice/hype_win/5.mp3",
       "caption": "Clean. Sweep. Done.",
       "model": "flux-wade-en",
       "gender": "male",
@@ -299,7 +299,7 @@
     },
     {
       "category": "hype_win",
-      "file": "/audio/voice/hype_win/6.mp3",
+      "file": "audio/voice/hype_win/6.mp3",
       "caption": "They're still on letter M. Legendary.",
       "model": "flux-brooke-en",
       "gender": "female",
@@ -307,7 +307,7 @@
     },
     {
       "category": "hype_win",
-      "file": "/audio/voice/hype_win/7.mp3",
+      "file": "audio/voice/hype_win/7.mp3",
       "caption": "Keyboard's on fire! Somebody call the fire department!",
       "model": "flux-kit-en",
       "gender": "male",
@@ -315,7 +315,7 @@
     },
     {
       "category": "hype_win",
-      "file": "/audio/voice/hype_win/8.mp3",
+      "file": "audio/voice/hype_win/8.mp3",
       "caption": "That's what we call a typing diff.",
       "model": "flux-heather-en",
       "gender": "female",
@@ -323,7 +323,7 @@
     },
     {
       "category": "hype_pb",
-      "file": "/audio/voice/hype_pb/1.mp3",
+      "file": "audio/voice/hype_pb/1.mp3",
       "caption": "New personal best! Past you is shaking.",
       "model": "flux-gemma-en",
       "gender": "female",
@@ -331,7 +331,7 @@
     },
     {
       "category": "hype_pb",
-      "file": "/audio/voice/hype_pb/2.mp3",
+      "file": "audio/voice/hype_pb/2.mp3",
       "caption": "You just beat your own record. Who even are you?",
       "model": "flux-cole-en",
       "gender": "male",
@@ -339,7 +339,7 @@
     },
     {
       "category": "hype_pb",
-      "file": "/audio/voice/hype_pb/3.mp3",
+      "file": "audio/voice/hype_pb/3.mp3",
       "caption": "PB! Screenshot that right now.",
       "model": "flux-brooke-en",
       "gender": "female",
@@ -347,7 +347,7 @@
     },
     {
       "category": "hype_pb",
-      "file": "/audio/voice/hype_pb/4.mp3",
+      "file": "audio/voice/hype_pb/4.mp3",
       "caption": "Your old self just got retired.",
       "model": "flux-wade-en",
       "gender": "male",
@@ -355,7 +355,7 @@
     },
     {
       "category": "hype_pb",
-      "file": "/audio/voice/hype_pb/5.mp3",
+      "file": "audio/voice/hype_pb/5.mp3",
       "caption": "Faster than ever. Keep cooking.",
       "model": "flux-heather-en",
       "gender": "female",
@@ -363,7 +363,7 @@
     },
     {
       "category": "hype_top5",
-      "file": "/audio/voice/hype_top5/1.mp3",
+      "file": "audio/voice/hype_top5/1.mp3",
       "caption": "Top five today! The leaderboard knows your name.",
       "model": "flux-wade-en",
       "gender": "male",
@@ -371,7 +371,7 @@
     },
     {
       "category": "hype_top5",
-      "file": "/audio/voice/hype_top5/2.mp3",
+      "file": "audio/voice/hype_top5/2.mp3",
       "caption": "Top five! The crown is right there.",
       "model": "flux-brooke-en",
       "gender": "female",
@@ -379,7 +379,7 @@
     },
     {
       "category": "hype_top5",
-      "file": "/audio/voice/hype_top5/3.mp3",
+      "file": "audio/voice/hype_top5/3.mp3",
       "caption": "You're top five. Now go take number one.",
       "model": "flux-kit-en",
       "gender": "male",
@@ -387,7 +387,7 @@
     },
     {
       "category": "hype_rank1",
-      "file": "/audio/voice/hype_rank1/1.mp3",
+      "file": "audio/voice/hype_rank1/1.mp3",
       "caption": "Number one! Bow down, everyone.",
       "model": "flux-heather-en",
       "gender": "female",
@@ -395,7 +395,7 @@
     },
     {
       "category": "hype_rank1",
-      "file": "/audio/voice/hype_rank1/2.mp3",
+      "file": "audio/voice/hype_rank1/2.mp3",
       "caption": "King of the alphabet today!",
       "model": "flux-kit-en",
       "gender": "male",
@@ -403,7 +403,7 @@
     },
     {
       "category": "hype_rank1",
-      "file": "/audio/voice/hype_rank1/3.mp3",
+      "file": "audio/voice/hype_rank1/3.mp3",
       "caption": "Number one! Come dethrone me. I dare you.",
       "model": "flux-meghan-en",
       "gender": "female",
@@ -411,7 +411,7 @@
     },
     {
       "category": "hype_rank1",
-      "file": "/audio/voice/hype_rank1/4.mp3",
+      "file": "audio/voice/hype_rank1/4.mp3",
       "caption": "The crown is yours. Guard it.",
       "model": "flux-cliff-en",
       "gender": "male",
@@ -419,7 +419,7 @@
     },
     {
       "category": "hype_streak",
-      "file": "/audio/voice/hype_streak/1.mp3",
+      "file": "audio/voice/hype_streak/1.mp3",
       "caption": "Streak's alive! Don't you dare break it.",
       "model": "flux-cliff-en",
       "gender": "male",
@@ -427,7 +427,7 @@
     },
     {
       "category": "hype_streak",
-      "file": "/audio/voice/hype_streak/2.mp3",
+      "file": "audio/voice/hype_streak/2.mp3",
       "caption": "Another day, another W. Streak's on fire!",
       "model": "flux-meghan-en",
       "gender": "female",
@@ -435,7 +435,7 @@
     },
     {
       "category": "hype_streak",
-      "file": "/audio/voice/hype_streak/3.mp3",
+      "file": "audio/voice/hype_streak/3.mp3",
       "caption": "Consistency king! See you tomorrow.",
       "model": "flux-rufus-en",
       "gender": "male",
@@ -443,7 +443,7 @@
     },
     {
       "category": "rank_up",
-      "file": "/audio/voice/rank_up/1.mp3",
+      "file": "audio/voice/rank_up/1.mp3",
       "caption": "Promoted to Silver!",
       "model": "flux-maeve-en",
       "gender": "female",
@@ -451,7 +451,7 @@
     },
     {
       "category": "rank_up",
-      "file": "/audio/voice/rank_up/2.mp3",
+      "file": "audio/voice/rank_up/2.mp3",
       "caption": "Promoted to Gold!",
       "model": "flux-rufus-en",
       "gender": "male",
@@ -459,7 +459,7 @@
     },
     {
       "category": "rank_up",
-      "file": "/audio/voice/rank_up/3.mp3",
+      "file": "audio/voice/rank_up/3.mp3",
       "caption": "Promoted to Platinum!",
       "model": "flux-hannah-en",
       "gender": "female",
@@ -467,7 +467,7 @@
     },
     {
       "category": "rank_up",
-      "file": "/audio/voice/rank_up/4.mp3",
+      "file": "audio/voice/rank_up/4.mp3",
       "caption": "Promoted to Diamond! Now we're talking.",
       "model": "flux-cole-en",
       "gender": "male",
@@ -475,7 +475,7 @@
     },
     {
       "category": "rank_up",
-      "file": "/audio/voice/rank_up/5.mp3",
+      "file": "audio/voice/rank_up/5.mp3",
       "caption": "Master! The keyboard fears you.",
       "model": "flux-gemma-en",
       "gender": "female",
@@ -483,7 +483,7 @@
     },
     {
       "category": "rank_up",
-      "file": "/audio/voice/rank_up/6.mp3",
+      "file": "audio/voice/rank_up/6.mp3",
       "caption": "Grandmaster! Absolute legend.",
       "model": "flux-wade-en",
       "gender": "male",
@@ -491,7 +491,7 @@
     },
     {
       "category": "rank_down",
-      "file": "/audio/voice/rank_down/1.mp3",
+      "file": "audio/voice/rank_down/1.mp3",
       "caption": "Demoted. Pack your bags.",
       "model": "flux-cole-en",
       "gender": "male",
@@ -499,7 +499,7 @@
     },
     {
       "category": "rank_down",
-      "file": "/audio/voice/rank_down/2.mp3",
+      "file": "audio/voice/rank_down/2.mp3",
       "caption": "Down you go. Climb back up, soldier.",
       "model": "flux-hannah-en",
       "gender": "female",
@@ -507,7 +507,7 @@
     },
     {
       "category": "rank_down",
-      "file": "/audio/voice/rank_down/3.mp3",
+      "file": "audio/voice/rank_down/3.mp3",
       "caption": "Rank down. The ladder is slippery, huh?",
       "model": "flux-wade-en",
       "gender": "male",

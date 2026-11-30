@@ -1,14 +1,15 @@
 import './index.css';
 
-import { StrictMode, useEffect, useMemo, useState } from 'react';
+import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { context, requestExpandedMode } from '@devvit/web/client';
 import { Clock, Crown, Flame, Play, Swords, Trophy } from 'lucide-react';
-import { BOT_PRESETS } from '../shared/bots';
 import { formatUtcResetCountdown, getDailyMetadata, getUtcDayKey } from '../shared/calendar';
-import { buildBotGhostOffsets, computeGhostCursorAtElapsed } from '../shared/ghosts';
-import type { GhostRun, InitPayload } from '../shared/types';
+import { buildFeedPreviewGhosts } from '../shared/ghosts';
+import type { InitPayload } from '../shared/types';
 import { AvatarCircle } from './components/AvatarBadge';
+import { CountryFlag } from './components/CountryFlag';
+import { LiveGhostPreviewStrip } from './components/LiveGhostPreviewStrip';
 import { Logo } from './components/Logo';
 import { apiClient } from './engine/apiClient';
 import { formatLimitSeconds, formatMs } from './engine/typingEngine';
@@ -33,123 +34,22 @@ function detectSplashTheme(): void {
 
 detectSplashTheme();
 
+function resolveContextUsername(): string | null {
+  try {
+    return typeof context?.username === 'string' && context.username.length > 0
+      ? context.username
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 function setLaunchIntent(intent: { tab: 'today' | '1v1'; autoStartSolo?: boolean }) {
   try {
     window.localStorage.setItem('atoz:ui:launchIntent', JSON.stringify(intent));
   } catch {
     // ignore storage errors in restricted webviews
   }
-}
-
-function buildFallbackGhosts(letterCount: number): GhostRun[] {
-  const sample = [BOT_PRESETS[2]!, BOT_PRESETS[1]!, BOT_PRESETS[0]!];
-  return sample.map((b) => {
-    const scaledMs = Math.round((b.targetMs / 26) * letterCount);
-    return {
-      userId: b.id,
-      username: b.name,
-      snoovatarUrl: null,
-      totalMs: scaledMs,
-      offsetsMs: buildBotGhostOffsets(scaledMs, letterCount),
-      isBot: true,
-    };
-  });
-}
-
-const PREVIEW_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
-
-function LiveGhostPreviewStrip({ ghosts }: { ghosts: GhostRun[] }) {
-  const [elapsedMs, setElapsedMs] = useState(0);
-
-  const loopDurationMs = useMemo(() => {
-    const slowest = ghosts.reduce((mx, g) => Math.max(mx, g.totalMs), 5000);
-    return Math.min(9000, Math.max(4500, slowest + 1200));
-  }, [ghosts]);
-
-  useEffect(() => {
-    const reduced =
-      typeof window !== 'undefined' &&
-      window.matchMedia &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (reduced) {
-      return;
-    }
-
-    let raf = 0;
-    const start = performance.now();
-    const tick = (now: number) => {
-      const cycle = (now - start) % loopDurationMs;
-      setElapsedMs(cycle);
-      raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [loopDurationMs]);
-
-  return (
-    <div className="subtile w-full space-y-1 rounded-2xl px-2.5 py-2">
-      <div className="flex items-center justify-between gap-2 px-0.5">
-        <span className="whitespace-nowrap font-mono text-[9px] font-extrabold uppercase tracking-wider text-accent">
-          Live Race Preview · A→Z
-        </span>
-        <span className="whitespace-nowrap font-mono text-[9px] font-bold text-ink-3">
-          {ghosts.some((g) => !g.isBot) ? 'Top runs today' : 'Bot ghosts'}
-        </span>
-      </div>
-
-      <div className="space-y-1">
-        {ghosts.slice(0, 3).map((g, idx) => {
-          const totalLetters = Math.max(1, g.offsetsMs.length);
-          const cursor = computeGhostCursorAtElapsed(g.offsetsMs, elapsedMs);
-          const litCount = Math.min(26, Math.round((cursor / totalLetters) * 26));
-          return (
-            <div key={g.userId} className="flex items-center gap-1.5">
-              <div className="flex w-[90px] shrink-0 items-center gap-1.5 sm:w-[112px]">
-                <span className="w-3 font-mono text-[9px] font-extrabold text-ink-3">
-                  {idx + 1}
-                </span>
-                <AvatarCircle
-                  username={g.username}
-                  snoovatarUrl={g.snoovatarUrl}
-                  isBot={Boolean(g.isBot)}
-                  size="xs"
-                />
-                <span className="truncate text-[10px] font-bold text-ink">{g.username}</span>
-              </div>
-
-              <div
-                className="grid flex-1 gap-[1px] rounded-md bg-black/5 p-0.5 dark:bg-white/5"
-                style={{ gridTemplateColumns: 'repeat(26, minmax(0, 1fr))' }}
-              >
-                {PREVIEW_LETTERS.map((ch, lIdx) => {
-                  const active = lIdx === Math.min(25, litCount);
-                  const done = lIdx < litCount;
-                  return (
-                    <span
-                      key={ch}
-                      className={`flex h-3.5 items-center justify-center rounded-[2px] font-mono text-[7px] font-extrabold transition-colors sm:text-[8px] ${
-                        done
-                          ? 'bg-win/85 text-white'
-                          : active
-                            ? 'bg-accent text-[var(--color-accent-ink)]'
-                            : 'text-ink-3/60'
-                      }`}
-                    >
-                      {ch}
-                    </span>
-                  );
-                })}
-              </div>
-
-              <span className="w-11 shrink-0 text-right font-mono text-[9px] font-bold text-ink-2">
-                {formatMs(g.totalMs)}
-              </span>
-            </div>
-          );
-        })}
-      </div>
-    </div>
-  );
 }
 
 export function Splash() {
@@ -187,30 +87,56 @@ export function Splash() {
   const daily = init ? init.postDaily : fallbackDaily;
   const isPastPost = init?.isPastDayPost ?? false;
   const streak = init?.profile?.streak ?? 0;
-  const username = init?.profile?.username ?? context.username ?? null;
+  const username = init?.profile?.username ?? resolveContextUsername();
   const soloBoardRows = init?.boards['today-solo'].rows ?? [];
   const king = soloBoardRows[0] ?? null;
   const second = soloBoardRows[1] ?? null;
   const third = soloBoardRows[2] ?? null;
-  const ghosts =
-    init && init.topGhosts.length > 0
-      ? init.topGhosts
-      : buildFallbackGhosts(daily.solo.letterCount);
+
+  const ghosts = buildFeedPreviewGhosts(init?.topGhosts ?? [], daily.solo.letterCount, 3);
   const resetCountdown = formatUtcResetCountdown(nowMs);
 
   const soloDone = Boolean(init?.soloStatus.completed && init.soloStatus.officialTimeMs !== null);
   const soloMs = init?.soloStatus.officialTimeMs ?? null;
   const soloRank = init?.soloStatus.rank ?? null;
 
-  let bottomTease = 'Claim today’s crown.';
-  if (soloDone && soloRank === 1) {
-    bottomTease = "You're the king. Defend it.";
-  } else if (soloDone && soloMs !== null && king) {
+  const isViewerKing = Boolean(
+    king &&
+      (king.isCurrentUser ||
+        (username && king.username.toLowerCase() === username.toLowerCase()))
+  );
+
+  // Bottom tease prioritizes active streak; never repeats the King row's "Dethrone u/{name}" line
+  let bottomLine = 'Claim your spot on today’s board.';
+  if (streak > 0) {
+    bottomLine = `🔥 ${streak}-day streak. Don't break it.`;
+  } else if (soloDone && soloMs !== null && king && soloRank !== 1) {
     const gapSec = Math.max(0.01, (soloMs - king.score) / 1000).toFixed(2);
-    bottomTease = `You're ${gapSec}s off the crown`;
-  } else if (king) {
-    bottomTease = `Dethrone u/${king.username} (${king.displayValue})`;
+    bottomLine = `You're ${gapSec}s off the crown.`;
+  } else if (!king) {
+    bottomLine = 'Claim today’s crown.';
   }
+
+  // Avoid repeating letter count / seconds on Triple Run when troll line already states it
+  const trollMentionsCount = daily.trollLine
+    .toLowerCase()
+    .includes(String(daily.solo.letterCount));
+  const soloHeadline =
+    daily.solo.kind === 'triple-run' || trollMentionsCount
+      ? `${daily.solo.name.toUpperCase()} · ${formatLimitSeconds(daily.solo.limitMs)} limit`
+      : `${daily.solo.name.toUpperCase()} · ${daily.solo.letterCount} letters · ${formatLimitSeconds(daily.solo.limitMs)}`;
+
+  const duelHookText =
+    daily.duelHook.charAt(0).toUpperCase() === daily.duelHook.charAt(0) &&
+    !/^(We|Your|You|Think|Say|Backwards|Three|3|52|A|The)\b/.test(daily.duelHook)
+      ? daily.duelHook
+      : daily.duelHook.replace(/^([A-Z])/, (m) => m.toLowerCase());
+
+  const racedCount = init?.racedTodayCount ?? 0;
+  const duelsCount = init?.liveDuelsCount ?? 0;
+  const statsLabel =
+    (racedCount < 5 ? 'Be one of the first today' : `${racedCount} raced today`) +
+    (duelsCount >= 1 ? ` · ${duelsCount} ${duelsCount === 1 ? 'duel' : 'duels'} live` : '');
 
   return (
     <div className="dot-matrix flex min-h-dvh w-full flex-col justify-between gap-2 bg-[var(--color-bg)] px-3 py-2.5 text-ink sm:px-4 sm:py-3">
@@ -244,64 +170,73 @@ export function Splash() {
 
       {/* Looping Live Race Preview Strip */}
       <div className="mx-auto w-full max-w-lg">
-        <LiveGhostPreviewStrip ghosts={ghosts} />
+        <LiveGhostPreviewStrip ghosts={ghosts} compact />
       </div>
 
-      {/* Challenge Headline + Troll Line + 1v1 Non-Wrapping Pill */}
+      {/* Challenge Headline + Troll Line + 1v1 Line */}
       <div className="mx-auto w-full max-w-lg rounded-2xl border border-line bg-white/85 px-3 py-2 shadow-2xs dark:bg-[#1E1D1B]">
-        <div className="flex flex-wrap items-center justify-between gap-1.5">
+        <div className="flex items-center justify-between gap-2">
           <span className="font-mono text-[10px] font-extrabold uppercase tracking-wider text-accent">
             Day {daily.postNumber} · {daily.formattedDate}
-          </span>
-          <span className="shrink-0 whitespace-nowrap rounded-full bg-black/5 px-2 py-0.5 font-mono text-[10px] font-bold text-ink-2 dark:bg-white/8">
-            1v1: {daily.duel.kind === 'win-streak' ? '3 Wins' : 'Bo3'} ·{' '}
-            {formatLimitSeconds(daily.duel.roundLimitMs)} limit
           </span>
         </div>
 
         <div className="mt-0.5 text-base font-extrabold leading-snug tracking-tight text-ink sm:text-lg">
-          {daily.solo.name.toUpperCase()} · {daily.solo.letterCount} letters ·{' '}
-          {formatLimitSeconds(daily.solo.limitMs)}
+          {soloHeadline}
         </div>
         <div className="mt-0.5 text-[11px] font-semibold italic leading-snug text-ink-2">
           &ldquo;{daily.trollLine}&rdquo;
         </div>
         <div className="mt-0.5 text-[10px] font-bold leading-snug text-ink-3">
-          1v1 Hook ({daily.duel.name}): {daily.duelHook}
+          ⚔️ 1v1 today: {duelHookText}
         </div>
       </div>
 
-      {/* King of the Post + #2/#3 + Live Stats Strip */}
+      {/* King of the Post + #2/#3 */}
       <div className="mx-auto grid w-full max-w-lg grid-cols-1 gap-1.5 sm:grid-cols-[1.25fr_0.75fr]">
         <div className="subtile flex items-center justify-between gap-2 rounded-2xl px-3 py-2">
           {king ? (
-            <>
-              <div className="flex min-w-0 items-center gap-2">
-                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-amber-400/25 text-amber-600 dark:text-amber-300">
-                  <Crown className="h-3.5 w-3.5" />
-                </span>
-                <AvatarCircle
-                  username={king.username}
-                  snoovatarUrl={king.snoovatarUrl}
-                  size="xs"
-                />
-                <div className="min-w-0">
-                  <div className="truncate text-[11px] font-extrabold text-amber-600 dark:text-amber-300">
-                    Dethrone u/{king.username}
-                  </div>
+            isViewerKing ? (
+              <div className="flex w-full min-w-0 items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <AvatarCircle
+                    username={king.username}
+                    snoovatarUrl={king.snoovatarUrl}
+                    size="xs"
+                  />
+                  <span className="truncate text-[11px] font-extrabold text-amber-600 dark:text-amber-300">
+                    👑 You hold the crown · {king.displayValue}
+                  </span>
                 </div>
               </div>
-              <span className="shrink-0 font-mono text-sm font-extrabold text-ink">
-                {king.displayValue}
-              </span>
-            </>
+            ) : (
+              <>
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-amber-400/25 text-amber-600 dark:text-amber-300">
+                    <Crown className="h-3.5 w-3.5" />
+                  </span>
+                  <CountryFlag code={king.countryCode} size="inline" />
+                  <AvatarCircle
+                    username={king.username}
+                    snoovatarUrl={king.snoovatarUrl}
+                    size="xs"
+                  />
+                  <span className="truncate text-[11px] font-extrabold text-amber-600 dark:text-amber-300">
+                    Dethrone u/{king.username}
+                  </span>
+                </div>
+                <span className="shrink-0 font-mono text-sm font-extrabold text-ink">
+                  {king.displayValue}
+                </span>
+              </>
+            )
           ) : (
             <div className="flex w-full items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 text-xs font-bold text-ink-2">
                 <Crown className="h-3.5 w-3.5 text-amber-500" />
                 Be the first today
               </span>
-              <span className="shrink-0 whitespace-nowrap font-mono text-[10px] font-bold text-ink-3">
+              <span className="shrink-0 whitespace-nowrap font-mono text-[10px] font-bold text-accent">
                 Crown open
               </span>
             </div>
@@ -309,44 +244,39 @@ export function Splash() {
         </div>
 
         <div className="subtile flex items-center justify-between gap-2 rounded-2xl px-2.5 py-2 text-[11px]">
-          {second || third ? (
-            <div className="w-full space-y-0.5">
-              {second && (
-                <div className="flex items-center justify-between gap-1">
-                  <span className="truncate font-semibold text-ink-2">
-                    #2 {second.username}
-                  </span>
-                  <span className="shrink-0 font-mono font-bold text-ink">
-                    {second.displayValue}
-                  </span>
-                </div>
-              )}
-              {third && (
-                <div className="flex items-center justify-between gap-1">
-                  <span className="truncate font-semibold text-ink-2">
-                    #3 {third.username}
-                  </span>
-                  <span className="shrink-0 font-mono font-bold text-ink">
-                    {third.displayValue}
-                  </span>
-                </div>
-              )}
-            </div>
-          ) : (
-            <div className="flex w-full items-center justify-between text-[11px] font-bold text-ink-3">
-              <span>#2 · —</span>
-              <span>#3 · —</span>
-            </div>
-          )}
+          <div className="w-full space-y-0.5">
+            {second ? (
+              <div className="flex items-center justify-between gap-1">
+                <span className="truncate font-semibold text-ink-2">#2 {second.username}</span>
+                <span className="shrink-0 font-mono font-bold text-ink">
+                  {second.displayValue}
+                </span>
+              </div>
+            ) : (
+              <div className="font-mono text-[10px] font-bold text-accent">
+                #2 · Open, claim it
+              </div>
+            )}
+            {third ? (
+              <div className="flex items-center justify-between gap-1">
+                <span className="truncate font-semibold text-ink-2">#3 {third.username}</span>
+                <span className="shrink-0 font-mono font-bold text-ink">
+                  {third.displayValue}
+                </span>
+              </div>
+            ) : (
+              <div className="font-mono text-[10px] font-bold text-accent">
+                #3 · Open, claim it
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
-      {/* Live Stats Strip + 2 Big Buttons */}
+      {/* Stats Strip + 2 Big Buttons */}
       <div className="mx-auto w-full max-w-lg space-y-1.5">
         <div className="flex items-center justify-between gap-2 px-1 font-mono text-[10px] font-bold text-ink-3">
-          <span>
-            {init?.racedTodayCount ?? 0} raced today · {init?.liveDuelsCount ?? 0} duels live
-          </span>
+          <span>{statsLabel}</span>
           {soloDone && soloMs !== null && (
             <span className="shrink-0 whitespace-nowrap text-win">
               Your time: {formatMs(soloMs)}
@@ -391,7 +321,7 @@ export function Splash() {
         </div>
       </div>
 
-      {/* Bottom Avatar + Dynamic Tease */}
+      {/* Bottom Avatar + Streak / Non-Duplicate Line */}
       <div className="mx-auto flex w-full max-w-lg items-center justify-between gap-2 px-0.5 text-xs">
         <div className="flex min-w-0 items-center gap-1.5">
           {username ? (
@@ -401,7 +331,7 @@ export function Splash() {
               size="xs"
             />
           ) : null}
-          <span className="truncate font-bold text-ink-2">{bottomTease}</span>
+          <span className="truncate font-bold text-ink-2">{bottomLine}</span>
         </div>
         {username && (
           <span className="shrink-0 whitespace-nowrap font-mono text-[10px] font-semibold text-ink-3">

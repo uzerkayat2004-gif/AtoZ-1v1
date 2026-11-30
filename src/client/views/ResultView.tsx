@@ -29,9 +29,14 @@ import type {
   ThemeMode,
 } from '../../shared/types';
 import { AvatarBadge } from '../components/AvatarBadge';
+import { ShareCardModal } from '../components/ShareCardModal';
 import { TierBadge } from '../components/TierBadge';
 import { apiClient, getServerNowMs } from '../engine/apiClient';
-import { copyShareCardOrText } from '../engine/shareCard';
+import {
+  copyShareCardOrText,
+  renderShareCardBlob,
+  type ShareCardParams,
+} from '../engine/shareCard';
 import { soundEngine } from '../engine/soundEngine';
 import { formatLimitSeconds, formatMs } from '../engine/typingEngine';
 
@@ -42,6 +47,7 @@ export type SoloResultPayload = {
   data: SoloFinishResponse;
   dayKey: string;
   postNumber: number;
+  subredditName?: string | null | undefined;
   sequence?: string[] | undefined;
   keyLog?: KeyLogEntry[] | undefined;
   viewer?: PlayerProfile | null | undefined;
@@ -53,6 +59,7 @@ export type MatchResultPayload = {
   viewerUserId: string;
   streakAfter: number;
   postNumber: number;
+  subredditName?: string | null | undefined;
   lastRoundSequence?: string[] | undefined;
   lastRoundKeyLog?: KeyLogEntry[] | undefined;
 };
@@ -99,6 +106,14 @@ export function ResultView({
   const [shareError, setShareError] = useState<string | null>(null);
   const [cardCopyMsg, setCardCopyMsg] = useState<string | null>(null);
   const [copyingCard, setCopyingCard] = useState(false);
+  const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [sharePreviewUrl, setSharePreviewUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (sharePreviewUrl) URL.revokeObjectURL(sharePreviewUrl);
+    };
+  }, [sharePreviewUrl]);
 
   const [pbShake, setPbShake] = useState(
     () => result.kind === 'solo' && result.data.isNewPb && result.data.passed
@@ -152,7 +167,7 @@ export function ResultView({
     soundEngine.preloadAfterFirstRace();
 
     if (result.kind === 'solo') {
-      const { data, mode } = result;
+      const { data } = result;
       if (data.isNewPb && data.passed) {
         void soundEngine.playMusicJingle('pb');
         window.setTimeout(() => setPbShake(false), 750);
@@ -161,8 +176,13 @@ export function ResultView({
         tookRank1: data.tookRank1Today,
         enteredTop5: data.enteredTop5Today,
         isNewPb: data.isNewPb,
-        soloFailed: mode === 'solo-daily' && !data.passed,
+        soloFailed: !data.passed || !data.completed,
         keptStreak: data.streak,
+      });
+    } else if (result.kind === 'dojo') {
+      soundEngine.triggerResultVoice({
+        wonDuel: result.won,
+        lostToBot: !result.won,
       });
     } else if (result.kind === 'match') {
       const { match, viewerUserId, streakAfter } = result;
@@ -248,24 +268,53 @@ export function ResultView({
     };
   }, [liveMatch?.rematchDeadlineAt, onRematchReady, result, showEmoteBubble]);
 
-  const soloHeatmap = useMemo(() => {
-    if (result.kind !== 'solo' || !result.sequence?.length || !result.keyLog?.length) return [];
-    return analyzeKeyLogHeatmap(result.sequence, result.keyLog).top3Slowest;
+  const soloAnalysis = useMemo(() => {
+    if (result.kind !== 'solo' || !result.sequence?.length || !result.keyLog?.length) return null;
+    return analyzeKeyLogHeatmap(result.sequence, result.keyLog);
   }, [result]);
+  const soloHeatmap = soloAnalysis?.top3Slowest ?? [];
 
-  const matchHeatmap = useMemo(() => {
+  const matchAnalysis = useMemo(() => {
     if (
       result.kind !== 'match' ||
       !result.lastRoundSequence?.length ||
       !result.lastRoundKeyLog?.length
     ) {
-      return [];
+      return null;
     }
-    return analyzeKeyLogHeatmap(result.lastRoundSequence, result.lastRoundKeyLog).top3Slowest;
+    return analyzeKeyLogHeatmap(result.lastRoundSequence, result.lastRoundKeyLog);
   }, [result]);
+  const matchHeatmap = matchAnalysis?.top3Slowest ?? [];
+
+  const runShareCardAction = async (cardParams: ShareCardParams) => {
+    setCopyingCard(true);
+    setShareModalOpen(true);
+    try {
+      const res = await copyShareCardOrText(cardParams);
+      let blob = res.blob;
+      if (!blob) {
+        try {
+          blob = await renderShareCardBlob(cardParams);
+        } catch {
+          blob = null;
+        }
+      }
+      if (blob) {
+        const nextUrl = URL.createObjectURL(blob);
+        setSharePreviewUrl((prev) => {
+          if (prev) URL.revokeObjectURL(prev);
+          return nextUrl;
+        });
+      }
+      setCardCopyMsg(res.message);
+      showToast({ appearance: 'success', text: res.message });
+    } finally {
+      setCopyingCard(false);
+    }
+  };
 
   if (result.kind === 'solo') {
-    const { data, challengeName, mode, dayKey, postNumber, viewer } = result;
+    const { data, challengeName, mode, dayKey, postNumber, viewer, subredditName } = result;
     const canShowShare =
       mode === 'solo-daily' &&
       data.passed &&
@@ -303,27 +352,31 @@ export function ResultView({
     };
 
     const handleCopyCard = async () => {
-      setCopyingCard(true);
-      try {
-        const res = await copyShareCardOrText({
-          username: data.profile?.username ?? viewer?.username ?? 'You',
-          snoovatarUrl: data.profile?.snoovatarUrl ?? viewer?.snoovatarUrl ?? null,
-          countryCode: data.profile?.countryCode ?? viewer?.countryCode,
-          challengeName,
-          timeMs: data.timeMs,
-          rankToday: data.rank,
-          totalPlayers: data.totalPlayers,
-          streak: data.streak,
-          ghostsBeaten: data.ghostsBeaten,
-          ghostsTotal: data.ghostsTotal,
-          postNumber,
-          theme,
-        });
-        setCardCopyMsg(res.message);
-        showToast({ appearance: 'success', text: res.message });
-      } finally {
-        setCopyingCard(false);
+      const avgMap: Record<string, number> = {};
+      if (soloAnalysis) {
+        for (const [k, st] of Object.entries(soloAnalysis.aggregatedByLetter)) {
+          if (st.count > 0) avgMap[k] = Math.round(st.totalMs / st.count);
+        }
       }
+      await runShareCardAction({
+        variant: 'solo',
+        username: data.profile?.username ?? viewer?.username ?? 'You',
+        snoovatarUrl: data.profile?.snoovatarUrl ?? viewer?.snoovatarUrl ?? null,
+        countryCode: data.profile?.countryCode ?? viewer?.countryCode,
+        challengeName,
+        timeMs: data.timeMs,
+        accuracyPct: data.accuracyPct,
+        rankToday: data.rank,
+        totalPlayers: data.totalPlayers,
+        streak: data.streak,
+        ghostsBeaten: data.ghostsBeaten,
+        ghostsTotal: data.ghostsTotal,
+        letterAvgMs: Object.keys(avgMap).length > 0 ? avgMap : undefined,
+        slowestKey: soloHeatmap[0] ? { letter: soloHeatmap[0].letter, ms: soloHeatmap[0].gapMs } : undefined,
+        postNumber,
+        subredditName,
+        theme,
+      });
     };
 
     return (
@@ -494,6 +547,15 @@ export function ResultView({
             </div>
           </div>
         </div>
+
+        <ShareCardModal
+          open={shareModalOpen}
+          previewUrl={sharePreviewUrl}
+          statusMessage={cardCopyMsg}
+          copying={copyingCard}
+          onCopyAgain={() => void handleCopyCard()}
+          onClose={() => setShareModalOpen(false)}
+        />
       </div>
     );
   }
@@ -599,38 +661,52 @@ export function ResultView({
   };
 
   const handleCopyMatchCard = async () => {
-    setCopyingCard(true);
-    try {
-      const bestSelfMs = match.roundHistory
-        .map((r) => r.players[selfPlayer.userId]?.validTimeMs)
-        .filter((v): v is number => typeof v === 'number')
-        .sort((a, b) => a - b)[0];
+    const bestSelfMs = match.roundHistory
+      .map((r) => r.players[selfPlayer.userId]?.validTimeMs)
+      .filter((v): v is number => typeof v === 'number')
+      .sort((a, b) => a - b)[0];
 
-      const res = await copyShareCardOrText({
-        username: selfPlayer.username,
-        snoovatarUrl: selfPlayer.snoovatarUrl,
-        countryCode: selfPlayer.countryCode,
-        challengeName:
-          match.mode === 'ranked'
-            ? 'Ranked 1v1'
-            : match.mode === 'friend'
-              ? 'Friend Duel'
-              : 'Daily 1v1',
-        timeMs: bestSelfMs ?? dailyMeta?.officialTimeMs ?? null,
-        rankToday: dailyMeta?.rank,
-        totalPlayers: dailyMeta?.totalPlayers,
-        eloAfter: eloChange?.after,
-        eloDelta: eloChange?.delta,
-        rankedMatchesPlayed: eloChange?.matchesAfter,
-        streak: streakTotal,
-        postNumber,
-        theme,
-      });
-      setCardCopyMsg(res.message);
-      showToast({ appearance: 'success', text: res.message });
-    } finally {
-      setCopyingCard(false);
+    const avgMap: Record<string, number> = {};
+    if (matchAnalysis) {
+      for (const [k, st] of Object.entries(matchAnalysis.aggregatedByLetter)) {
+        if (st.count > 0) avgMap[k] = Math.round(st.totalMs / st.count);
+      }
     }
+
+    await runShareCardAction({
+      variant: 'match',
+      username: selfPlayer.username,
+      snoovatarUrl: selfPlayer.snoovatarUrl,
+      countryCode: selfPlayer.countryCode,
+      challengeName:
+        match.mode === 'ranked'
+          ? 'Ranked 1v1'
+          : match.mode === 'friend'
+            ? 'Friend Duel'
+            : 'Daily 1v1',
+      timeMs: bestSelfMs ?? dailyMeta?.officialTimeMs ?? null,
+      rankToday: dailyMeta?.rank,
+      totalPlayers: dailyMeta?.totalPlayers,
+      won,
+      selfScore,
+      oppScore,
+      opponent: {
+        username: oppPlayer.username,
+        snoovatarUrl: oppPlayer.snoovatarUrl,
+        countryCode: oppPlayer.countryCode,
+        isBot: oppPlayer.isBot,
+      },
+      isRanked: match.mode === 'ranked',
+      eloAfter: match.mode === 'ranked' ? eloChange?.after : undefined,
+      eloDelta: match.mode === 'ranked' ? eloChange?.delta : undefined,
+      rankedMatchesPlayed: match.mode === 'ranked' ? eloChange?.matchesAfter : undefined,
+      streak: streakTotal,
+      letterAvgMs: Object.keys(avgMap).length > 0 ? avgMap : undefined,
+      slowestKey: matchHeatmap[0] ? { letter: matchHeatmap[0].letter, ms: matchHeatmap[0].gapMs } : undefined,
+      postNumber,
+      subredditName: result.subredditName,
+      theme,
+    });
   };
 
   const handleSendResultEmote = async (emote: MatchEmote) => {
@@ -996,6 +1072,15 @@ export function ResultView({
           </div>
         </div>
       </div>
+
+      <ShareCardModal
+        open={shareModalOpen}
+        previewUrl={sharePreviewUrl}
+        statusMessage={cardCopyMsg}
+        copying={copyingCard}
+        onCopyAgain={() => void handleCopyMatchCard()}
+        onClose={() => setShareModalOpen(false)}
+      />
     </div>
   );
 }

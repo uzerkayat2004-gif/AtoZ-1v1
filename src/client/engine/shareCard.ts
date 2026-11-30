@@ -1,23 +1,43 @@
-import { getTierInfo, isPlaced, formatPlacementLabel } from '../../shared/elo';
-import { getCountryByCode } from '../../shared/countries';
+import { formatPlacementLabel, getTierInfo, isPlaced } from '../../shared/elo';
+import { ALPHABET } from '../../shared/sequences';
+import { getFlagRawSvg } from '../components/flagUtils';
 import { formatMs } from './typingEngine';
 
+export type ShareCardOpponent = {
+  username: string;
+  snoovatarUrl?: string | null | undefined;
+  countryCode?: string | undefined;
+  isBot?: boolean | undefined;
+};
+
 export type ShareCardParams = {
+  variant?: 'solo' | 'match' | undefined;
   username: string;
   snoovatarUrl?: string | null | undefined;
   countryCode?: string | undefined;
   challengeName: string;
   timeMs: number | null;
+  accuracyPct?: number | undefined;
   rankToday?: number | null | undefined;
   totalPlayers?: number | undefined;
-  eloAfter?: number | undefined;
-  eloDelta?: number | undefined;
-  rankedMatchesPlayed?: number | undefined;
   streak: number;
   ghostsBeaten?: number | undefined;
   ghostsTotal?: number | undefined;
+  letterAvgMs?: Record<string, number> | undefined;
+  slowestKey?: { letter: string; ms: number } | undefined;
   postNumber: number;
+  subredditName?: string | null | undefined;
   theme: 'light' | 'dark';
+  // 1v1 specific fields
+  won?: boolean | undefined;
+  selfScore?: number | undefined;
+  oppScore?: number | undefined;
+  opponent?: ShareCardOpponent | undefined;
+  isRanked?: boolean | undefined;
+  eloAfter?: number | undefined;
+  eloDelta?: number | undefined;
+  rankedMatchesPlayed?: number | undefined;
+  customLine?: string | undefined;
 };
 
 async function loadImageSafe(src: string): Promise<HTMLImageElement | null> {
@@ -37,6 +57,17 @@ async function loadImageSafe(src: string): Promise<HTMLImageElement | null> {
   });
 }
 
+async function loadSvgFlagImage(code?: string): Promise<HTMLImageElement | null> {
+  const raw = getFlagRawSvg(code);
+  if (!raw || typeof URL === 'undefined' || typeof Blob === 'undefined') return null;
+  const blobUrl = URL.createObjectURL(new Blob([raw], { type: 'image/svg+xml' }));
+  try {
+    return await loadImageSafe(blobUrl);
+  } finally {
+    URL.revokeObjectURL(blobUrl);
+  }
+}
+
 function drawRoundedRect(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -49,9 +80,145 @@ function drawRoundedRect(
   ctx.roundRect(x, y, w, h, r);
 }
 
+function drawCrown(ctx: CanvasRenderingContext2D, cx: number, cy: number, size: number, color: string) {
+  ctx.save();
+  ctx.translate(cx - size / 2, cy - size / 2);
+  const s = size / 24;
+  ctx.beginPath();
+  ctx.moveTo(2 * s, 19 * s);
+  ctx.lineTo(22 * s, 19 * s);
+  ctx.lineTo(20 * s, 7 * s);
+  ctx.lineTo(15.5 * s, 12.5 * s);
+  ctx.lineTo(12 * s, 5 * s);
+  ctx.lineTo(8.5 * s, 12.5 * s);
+  ctx.lineTo(4 * s, 7 * s);
+  ctx.closePath();
+  ctx.fillStyle = color;
+  ctx.fill();
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 2 * s;
+  ctx.strokeStyle = color;
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawAvatarCircle(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement | null,
+  cx: number,
+  cy: number,
+  diameter: number,
+  ringColor: string,
+  isBot = false
+) {
+  const r = diameter / 2;
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, r + 5, 0, Math.PI * 2);
+  ctx.fillStyle = ringColor;
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.clip();
+
+  if (img) {
+    ctx.drawImage(img, cx - r, cy - r, diameter, diameter);
+  } else {
+    ctx.fillStyle = isBot ? '#475569' : '#FF4500';
+    ctx.fillRect(cx - r, cy - r, diameter, diameter);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.ellipse(cx, cy + diameter * 0.08, diameter * 0.27, diameter * 0.21, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = isBot ? '#475569' : '#FF4500';
+    ctx.beginPath();
+    ctx.arc(cx - diameter * 0.11, cy + diameter * 0.05, diameter * 0.048, 0, Math.PI * 2);
+    ctx.arc(cx + diameter * 0.11, cy + diameter * 0.05, diameter * 0.048, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawMiniLogoBadge(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  accent: string,
+  accentInk: string,
+  small = false
+) {
+  const w = small ? 68 : 88;
+  const h = small ? 38 : 48;
+  drawRoundedRect(ctx, x, y, w, h, 12);
+  ctx.fillStyle = accent;
+  ctx.fill();
+
+  ctx.fillStyle = accentInk;
+  ctx.font = `800 ${small ? 20 : 26}px "Geist Mono", monospace`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('A→Z', x + w / 2, y + h / 2 + 1);
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+}
+
+function drawWrappedCenterText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  cx: number,
+  startY: number,
+  maxWidth: number,
+  lineHeight: number
+) {
+  const words = text.split(/\s+/);
+  const lines: string[] = [];
+  let current = '';
+
+  for (const w of words) {
+    const candidate = current ? `${current} ${w}` : w;
+    if (ctx.measureText(candidate).width <= maxWidth) {
+      current = candidate;
+    } else {
+      if (current) lines.push(current);
+      current = w;
+    }
+  }
+  if (current) lines.push(current);
+
+  ctx.textAlign = 'center';
+  lines.slice(0, 3).forEach((line, idx) => {
+    ctx.fillText(line, cx, startY + idx * lineHeight);
+  });
+  ctx.textAlign = 'left';
+}
+
+function pickCardTagline(params: ShareCardParams): string {
+  if (params.customLine) return params.customLine;
+  if (params.variant === 'match') {
+    if (params.won) return 'Too fast. Rematch if you dare.';
+    return 'Run it back — nobody keeps my crown.';
+  }
+  if (params.rankToday === 1) return '#1 on today’s board. Come dethrone me.';
+  if (params.streak >= 3) return `${params.streak}-day streak active. Don’t blink.`;
+  return "Bet you can't beat this.";
+}
+
 export async function renderShareCardBlob(params: ShareCardParams): Promise<Blob> {
-  const width = 960;
-  const height = 560;
+  const width = 1080;
+  const height = 1920;
+  const safe = 64;
+  const innerW = width - safe * 2; // 952px
+  const cx = width / 2;
+
+  try {
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      await document.fonts.ready;
+    }
+  } catch {
+    // Font wait fallback
+  }
+
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -68,151 +235,372 @@ export async function renderShareCardBlob(params: ShareCardParams): Promise<Blob
   const ink = dark ? '#F5F2EB' : '#0F172A';
   const inkMuted = dark ? '#A6A096' : '#475569';
   const accent = dark ? '#EBA87B' : '#5B4CFF';
+  const accentInk = dark ? '#1C130C' : '#FFFFFF';
   const winCol = dark ? '#34D399' : '#22C55E';
   const dangerCol = dark ? '#F87171' : '#FF4D6D';
+  const goldCol = '#F59E0B';
 
+  // Background fill + subtle dot matrix
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, width, height);
 
-  // Subtle dot-matrix grid
-  ctx.fillStyle = dark ? 'rgba(255,246,235,0.06)' : 'rgba(15,23,42,0.06)';
-  for (let gx = 24; gx < width; gx += 28) {
-    for (let gy = 24; gy < height; gy += 28) {
+  ctx.fillStyle = dark ? 'rgba(245,230,211,0.05)' : 'rgba(91,76,255,0.06)';
+  for (let gx = 28; gx < width; gx += 32) {
+    for (let gy = 28; gy < height; gy += 32) {
       ctx.beginPath();
-      ctx.arc(gx, gy, 1.3, 0, Math.PI * 2);
+      ctx.arc(gx, gy, 1.5, 0, Math.PI * 2);
       ctx.fill();
     }
   }
 
-  // Outer card frame
-  drawRoundedRect(ctx, 32, 32, width - 64, height - 64, 30);
+  // Subtle floating alphabet tiles in the backdrop
+  const bgTiles = [
+    { ch: 'A', x: 130, y: 310, s: 82, rot: -0.22 },
+    { ch: 'Q', x: 940, y: 270, s: 74, rot: 0.18 },
+    { ch: 'K', x: 120, y: 920, s: 68, rot: 0.14 },
+    { ch: 'Z', x: 950, y: 1120, s: 88, rot: -0.16 },
+    { ch: 'M', x: 150, y: 1580, s: 78, rot: -0.12 },
+    { ch: 'X', x: 930, y: 1640, s: 72, rot: 0.21 },
+  ];
+  for (const t of bgTiles) {
+    ctx.save();
+    ctx.translate(t.x, t.y);
+    ctx.rotate(t.rot);
+    ctx.globalAlpha = dark ? 0.08 : 0.11;
+    drawRoundedRect(ctx, -t.s / 2, -t.s / 2, t.s, t.s, 18);
+    ctx.fillStyle = accent;
+    ctx.fill();
+    ctx.fillStyle = ink;
+    ctx.font = `800 ${Math.round(t.s * 0.52)}px "Geist Mono", monospace`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(t.ch, 0, 2);
+    ctx.restore();
+  }
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+
+  // Main Safe-Area Card Container (keeps all UI inside 64px margins cleanly)
+  drawRoundedRect(ctx, safe, safe, innerW, height - safe * 2, 42);
   ctx.fillStyle = cardBg;
   ctx.fill();
   ctx.strokeStyle = borderCol;
-  ctx.lineWidth = 2;
+  ctx.lineWidth = 3;
   ctx.stroke();
 
-  // Top Header Row: Brand + Day N
-  ctx.fillStyle = accent;
-  ctx.font = '800 22px "Geist Mono", monospace';
-  ctx.fillText('AtoZ 1v1', 64, 86);
+  const innerPad = 56;
+  const contentX = safe + innerPad;
+  const contentW = innerW - innerPad * 2; // 840px
 
-  const dayBadgeText = `AtoZ Day ${params.postNumber}`;
-  ctx.font = '700 18px "Geist Mono", monospace';
-  const dayW = ctx.measureText(dayBadgeText).width + 32;
-  drawRoundedRect(ctx, width - 64 - dayW, 56, dayW, 38, 19);
+  // 1. Header: AtoZ Logo + "Day {N}"
+  drawMiniLogoBadge(ctx, contentX, safe + 44, accent, accentInk, false);
+  ctx.fillStyle = ink;
+  ctx.font = '800 34px "Outfit", system-ui, sans-serif';
+  ctx.fillText('AtoZ 1v1', contentX + 104, safe + 78);
+
+  const dayText = `Day ${params.postNumber}`;
+  ctx.font = '800 24px "Geist Mono", monospace';
+  const dayW = ctx.measureText(dayText).width + 44;
+  drawRoundedRect(ctx, contentX + contentW - dayW, safe + 46, dayW, 46, 23);
   ctx.fillStyle = subBg;
   ctx.fill();
   ctx.fillStyle = accent;
-  ctx.fillText(dayBadgeText, width - 64 - dayW + 16, 81);
+  ctx.fillText(dayText, contentX + contentW - dayW + 22, safe + 77);
 
-  // Player identity row
-  const avatarImg = params.snoovatarUrl ? await loadImageSafe(params.snoovatarUrl) : null;
-  const ax = 64;
-  const ay = 114;
-  const aSize = 64;
+  // Load images cleanly in parallel
+  const [selfAvatarImg, selfFlagImg, oppAvatarImg, oppFlagImg] = await Promise.all([
+    params.snoovatarUrl ? loadImageSafe(params.snoovatarUrl) : Promise.resolve(null),
+    loadSvgFlagImage(params.countryCode),
+    params.opponent?.snoovatarUrl
+      ? loadImageSafe(params.opponent.snoovatarUrl)
+      : Promise.resolve(null),
+    params.opponent ? loadSvgFlagImage(params.opponent.countryCode) : Promise.resolve(null),
+  ]);
 
-  ctx.save();
-  ctx.beginPath();
-  ctx.arc(ax + aSize / 2, ay + aSize / 2, aSize / 2, 0, Math.PI * 2);
-  ctx.clip();
-  if (avatarImg) {
-    ctx.drawImage(avatarImg, ax, ay, aSize, aSize);
+  const isMatchVariant = params.variant === 'match' && Boolean(params.opponent);
+  let yCursor = safe + 168;
+
+  // 2. Identity Hero (Solo vs 1v1 VS)
+  if (isMatchVariant && params.opponent) {
+    const leftCx = contentX + 170;
+    const rightCx = contentX + contentW - 170;
+    const avatarY = yCursor + 94;
+
+    if (params.won) {
+      drawCrown(ctx, leftCx, yCursor + 12, 46, goldCol);
+    } else if (params.won === false) {
+      drawCrown(ctx, rightCx, yCursor + 12, 46, goldCol);
+    }
+
+    drawAvatarCircle(
+      ctx,
+      selfAvatarImg,
+      leftCx,
+      avatarY,
+      142,
+      params.won ? goldCol : accent,
+      false
+    );
+    drawAvatarCircle(
+      ctx,
+      oppAvatarImg,
+      rightCx,
+      avatarY,
+      142,
+      params.won === false ? goldCol : borderCol,
+      Boolean(params.opponent.isBot)
+    );
+
+    // Center VS + Score
+    ctx.fillStyle = accent;
+    ctx.font = '800 34px "Geist Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('VS', cx, avatarY - 12);
+
+    if (params.selfScore !== undefined && params.oppScore !== undefined) {
+      const scoreLabel = `${params.selfScore} - ${params.oppScore}`;
+      ctx.font = '800 44px "Geist Mono", monospace';
+      const sw = ctx.measureText(scoreLabel).width + 44;
+      drawRoundedRect(ctx, cx - sw / 2, avatarY + 10, sw, 64, 20);
+      ctx.fillStyle = subBg;
+      ctx.fill();
+      ctx.fillStyle = params.won ? winCol : dangerCol;
+      ctx.fillText(scoreLabel, cx, avatarY + 56);
+    }
+
+    // Usernames & flags under avatars
+    const labelY = avatarY + 114;
+    const drawNameWithFlag = (name: string, centerX: number, flagImg: HTMLImageElement | null) => {
+      const handle = `u/${name}`;
+      ctx.font = '800 28px "Outfit", system-ui, sans-serif';
+      const tw = ctx.measureText(handle).width;
+      const fw = flagImg ? 32 : 0;
+      const gap = flagImg ? 10 : 0;
+      const startX = centerX - (fw + gap + tw) / 2;
+      if (flagImg) {
+        ctx.drawImage(flagImg, startX, labelY - 21, 32, 24);
+      }
+      ctx.textAlign = 'left';
+      ctx.fillStyle = ink;
+      ctx.fillText(handle, startX + fw + gap, labelY);
+    };
+
+    drawNameWithFlag(params.username, leftCx, selfFlagImg);
+    drawNameWithFlag(params.opponent.username, rightCx, oppFlagImg);
+    yCursor = labelY + 64;
   } else {
-    ctx.fillStyle = '#FF4500';
-    ctx.fillRect(ax, ay, aSize, aSize);
-    ctx.fillStyle = '#FFFFFF';
-    ctx.beginPath();
-    ctx.ellipse(ax + 32, ay + 36, 17, 13, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#FF4500';
-    ctx.beginPath();
-    ctx.arc(ax + 25, ay + 34, 3, 0, Math.PI * 2);
-    ctx.arc(ax + 39, ay + 34, 3, 0, Math.PI * 2);
-    ctx.fill();
+    const avatarY = yCursor + 84;
+    drawAvatarCircle(ctx, selfAvatarImg, cx, avatarY, 164, accent, false);
+
+    const handle = `u/${params.username}`;
+    ctx.font = '800 38px "Outfit", system-ui, sans-serif';
+    const tw = ctx.measureText(handle).width;
+    const fw = selfFlagImg ? 44 : 0;
+    const gap = selfFlagImg ? 14 : 0;
+    const nameY = avatarY + 128;
+    const startX = cx - (fw + gap + tw) / 2;
+    if (selfFlagImg) {
+      ctx.drawImage(selfFlagImg, startX, nameY - 28, 44, 33);
+    }
+    ctx.fillStyle = ink;
+    ctx.textAlign = 'left';
+    ctx.fillText(handle, startX + fw + gap, nameY);
+    yCursor = nameY + 62;
   }
-  ctx.restore();
 
-  const country = getCountryByCode(params.countryCode);
-  ctx.fillStyle = ink;
-  ctx.font = '800 28px "Outfit", system-ui, sans-serif';
-  ctx.fillText(`${country.flag} u/${params.username}`, ax + aSize + 20, ay + 32);
+  // 3. Challenge Name
+  ctx.textAlign = 'center';
+  ctx.fillStyle = accent;
+  ctx.font = '800 30px "Geist Mono", monospace';
+  ctx.fillText(params.challengeName.toUpperCase(), cx, yCursor);
+  yCursor += 44;
 
-  ctx.fillStyle = inkMuted;
-  ctx.font = '700 19px "Outfit", system-ui, sans-serif';
-  ctx.fillText(params.challengeName, ax + aSize + 20, ay + 60);
-
-  // Main Center Score Panel
-  drawRoundedRect(ctx, 64, 204, width - 128, 162, 22);
+  // 4. HUGE Time Hero
+  drawRoundedRect(ctx, contentX, yCursor, contentW, 244, 32);
   ctx.fillStyle = subBg;
   ctx.fill();
 
-  ctx.fillStyle = inkMuted;
-  ctx.font = '700 16px "Geist Mono", monospace';
-  ctx.fillText('OFFICIAL RESULT', 92, 240);
+  const heroValue =
+    params.timeMs !== null
+      ? formatMs(params.timeMs)
+      : isMatchVariant
+        ? params.won
+          ? 'VICTORY'
+          : 'DEFEAT'
+        : 'COMPLETE';
 
   ctx.fillStyle = ink;
-  ctx.font = '800 68px "Geist Mono", monospace';
-  const mainTime = params.timeMs !== null ? formatMs(params.timeMs) : 'DNF';
-  ctx.fillText(mainTime, 92, 326);
+  ctx.font = `800 ${heroValue.length > 8 ? 88 : 118}px "Geist Mono", monospace`;
+  ctx.fillText(heroValue, cx, yCursor + 150);
 
-  if (params.eloDelta !== undefined && params.eloAfter !== undefined) {
+  // Rank Badge OR Ranked 1v1 Elo Delta directly anchored below Hero
+  let badgeShown = false;
+  if (isMatchVariant && params.isRanked && params.eloDelta !== undefined && params.eloAfter !== undefined) {
+    badgeShown = true;
     const matchesPlayed = params.rankedMatchesPlayed ?? 5;
     const tierStr = isPlaced(matchesPlayed)
       ? getTierInfo(params.eloAfter).label
       : formatPlacementLabel(matchesPlayed - 1);
     const signStr = params.eloDelta >= 0 ? `+${params.eloDelta}` : String(params.eloDelta);
+    const eloLine = `${signStr} Elo · ${tierStr} (${params.eloAfter})`;
     ctx.fillStyle = params.eloDelta >= 0 ? winCol : dangerCol;
-    ctx.font = '800 32px "Geist Mono", monospace';
-    ctx.fillText(`${signStr} Elo`, 540, 294);
-    ctx.fillStyle = inkMuted;
-    ctx.font = '700 20px "Outfit", system-ui, sans-serif';
-    ctx.fillText(`${tierStr} · ${params.eloAfter} pts`, 540, 330);
+    ctx.font = '800 30px "Geist Mono", monospace';
+    ctx.fillText(eloLine, cx, yCursor + 206);
+  } else if (params.rankToday !== null && params.rankToday !== undefined) {
+    badgeShown = true;
+    const rankStr = `#${params.rankToday} TODAY`;
+    ctx.font = '800 28px "Geist Mono", monospace';
+    const rw = ctx.measureText(rankStr).width + 52;
+    drawRoundedRect(ctx, cx - rw / 2, yCursor + 178, rw, 46, 23);
+    ctx.fillStyle = params.rankToday === 1 ? goldCol : accent;
+    ctx.fill();
+    ctx.fillStyle = params.rankToday === 1 ? '#1C130C' : accentInk;
+    ctx.fillText(rankStr, cx, yCursor + 210);
   }
 
-  // Bottom 4 Stat Pills
-  const stats = [
-    {
-      label: 'RANK TODAY',
-      value:
-        params.rankToday !== null && params.rankToday !== undefined
-          ? `#${params.rankToday}${params.totalPlayers ? ` / ${params.totalPlayers}` : ''}`
-          : '—',
-    },
-    {
-      label: 'DAILY STREAK',
-      value: `🔥 ${params.streak}d`,
-    },
-    {
-      label: 'GHOSTS BEATEN',
-      value:
-        params.ghostsTotal && params.ghostsTotal > 0
-          ? `${params.ghostsBeaten ?? 0} / ${params.ghostsTotal}`
-          : '—',
-    },
-    {
-      label: 'STATUS',
-      value: 'Verified Run',
-    },
-  ];
+  if (!badgeShown && params.totalPlayers && params.rankToday === undefined) {
+    // Keep vertical rhythm clean without rendering placeholders
+  }
+  yCursor += 284;
 
-  const boxGap = 14;
-  const boxW = (width - 128 - boxGap * 3) / 4;
-  stats.forEach((st, i) => {
-    const bx = 64 + i * (boxW + boxGap);
-    const by = 392;
-    drawRoundedRect(ctx, bx, by, boxW, 96, 18);
+  // 5. Row of up to 3 dynamic stat chips (hide any chip without a value — NEVER render "—")
+  const chips: Array<{ label: string; value: string }> = [];
+  if (params.streak > 0) {
+    chips.push({ label: 'STREAK', value: `${params.streak}d` });
+  }
+  if (params.ghostsTotal !== undefined && params.ghostsTotal > 0) {
+    chips.push({
+      label: 'GHOSTS BEATEN',
+      value: `${params.ghostsBeaten ?? 0}/${params.ghostsTotal}`,
+    });
+  }
+  if (params.accuracyPct !== undefined && params.accuracyPct > 0) {
+    chips.push({ label: 'ACCURACY', value: `${params.accuracyPct}%` });
+  }
+
+  if (chips.length > 0) {
+    const gap = 20;
+    const chipW = (contentW - gap * (chips.length - 1)) / chips.length;
+    chips.forEach((chip, i) => {
+      const bx = contentX + i * (chipW + gap);
+      drawRoundedRect(ctx, bx, yCursor, chipW, 118, 24);
+      ctx.fillStyle = subBg;
+      ctx.fill();
+
+      ctx.textAlign = 'center';
+      ctx.fillStyle = inkMuted;
+      ctx.font = '700 18px "Geist Mono", monospace';
+      ctx.fillText(chip.label, bx + chipW / 2, yCursor + 42);
+
+      ctx.fillStyle = ink;
+      ctx.font = '800 36px "Geist Mono", monospace';
+      ctx.fillText(chip.value, bx + chipW / 2, yCursor + 88);
+    });
+    yCursor += 156;
+  }
+
+  // 6. Mini A-Z Heatmap Strip with Slowest Key Highlighted
+  const letterValues = ALPHABET.map((l) => params.letterAvgMs?.[l] ?? null);
+  const validAvgs = letterValues.filter((v): v is number => v !== null && v > 0);
+  let resolvedSlowest = params.slowestKey;
+  if (!resolvedSlowest && validAvgs.length > 0) {
+    let maxVal = -1;
+    let maxL = '';
+    ALPHABET.forEach((l, i) => {
+      const v = letterValues[i];
+      if (v !== null && v !== undefined && v > maxVal) {
+        maxVal = v;
+        maxL = l;
+      }
+    });
+    if (maxL) resolvedSlowest = { letter: maxL, ms: maxVal };
+  }
+
+  if (validAvgs.length > 0 || resolvedSlowest) {
+    drawRoundedRect(ctx, contentX, yCursor, contentW, 250, 28);
     ctx.fillStyle = subBg;
     ctx.fill();
 
+    ctx.textAlign = 'left';
     ctx.fillStyle = inkMuted;
-    ctx.font = '700 13px "Geist Mono", monospace';
-    ctx.fillText(st.label, bx + 18, by + 32);
+    ctx.font = '700 18px "Geist Mono", monospace';
+    ctx.fillText('A–Z KEY HEATMAP', contentX + 28, yCursor + 40);
 
-    ctx.fillStyle = ink;
-    ctx.font = '800 24px "Geist Mono", monospace';
-    ctx.fillText(st.value, bx + 18, by + 68);
-  });
+    if (resolvedSlowest) {
+      ctx.textAlign = 'right';
+      ctx.fillStyle = dangerCol;
+      ctx.font = '800 20px "Geist Mono", monospace';
+      ctx.fillText(
+        `Slowest: ${resolvedSlowest.letter} (${(resolvedSlowest.ms / 1000).toFixed(2)}s)`,
+        contentX + contentW - 28,
+        yCursor + 40
+      );
+    }
+
+    const cols = 13;
+    const tileGap = 8;
+    const tileSize = Math.floor((contentW - 56 - tileGap * (cols - 1)) / cols);
+    const maxAvg = Math.max(300, ...(validAvgs.length > 0 ? validAvgs : [500]));
+
+    ALPHABET.forEach((letter, idx) => {
+      const col = idx % cols;
+      const row = Math.floor(idx / cols);
+      const tx = contentX + 28 + col * (tileSize + tileGap);
+      const ty = yCursor + 66 + row * (tileSize + 12);
+      const msVal = letterValues[idx];
+      const isSlowest = resolvedSlowest?.letter === letter;
+      const ratio = msVal ? msVal / maxAvg : 0;
+
+      drawRoundedRect(ctx, tx, ty, tileSize, tileSize, 12);
+      ctx.fillStyle = isSlowest
+        ? dangerCol
+        : msVal === null || msVal === undefined
+          ? dark
+            ? 'rgba(255,255,255,0.06)'
+            : 'rgba(15,23,42,0.06)'
+          : ratio > 0.72
+            ? dark
+              ? 'rgba(245,158,11,0.28)'
+              : 'rgba(245,158,11,0.25)'
+            : dark
+              ? 'rgba(52,211,153,0.24)'
+              : 'rgba(34,197,94,0.22)';
+      ctx.fill();
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = isSlowest ? '#FFFFFF' : ink;
+      ctx.font = '800 22px "Geist Mono", monospace';
+      ctx.fillText(letter, tx + tileSize / 2, ty + tileSize / 2 + 1);
+    });
+
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    yCursor += 288;
+  }
+
+  // 7. Troll / Hype Quote Line cleanly anchored above footer
+  const taglineY = Math.max(yCursor + 36, height - safe - 235);
+  ctx.fillStyle = ink;
+  ctx.font = '700 32px "Outfit", system-ui, sans-serif';
+  drawWrappedCenterText(ctx, `“${pickCardTagline(params)}”`, cx, taglineY, contentW - 40, 44);
+
+  // 8. Footer: "Beat me on r/{subreddit}" + small A->Z mark
+  const footerY = height - safe - 78;
+  ctx.strokeStyle = borderCol;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(contentX, footerY - 46);
+  ctx.lineTo(contentX + contentW, footerY - 46);
+  ctx.stroke();
+
+  const cleanSub = (params.subredditName ?? 'atoz_1v1_dev').replace(/^r\//i, '');
+  ctx.textAlign = 'left';
+  ctx.fillStyle = inkMuted;
+  ctx.font = '800 26px "Outfit", system-ui, sans-serif';
+  ctx.fillText(`Beat me on r/${cleanSub}`, contentX, footerY + 12);
+
+  drawMiniLogoBadge(ctx, contentX + contentW - 68, footerY - 16, accent, accentInk, true);
 
   return new Promise<Blob>((resolve, reject) => {
     canvas.toBlob((blob) => {
@@ -223,46 +611,42 @@ export async function renderShareCardBlob(params: ShareCardParams): Promise<Blob
 }
 
 export function formatShareTextFallback(params: ShareCardParams): string {
-  const timePart = params.timeMs !== null ? ` ${formatMs(params.timeMs)}` : ' Completed';
+  const cleanSub = (params.subredditName ?? 'atoz_1v1_dev').replace(/^r\//i, '');
+  const timePart = params.timeMs !== null ? ` ${formatMs(params.timeMs)}` : '';
   const rankPart =
-    params.rankToday !== null && params.rankToday !== undefined
-      ? ` | #${params.rankToday} today`
-      : '';
+    params.rankToday !== null && params.rankToday !== undefined ? ` | #${params.rankToday} today` : '';
   const eloPart =
-    params.eloDelta !== undefined
+    params.variant === 'match' && params.isRanked && params.eloDelta !== undefined
       ? ` | ${params.eloDelta >= 0 ? `+${params.eloDelta}` : params.eloDelta} Elo`
       : '';
-  const streakPart = params.streak > 0 ? ` | 🔥${params.streak}` : '';
-  const ghostPart =
-    params.ghostsTotal && params.ghostsTotal > 0
-      ? ` | ${params.ghostsBeaten ?? 0}/${params.ghostsTotal} ghosts`
-      : '';
-  return `AtoZ Day ${params.postNumber} · ${params.challengeName}${timePart}${rankPart}${eloPart}${ghostPart}${streakPart}`;
+  const streakPart = params.streak > 0 ? ` | 🔥${params.streak}d` : '';
+  return `AtoZ Day ${params.postNumber} · ${params.challengeName}${timePart}${rankPart}${eloPart}${streakPart} — Beat me on r/${cleanSub}`;
 }
 
 export async function copyShareCardOrText(
   params: ShareCardParams
-): Promise<{ mode: 'image' | 'text'; message: string }> {
+): Promise<{ mode: 'image' | 'text'; message: string; blob: Blob | null }> {
+  let blob: Blob | null = null;
   try {
+    blob = await renderShareCardBlob(params);
     if (
       typeof ClipboardItem !== 'undefined' &&
       typeof navigator !== 'undefined' &&
       navigator.clipboard &&
       typeof navigator.clipboard.write === 'function'
     ) {
-      const blob = await renderShareCardBlob(params);
       await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-      return { mode: 'image', message: 'Image copied, paste it anywhere' };
+      return { mode: 'image', message: 'Image copied, paste it anywhere', blob };
     }
   } catch {
-    // Blocked in mobile/restricted webviews — fall back smoothly to text copy
+    // Restricted webviews fall back to text copy cleanly while returning blob for preview
   }
 
   const text = formatShareTextFallback(params);
   try {
     await navigator.clipboard.writeText(text);
-    return { mode: 'text', message: `Copied text: ${text}` };
+    return { mode: 'text', message: `Copied text: ${text}`, blob };
   } catch {
-    return { mode: 'text', message: text };
+    return { mode: 'text', message: text, blob };
   }
 }

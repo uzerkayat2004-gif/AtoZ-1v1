@@ -1,12 +1,14 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Check, Flag, Flame, Share2, Shield, Timer, Trophy } from 'lucide-react';
 import { getCountryByCode } from '../../shared/countries';
 import { formatPlacementLabel, getTierInfo, isPlaced } from '../../shared/elo';
 import { ALPHABET } from '../../shared/sequences';
 import type { PlayerProfile, RankedStanding, SoloStatus, ThemeMode } from '../../shared/types';
-import { copyShareCardOrText } from '../engine/shareCard';
+import { copyShareCardOrText, renderShareCardBlob, type ShareCardParams } from '../engine/shareCard';
 import { formatMs } from '../engine/typingEngine';
 import { AvatarCircle } from './AvatarBadge';
+import { CountryFlag } from './CountryFlag';
+import { ShareCardModal } from './ShareCardModal';
 import { TierBadge } from './TierBadge';
 
 type CareerViewProps = {
@@ -14,6 +16,7 @@ type CareerViewProps = {
   rankedStanding: RankedStanding | null;
   soloStatus: SoloStatus;
   postNumber: number;
+  subredditName?: string | null | undefined;
   theme: ThemeMode;
   onOpenCountryPicker: () => void;
 };
@@ -23,10 +26,14 @@ export function CareerView({
   rankedStanding,
   soloStatus,
   postNumber,
+  subredditName,
   theme,
   onOpenCountryPicker,
 }: CareerViewProps) {
   const [copiedMsg, setCopiedMsg] = useState<string | null>(null);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [copyingCard, setCopyingCard] = useState(false);
 
   const country = getCountryByCode(profile.countryCode);
   const totalRanked = profile.rankedWins + profile.rankedLosses;
@@ -40,6 +47,13 @@ export function CareerView({
     return { letter, avgMs };
   });
 
+  const letterAvgMap: Record<string, number> = {};
+  for (const item of letterEntries) {
+    if (item.avgMs !== null) {
+      letterAvgMap[item.letter] = item.avgMs;
+    }
+  }
+
   const slowTop3 = [...letterEntries]
     .filter((x): x is { letter: string; avgMs: number } => x.avgMs !== null)
     .sort((a, b) => b.avgMs - a.avgMs)
@@ -47,28 +61,58 @@ export function CareerView({
   const slowSet = new Set(slowTop3.map((x) => x.letter));
   const maxAvg = slowTop3[0]?.avgMs ?? 500;
 
+  useEffect(() => {
+    return () => {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+    };
+  }, [previewUrl]);
+
+  const buildCardParams = (): ShareCardParams => ({
+    variant: 'solo',
+    username: profile.username,
+    snoovatarUrl: profile.snoovatarUrl,
+    countryCode: profile.countryCode,
+    challengeName: soloStatus.officialTimeMs ? "Today's Solo" : 'Solo Sprint PB',
+    timeMs: soloStatus.officialTimeMs ?? profile.sprintPbMs,
+    rankToday: soloStatus.rank,
+    totalPlayers: soloStatus.totalPlayers,
+    streak: profile.streak,
+    letterAvgMs: Object.keys(letterAvgMap).length > 0 ? letterAvgMap : undefined,
+    slowestKey: slowTop3[0] ? { letter: slowTop3[0].letter, ms: slowTop3[0].avgMs } : undefined,
+    postNumber,
+    subredditName,
+    theme,
+  });
+
   const handleShareCard = async () => {
-    const res = await copyShareCardOrText({
-      username: profile.username,
-      snoovatarUrl: profile.snoovatarUrl,
-      countryCode: profile.countryCode,
-      challengeName: 'Career & Personal Best',
-      timeMs: soloStatus.officialTimeMs ?? profile.sprintPbMs,
-      rankToday: soloStatus.rank,
-      totalPlayers: soloStatus.totalPlayers,
-      eloAfter: profile.rating,
-      eloDelta: 0,
-      rankedMatchesPlayed: totalRanked,
-      streak: profile.streak,
-      postNumber,
-      theme,
-    });
-    setCopiedMsg(res.message);
-    window.setTimeout(() => setCopiedMsg(null), 2600);
+    setCopyingCard(true);
+    setModalOpen(true);
+    try {
+      const cardParams = buildCardParams();
+      const res = await copyShareCardOrText(cardParams);
+      let blob = res.blob;
+      if (!blob) {
+        try {
+          blob = await renderShareCardBlob(cardParams);
+        } catch {
+          blob = null;
+        }
+      }
+      if (blob) {
+        const nextUrl = URL.createObjectURL(blob);
+        setPreviewUrl((prev) => {
+          if (prev) URL.revokeObjectURL(prev);
+          return nextUrl;
+        });
+      }
+      setCopiedMsg(res.message);
+    } finally {
+      setCopyingCard(false);
+    }
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-2 py-2 sm:px-4 sm:py-4">
+    <div className="flex w-full flex-col gap-4 px-2 py-2 sm:px-2 sm:py-3">
       {/* Player Header & Tier Progression */}
       <div className="card space-y-4 rounded-3xl p-4 sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -80,14 +124,14 @@ export function CareerView({
             />
             <div>
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-lg">{country.flag}</span>
+                <CountryFlag code={country.code} size="inline" />
                 <h1 className="text-lg font-extrabold text-ink sm:text-xl">
                   u/{profile.username}
                 </h1>
                 {placed ? (
                   <TierBadge tier={tierInfo.tier.name} size="xs" labelOverride={tierInfo.label} />
                 ) : (
-                  <span className="rounded-full border border-line bg-black/5 px-2.5 py-0.5 font-mono text-[11px] font-bold text-ink-2 dark:bg-white/8">
+                  <span className="inline-flex shrink-0 whitespace-nowrap rounded-full border border-line bg-black/5 px-2.5 py-0.5 font-mono text-[11px] font-bold text-ink-2 dark:bg-white/8">
                     {formatPlacementLabel(totalRanked)}
                   </span>
                 )}
@@ -235,17 +279,31 @@ export function CareerView({
       {/* Share Card CTA (1 primary button on screen) */}
       <div className="card flex flex-wrap items-center justify-between gap-3 rounded-3xl p-4 sm:p-5">
         <div>
-          <h2 className="text-sm font-extrabold text-ink sm:text-base">Career Share Card</h2>
+          <h2 className="text-sm font-extrabold text-ink sm:text-base">Story Share Card</h2>
           <p className="text-xs text-ink-2">
-            Copies a high-contrast PNG summary card (or formatted text in mobile webviews).
+            Generates a 9:16 card preview and copies it as PNG to your clipboard.
           </p>
         </div>
 
-        <button type="button" onClick={() => void handleShareCard()} className="btn btn-primary">
+        <button
+          type="button"
+          disabled={copyingCard}
+          onClick={() => void handleShareCard()}
+          className="btn btn-primary"
+        >
           {copiedMsg ? <Check className="h-4 w-4" /> : <Share2 className="h-4 w-4" />}
-          {copiedMsg ?? 'Copy Share Card'}
+          {copyingCard ? 'Creating card...' : 'Share Card'}
         </button>
       </div>
+
+      <ShareCardModal
+        open={modalOpen}
+        previewUrl={previewUrl}
+        statusMessage={copiedMsg}
+        copying={copyingCard}
+        onCopyAgain={() => void handleShareCard()}
+        onClose={() => setModalOpen(false)}
+      />
     </div>
   );
 }

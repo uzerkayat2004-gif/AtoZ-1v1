@@ -276,7 +276,7 @@ export function buildVoiceManifest(opts = {}) {
   for (const [category, lines] of Object.entries(VOICE_BANK)) {
     lines.forEach((caption, idx) => {
       const n = idx + 1;
-      const relFile = `/audio/voice/${category}/${n}.mp3`;
+      const relFile = `audio/voice/${category}/${n}.mp3`;
       const absFile = path.join(VOICE_ROOT, category, `${n}.mp3`);
       const assigned = voiceAssignments[relFile] ?? pickVoiceForLine(category, idx, null);
       entries.push({
@@ -332,7 +332,7 @@ async function main() {
       for (let idx = 0; idx < lines.length; idx++) {
         const n = idx + 1;
         const caption = lines[idx];
-        const relFile = `/audio/voice/${category}/${n}.mp3`;
+        const relFile = `audio/voice/${category}/${n}.mp3`;
         const outFile = path.join(VOICE_ROOT, category, `${n}.mp3`);
         const pick = pickVoiceForLine(category, idx, catalog.available);
         voiceAssignments[relFile] = pick;

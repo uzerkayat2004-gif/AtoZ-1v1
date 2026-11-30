@@ -23,6 +23,7 @@ import { BOT_PRESETS } from '../../shared/bots';
 import { formatUtcResetCountdown } from '../../shared/calendar';
 import { getCountryByCode } from '../../shared/countries';
 import { formatPlacementLabel, getTierInfo, isPlaced } from '../../shared/elo';
+import { buildFeedPreviewGhosts } from '../../shared/ghosts';
 import { SEQUENCE_LABELS } from '../../shared/sequences';
 import type {
   BotPreset,
@@ -34,6 +35,8 @@ import type {
 import { AvatarCircle } from '../components/AvatarBadge';
 import { BoardsView } from '../components/BoardsView';
 import { CareerView } from '../components/CareerView';
+import { CountryFlag } from '../components/CountryFlag';
+import { LiveGhostPreviewStrip } from '../components/LiveGhostPreviewStrip';
 import { Logo } from '../components/Logo';
 import { TierBadge } from '../components/TierBadge';
 import { getServerNowMs } from '../engine/apiClient';
@@ -106,6 +109,9 @@ export function HomeView({
   const placed = isPlaced(rankedPlayed);
   const tierInfo = getTierInfo(elo);
   const playerCountry = getCountryByCode(profile?.countryCode);
+  const previewGhosts = buildFeedPreviewGhosts(init.topGhosts, daily.solo.letterCount, 3);
+  const top3Solo = init.boards['today-solo'].rows.slice(0, 3);
+  const top3Duel = init.boards['today-1v1'].rows.slice(0, 3);
 
   const switchTab = (tab: ShellNavTab) => {
     soundEngine.unlockFromGesture();
@@ -116,7 +122,7 @@ export function HomeView({
   return (
     <div className="relative z-10 flex min-h-dvh flex-col sm:h-dvh sm:flex-row sm:overflow-hidden">
       {/* Desktop / Wide Left Sidebar (>= 640px) */}
-      <aside className="hidden sm:flex sm:h-full sm:w-56 md:w-64 sm:shrink-0 sm:flex-col sm:p-3">
+      <aside className="hidden sm:flex sm:h-full sm:w-60 lg:w-64 sm:shrink-0 sm:flex-col sm:p-3">
         <div className="glass-dock flex h-full flex-col justify-between rounded-3xl p-3.5">
           <div className="space-y-4">
             <div className="px-1 pt-1">
@@ -159,7 +165,7 @@ export function HomeView({
               <button
                 type="button"
                 onClick={() => switchTab('career')}
-                className="subtile flex w-full cursor-pointer items-center justify-between gap-2 rounded-2xl px-2.5 py-2 text-left transition hover:border-accent"
+                className="subtile flex w-full cursor-pointer flex-col gap-2 rounded-2xl px-3 py-2.5 text-left transition hover:border-accent"
               >
                 <div className="flex min-w-0 items-center gap-2">
                   <AvatarCircle
@@ -167,30 +173,29 @@ export function HomeView({
                     snoovatarUrl={profile.snoovatarUrl}
                     size="sm"
                   />
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1 truncate text-xs font-extrabold text-ink">
-                      <span>{playerCountry.flag}</span>
-                      <span className="truncate">{profile.username}</span>
-                    </div>
-                    <div className="mt-0.5">
-                      {placed ? (
-                        <TierBadge
-                          tier={tierInfo.tier.name}
-                          size="xs"
-                          labelOverride={tierInfo.label}
-                        />
-                      ) : (
-                        <span className="font-mono text-[10px] font-bold text-ink-3">
-                          {formatPlacementLabel(rankedPlayed)}
-                        </span>
-                      )}
-                    </div>
-                  </div>
+                  <CountryFlag code={playerCountry.code} size="inline" />
+                  <span className="min-w-0 flex-1 truncate text-xs font-extrabold text-ink">
+                    u/{profile.username}
+                  </span>
                 </div>
 
-                <span className="shrink-0 font-mono text-xs font-extrabold text-accent">
-                  {profile.rating}
-                </span>
+                <div className="flex items-center justify-between gap-2">
+                  {placed ? (
+                    <TierBadge
+                      tier={tierInfo.tier.name}
+                      size="xs"
+                      labelOverride={tierInfo.label}
+                    />
+                  ) : (
+                    <span className="inline-flex shrink-0 whitespace-nowrap rounded-full border border-line bg-black/5 px-2 py-0.5 font-mono text-[10px] leading-none font-bold text-ink-3 dark:bg-white/8">
+                      {formatPlacementLabel(rankedPlayed)}
+                    </span>
+                  )}
+
+                  <span className="shrink-0 whitespace-nowrap font-mono text-xs font-extrabold text-accent">
+                    {profile.rating} Elo
+                  </span>
+                </div>
               </button>
             ) : (
               <button
@@ -265,10 +270,10 @@ export function HomeView({
       </header>
 
       {/* Main Content Area */}
-      <main className="flex-1 overflow-y-auto px-3 py-3 pb-20 sm:px-6 sm:py-5 sm:pb-6">
+      <main className="flex-1 overflow-y-auto px-3 pt-3 pb-20 sm:px-6 sm:pt-5 sm:pb-0 lg:px-8">
         {/* TAB 1: TODAY (Default) */}
         {activeTab === 'today' && (
-          <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
+          <div className="flex w-full flex-col gap-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <div className="eyebrow">
@@ -293,15 +298,15 @@ export function HomeView({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-[repeat(auto-fit,minmax(300px,1fr))]">
               {/* Today's Solo Card */}
               <div className="glass-bezel">
                 <div className="glass-chamber dot-matrix flex h-full flex-col justify-between gap-3 p-4">
                   <div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-accent">
+                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
+                      <span className="inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-accent">
                         <Timer className="h-3.5 w-3.5" />
-                        Today&apos;s Solo
+                        TODAY&apos;S SOLO
                       </span>
                       <span className="shrink-0 whitespace-nowrap rounded-full bg-black/5 px-2.5 py-0.5 font-mono text-[11px] font-bold text-ink-2 dark:bg-white/8">
                         {formatLimitSeconds(daily.solo.limitMs)} limit
@@ -340,10 +345,10 @@ export function HomeView({
               <div className="glass-bezel">
                 <div className="glass-chamber dot-matrix flex h-full flex-col justify-between gap-3 p-4">
                   <div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-accent">
+                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
+                      <span className="inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-accent">
                         <Swords className="h-3.5 w-3.5" />
-                        Today&apos;s 1v1
+                        TODAY&apos;S 1V1
                       </span>
                       <span className="shrink-0 whitespace-nowrap rounded-full bg-black/5 px-2.5 py-0.5 font-mono text-[11px] font-bold text-ink-2 dark:bg-white/8">
                         {daily.duel.kind === 'win-streak' ? '3 Wins' : 'Bo3'} ·{' '}
@@ -411,12 +416,111 @@ export function HomeView({
                 <ArrowRight className="h-4 w-4" />
               </button>
             </div>
+
+            {/* Desktop Lower Fill: Live Ghost Preview + Today's Top 3 (Solo & 1v1) */}
+            <div className="hidden sm:flex sm:flex-col sm:gap-4">
+              <LiveGhostPreviewStrip ghosts={previewGhosts} />
+
+              <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
+                <div className="card space-y-2.5 rounded-2xl p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-mono text-xs font-extrabold uppercase tracking-wider text-accent">
+                      <Trophy className="h-3.5 w-3.5" />
+                      Today&apos;s Top 3 · Solo
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => switchTab('rankings')}
+                      className="cursor-pointer font-mono text-[11px] font-bold text-ink-2 hover:text-accent"
+                    >
+                      All Rankings →
+                    </button>
+                  </div>
+                  {top3Solo.length === 0 ? (
+                    <div className="subtile rounded-xl px-3 py-3 text-xs font-semibold text-ink-2">
+                      No solo runs yet today — set the first mark!
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {top3Solo.map((row) => (
+                        <div
+                          key={row.userId}
+                          className="subtile flex items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-xs"
+                        >
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span className="w-5 shrink-0 font-mono font-extrabold text-amber-500">
+                              #{row.rank}
+                            </span>
+                            <CountryFlag code={row.countryCode} size="inline" />
+                            <AvatarCircle
+                              username={row.username}
+                              snoovatarUrl={row.snoovatarUrl}
+                              size="xs"
+                            />
+                            <span className="truncate font-bold text-ink">u/{row.username}</span>
+                          </div>
+                          <span className="shrink-0 font-mono font-extrabold text-ink">
+                            {row.displayValue}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="card space-y-2.5 rounded-2xl p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-mono text-xs font-extrabold uppercase tracking-wider text-accent">
+                      <Swords className="h-3.5 w-3.5" />
+                      Today&apos;s Top 3 · 1v1
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => switchTab('rankings')}
+                      className="cursor-pointer font-mono text-[11px] font-bold text-ink-2 hover:text-accent"
+                    >
+                      All Rankings →
+                    </button>
+                  </div>
+                  {top3Duel.length === 0 ? (
+                    <div className="subtile rounded-xl px-3 py-3 text-xs font-semibold text-ink-2">
+                      No 1v1 winners yet today — challenge someone!
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {top3Duel.map((row) => (
+                        <div
+                          key={row.userId}
+                          className="subtile flex items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-xs"
+                        >
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span className="w-5 shrink-0 font-mono font-extrabold text-amber-500">
+                              #{row.rank}
+                            </span>
+                            <CountryFlag code={row.countryCode} size="inline" />
+                            <AvatarCircle
+                              username={row.username}
+                              snoovatarUrl={row.snoovatarUrl}
+                              size="xs"
+                            />
+                            <span className="truncate font-bold text-ink">u/{row.username}</span>
+                          </div>
+                          <span className="shrink-0 font-mono font-extrabold text-ink">
+                            {row.displayValue}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
           </div>
         )}
 
         {/* TAB 2: 1v1 VS STAGE */}
         {activeTab === '1v1' && (
-          <div className="m-auto flex w-full max-w-2xl flex-col items-center space-y-6 py-4 text-center">
+          <div className="m-auto flex w-full max-w-4xl flex-col items-center space-y-6 py-4 text-center">
             <button
               type="button"
               onClick={() => switchTab('modes')}
@@ -438,10 +542,10 @@ export function HomeView({
                       size="lg"
                     />
                     <span
-                      className="subtile absolute -right-2 -bottom-1 flex h-6 w-6 items-center justify-center rounded-full text-sm shadow-xs"
+                      className="subtile absolute -right-2 -bottom-1 flex h-6 w-6 items-center justify-center rounded-full shadow-xs"
                       title={playerCountry.name}
                     >
-                      {playerCountry.flag}
+                      <CountryFlag code={playerCountry.code} size="inline" />
                     </span>
                   </div>
                   <div className="mt-3 text-base font-extrabold text-ink">
@@ -506,7 +610,7 @@ export function HomeView({
 
         {/* TAB 3: MODES */}
         {activeTab === 'modes' && (
-          <div className="mx-auto w-full max-w-3xl space-y-5">
+          <div className="w-full space-y-5">
             {modesSub === 'grid' ? (
               <>
                 <div>
@@ -698,6 +802,7 @@ export function HomeView({
               rankedStanding={rankedStanding}
               soloStatus={soloStatus}
               postNumber={daily.postNumber}
+              subredditName={init.subredditName}
               theme={theme}
               onOpenCountryPicker={onOpenCountryPicker}
             />
@@ -716,6 +821,7 @@ export function HomeView({
             </div>
           )
         )}
+        <div className="hidden h-5 shrink-0 sm:block" aria-hidden="true" />
       </main>
 
       {/* Phone Bottom Tab Bar (< 640px) */}

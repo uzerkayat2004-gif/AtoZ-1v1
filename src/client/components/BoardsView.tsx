@@ -12,7 +12,8 @@ import type {
   RankingScope,
 } from '../../shared/types';
 import { apiClient } from '../engine/apiClient';
-import { AvatarBadge } from './AvatarBadge';
+import { AvatarBadge, AvatarCircle } from './AvatarBadge';
+import { CountryFlag } from './CountryFlag';
 import { TierBadge } from './TierBadge';
 
 type TopTab = 'daily' | 'ranked' | 'records';
@@ -41,9 +42,9 @@ function rowAccent(rank: number, isCurrentUser: boolean): string {
     return 'border-orange-300/80 bg-orange-50/70 dark:border-orange-400/30 dark:bg-orange-500/10';
   }
   if (isCurrentUser) {
-    return 'border-accent/40 bg-indigo-50/60 dark:border-[#EBA87B]/40 dark:bg-[#EBA87B]/10';
+    return 'border-accent/40 bg-[#EEF0FF] dark:border-[#EBA87B]/40 dark:bg-[#2A2521]';
   }
-  return 'border-transparent bg-white/60 dark:bg-[#22201D]';
+  return 'border-transparent bg-white/80 dark:bg-[#22201D]';
 }
 
 function LeaderboardRowCard({
@@ -86,11 +87,7 @@ function LeaderboardRowCard({
           #{row.rank}
         </span>
 
-        {isRanked && (
-          <span className="shrink-0 text-sm leading-none" title={country.name}>
-            {country.flag}
-          </span>
-        )}
+        {isRanked && <CountryFlag code={country.code} size="inline" />}
 
         <AvatarBadge username={row.username} snoovatarUrl={row.snoovatarUrl} size="xs" />
 
@@ -107,19 +104,19 @@ function LeaderboardRowCard({
             <span className="hidden font-mono text-[11px] font-semibold text-ink-2 sm:inline">
               {wins}–{losses} ({winPct}%)
             </span>
-            <span className="hidden sm:inline-flex">
-              {placed ? (
+            {placed ? (
+              <span className="hidden sm:inline-flex">
                 <TierBadge tier={tierInfo.tier.name} size="xs" labelOverride={tierInfo.label} />
-              ) : (
-                <span className="rounded-full border border-line bg-black/5 px-2 py-0.5 font-mono text-[10px] font-bold text-ink-3 dark:bg-white/8">
-                  {formatPlacementLabel(totalGames)}
-                </span>
-              )}
-            </span>
+              </span>
+            ) : (
+              <span className="inline-flex shrink-0 whitespace-nowrap rounded-full border border-line bg-black/5 px-1.5 py-0.5 font-mono text-[9.5px] leading-none font-bold text-ink-3 dark:bg-white/8">
+                {formatPlacementLabel(totalGames)}
+              </span>
+            )}
           </>
         )}
 
-        <span className="whitespace-nowrap font-mono text-xs font-extrabold text-ink sm:text-sm">
+        <span className="shrink-0 whitespace-nowrap font-mono text-xs font-extrabold text-ink sm:text-sm">
           {isRanked ? `${row.rating}` : row.displayValue}
         </span>
       </div>
@@ -136,32 +133,32 @@ function RankedPodium({ rows }: { rows: LeaderboardRow[] }) {
   ];
 
   return (
-    <div className="grid grid-cols-3 items-end gap-2.5 pt-3 sm:gap-4">
+    <div className="grid grid-cols-3 items-end gap-2 sm:gap-4">
       {slots.map(({ player, rankNum }) => {
         const first = rankNum === 1;
         if (!player) {
           return (
             <div
               key={`empty-${rankNum}`}
-              className="relative flex flex-col items-center rounded-2xl border border-dashed border-line bg-white/40 px-2 pt-4 pb-3 text-center opacity-70 dark:bg-[#1E1D1B]/60"
+              className="flex flex-col items-center justify-center gap-1 rounded-2xl border border-dashed border-line bg-white/40 px-2 py-4 text-center opacity-70 dark:bg-[#1E1D1B]/60"
             >
               <span className="font-mono text-[10px] font-extrabold text-ink-3">#{rankNum}</span>
-              <span className="mt-1 text-[11px] font-semibold text-ink-3">Open</span>
+              <span className="text-[11px] font-semibold text-ink-3">Open</span>
             </div>
           );
         }
-        const c = getCountryByCode(player.countryCode);
         return (
           <div
             key={player.userId}
-            className={`relative flex flex-col items-center rounded-2xl border px-2 text-center ${
+            className={`flex min-w-0 flex-col items-center gap-1.5 rounded-2xl border px-2 text-center ${
               first
-                ? 'border-amber-300 bg-gradient-to-b from-amber-50 to-white pt-6 pb-4 shadow-md dark:border-[#EBA87B]/45 dark:from-[#2B241D] dark:to-[#1E1D1B]'
-                : 'border-line bg-white/85 pt-4 pb-3 dark:bg-[#22201D]'
+                ? 'border-amber-300 bg-gradient-to-b from-amber-50 to-white py-4 shadow-md dark:border-[#EBA87B]/45 dark:from-[#2B241D] dark:to-[#1E1D1B]'
+                : 'border-line bg-white/85 py-3 dark:bg-[#22201D]'
             }`}
           >
+            {/* 1. Crown / Medal icon */}
             <div
-              className={`-mt-7 mb-1.5 flex h-7 w-7 items-center justify-center rounded-xl border border-white shadow-sm dark:border-[#1E1D1B] ${
+              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-xl border border-white/80 shadow-xs dark:border-[#1E1D1B] ${
                 first
                   ? 'bg-amber-400 text-amber-950'
                   : rankNum === 2
@@ -178,20 +175,32 @@ function RankedPodium({ rows }: { rows: LeaderboardRow[] }) {
               )}
             </div>
 
-            <div className="flex items-center gap-1">
-              <span className="text-sm">{c.flag}</span>
-              <span className="font-mono text-[10px] font-extrabold text-ink-3">#{rankNum}</span>
-            </div>
+            {/* 2. Rank badge */}
+            <span
+              className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-extrabold leading-none ${
+                first
+                  ? 'bg-amber-400/20 text-amber-700 dark:text-amber-300'
+                  : 'bg-black/5 text-ink-2 dark:bg-white/8'
+              }`}
+            >
+              #{rankNum}
+            </span>
 
-            <div className="mt-1 flex max-w-full items-center justify-center">
-              <AvatarBadge
+            {/* 3. Flag + Avatar + Name on one horizontal line */}
+            <div className="flex w-full min-w-0 items-center justify-center gap-1.5">
+              <CountryFlag code={player.countryCode} size="podium" />
+              <AvatarCircle
                 username={player.username}
                 snoovatarUrl={player.snoovatarUrl}
                 size="xs"
               />
+              <span className="min-w-0 truncate text-xs font-bold text-ink">
+                u/{player.username}
+              </span>
             </div>
 
-            <div className="mt-1 font-mono text-xs font-extrabold text-accent">
+            {/* 4. Elo */}
+            <div className="font-mono text-xs font-extrabold text-accent">
               {player.rating} Elo
             </div>
           </div>
@@ -231,12 +240,14 @@ export function BoardsView({
     if (!userRowEl || typeof IntersectionObserver === 'undefined') {
       return;
     }
+    const rootMargin =
+      typeof window !== 'undefined' && window.innerWidth < 640 ? '0px 0px -68px 0px' : '0px';
     const observer = new IntersectionObserver(
       (entries) => {
         const entry = entries[0];
         setUserRowOnScreen(Boolean(entry?.isIntersecting));
       },
-      { threshold: 0.15 }
+      { threshold: 0.3, rootMargin }
     );
     observer.observe(userRowEl);
     return () => {
@@ -301,7 +312,7 @@ export function BoardsView({
         : 'No scores posted yet — be the first!';
 
   return (
-    <div className="mx-auto flex w-full max-w-3xl flex-col gap-3 px-2 py-2 sm:px-4 sm:py-4">
+    <div className="flex w-full flex-col gap-3 px-2 pt-2 sm:px-2 sm:pt-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           {onBack && (
@@ -489,8 +500,8 @@ export function BoardsView({
               </div>
 
               <div className="card rounded-2xl px-3 py-2.5">
-                <div className="flex items-center gap-1 truncate text-[11px] font-bold text-ink-2">
-                  <span>{rankedStanding.countryFlag}</span>
+                <div className="flex items-center gap-1.5 truncate text-[11px] font-bold text-ink-2">
+                  <CountryFlag code={rankedStanding.countryCode} size="inline" />
                   <span className="truncate">{rankedStanding.countryName}</span>
                 </div>
                 <div className="mt-0.5 font-mono text-lg font-extrabold text-accent sm:text-xl">
@@ -507,27 +518,46 @@ export function BoardsView({
           <div className="card space-y-2.5 rounded-2xl p-3">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="font-bold text-ink">Tier Ladder</span>
-              <span className="font-mono font-bold text-accent">
-                {!playerPlaced
-                  ? formatPlacementLabel(playerMatches)
-                  : playerTier.nextTierElo
+              {!playerPlaced ? (
+                <span className="inline-flex shrink-0 whitespace-nowrap rounded-full border border-accent/35 bg-accent/12 px-2.5 py-0.5 font-mono text-[11px] font-extrabold text-accent">
+                  {formatPlacementLabel(playerMatches)}
+                </span>
+              ) : (
+                <span className="font-mono font-bold text-accent">
+                  {playerTier.nextTierElo
                     ? `${Math.max(1, playerTier.nextTierElo - playerElo)} pts to next tier`
                     : 'Grandmaster reached'}
-              </span>
+                </span>
+              )}
             </div>
 
-            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4 md:grid-cols-7">
+            <div className="flex snap-x snap-mandatory gap-2 overflow-x-auto pb-1 sm:grid sm:grid-cols-7 sm:gap-1.5 sm:overflow-visible sm:pb-0">
               {TIERS.map((t) => {
                 const current = playerPlaced && t.name === playerTier.tier.name;
                 return (
                   <div
                     key={t.name}
-                    className={`rounded-xl border px-2 py-1.5 ${
-                      current ? 'border-accent bg-accent/12' : 'subtile'
+                    className={`relative flex min-w-[92px] shrink-0 snap-start flex-col items-center justify-center rounded-xl border px-1.5 py-2 text-center transition sm:min-w-0 ${
+                      !playerPlaced
+                        ? 'subtile opacity-45'
+                        : current
+                          ? 'border-accent bg-accent/15 shadow-[0_0_20px_-4px_rgba(91,76,255,0.35)] ring-1 ring-accent/40 dark:shadow-[0_0_20px_-4px_rgba(235,168,123,0.35)]'
+                          : 'subtile'
                     }`}
                   >
-                    <TierBadge tier={t.name} size="xs" />
-                    <div className="mt-1 font-mono text-[10px] font-bold text-ink-3">
+                    {current && (
+                      <span className="mb-1 rounded-full bg-accent px-1.5 py-0.5 font-mono text-[8px] leading-none font-extrabold text-[var(--color-accent-ink)]">
+                        YOU
+                      </span>
+                    )}
+                    <TierBadge tier={t.name} size="xs" showLabel={false} />
+                    <div
+                      className="mt-1 w-full whitespace-nowrap text-center font-extrabold leading-tight text-ink"
+                      style={{ fontSize: 'clamp(9.5px, 1vw, 12px)' }}
+                    >
+                      {t.name}
+                    </div>
+                    <div className="mt-0.5 font-mono text-[10px] font-bold text-ink-3">
                       {t.minElo}+
                     </div>
                   </div>
@@ -578,17 +608,22 @@ export function BoardsView({
             )}
 
             {scope === 'country' && (
-              <select
-                value={countryFilter}
-                onChange={(e) => setCountryFilter(e.target.value)}
-                className="subtile h-8 rounded-xl px-2.5 text-xs font-bold text-ink outline-none focus:border-accent"
-              >
-                {COUNTRIES.map((c) => (
-                  <option key={c.code} value={c.code}>
-                    {c.flag} {c.name}
-                  </option>
-                ))}
-              </select>
+              <div className="relative flex items-center">
+                <span className="pointer-events-none absolute left-2.5 flex items-center">
+                  <CountryFlag code={countryFilter} size="inline" />
+                </span>
+                <select
+                  value={countryFilter}
+                  onChange={(e) => setCountryFilter(e.target.value)}
+                  className="subtile h-8 rounded-xl pr-2.5 pl-8 text-xs font-bold text-ink outline-none focus:border-accent"
+                >
+                  {COUNTRIES.map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {c.name} ({c.code})
+                    </option>
+                  ))}
+                </select>
+              </div>
             )}
           </div>
         </div>
@@ -619,18 +654,20 @@ export function BoardsView({
               />
             ))
           )}
-
-          {/* Sticky "Your position" ONLY when not already visible in list */}
-          {showDuplicateSafeUserBar && activeBoard.currentUserRow && (
-            <div className="sticky bottom-2 mt-2 border-t border-dashed border-line pt-2">
-              <div className="mb-1 px-1 font-mono text-[10px] font-bold uppercase tracking-wider text-accent">
-                Your position
-              </div>
-              <LeaderboardRowCard row={activeBoard.currentUserRow} isRanked={isRankedTab} />
-            </div>
-          )}
         </div>
       </div>
+
+      {/* Sticky "Your position" ONLY when not already visible in list */}
+      {showDuplicateSafeUserBar && activeBoard.currentUserRow && (
+        <div className="sticky bottom-14 z-20 -mx-2 mt-1 border-t border-line bg-[#F5F7FF] px-2 pt-2 pb-3 shadow-[0_-8px_20px_rgba(15,23,42,0.08)] sm:bottom-0 dark:bg-[#141312]">
+          <div className="rounded-2xl border border-accent/30 bg-[#FFFFFF] p-2.5 shadow-sm dark:border-[#EBA87B]/35 dark:bg-[#191816]">
+            <div className="mb-1 px-1 font-mono text-[10px] font-bold uppercase tracking-wider text-accent">
+              Your position
+            </div>
+            <LeaderboardRowCard row={activeBoard.currentUserRow} isRanked={isRankedTab} />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

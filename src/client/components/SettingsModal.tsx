@@ -1,4 +1,5 @@
-import { Flag, Moon, Sun, Volume2, VolumeX, X } from 'lucide-react';
+import { useState } from 'react';
+import { Flag, Moon, Play, Sun, Volume2, VolumeX, X } from 'lucide-react';
 import { getCountryByCode } from '../../shared/countries';
 import type {
   AudioProfile,
@@ -8,6 +9,7 @@ import type {
   ThemeMode,
 } from '../../shared/types';
 import { soundEngine } from '../engine/soundEngine';
+import { CountryFlag } from './CountryFlag';
 
 type SettingsModalProps = {
   open: boolean;
@@ -106,9 +108,27 @@ export function SettingsModal({
   profile,
   onOpenCountryPicker,
 }: SettingsModalProps) {
+  const [testingVoice, setTestingVoice] = useState(false);
+  const [testResult, setTestResult] = useState<string | null>(null);
+
   if (!open) return null;
 
   const country = getCountryByCode(profile?.countryCode);
+
+  const handleTestVoice = async () => {
+    setTestingVoice(true);
+    setTestResult(null);
+    try {
+      const res = await soundEngine.playTestVoice();
+      if (res.ok) {
+        setTestResult(res.caption ? `Playing: "${res.caption}"` : 'Playing sample line');
+      } else {
+        setTestResult(`Blocked: ${res.error ?? 'Check voice toggle'}`);
+      }
+    } finally {
+      setTestingVoice(false);
+    }
+  };
 
   return (
     <div
@@ -163,7 +183,7 @@ export function SettingsModal({
                   }}
                   className="btn btn-secondary btn-sm"
                 >
-                  <span>{country.flag}</span>
+                  <CountryFlag code={country.code} size="inline" />
                   <span>{country.name}</span>
                 </button>
               </div>
@@ -234,6 +254,23 @@ export function SettingsModal({
                   disabled={settings.masterMuted}
                   onChange={(v) => onUpdateSetting('musicVolume', v)}
                 />
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={testingVoice}
+                  onClick={() => void handleTestVoice()}
+                  className="btn btn-secondary btn-sm"
+                >
+                  <Play className="h-3.5 w-3.5 fill-current" />
+                  {testingVoice ? 'Playing...' : 'Test voice'}
+                </button>
+                {testResult && (
+                  <span className="truncate font-mono text-[11px] font-semibold text-ink-2">
+                    {testResult}
+                  </span>
+                )}
               </div>
             </div>
 

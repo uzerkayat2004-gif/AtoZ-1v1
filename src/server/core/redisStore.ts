@@ -1,5 +1,4 @@
 import { context, reddit, redis } from '@devvit/web/server';
-import { BOT_PRESETS } from '../../shared/bots';
 import {
   ANTI_CHEAT_CONFIG,
   BOARD_CONFIG,
@@ -10,7 +9,7 @@ import {
 } from '../../shared/config';
 import { getCountryByCode, isValidCountryCode } from '../../shared/countries';
 import { computeInactivityDecay } from '../../shared/elo';
-import { buildBotGhostOffsets } from '../../shared/ghosts';
+import { buildFeedPreviewGhosts } from '../../shared/ghosts';
 import { formatMs } from '../../shared/typingEngine';
 import {
   advanceDailyStreak,
@@ -653,36 +652,21 @@ export async function getFeedTopGhosts(
   dayKey: string,
   letterCount: number
 ): Promise<GhostRun[]> {
+  let realRuns: GhostRun[] = [];
   const raw = await redis.get(REDIS_KEYS.ghostsSolo(dayKey));
   if (raw) {
     try {
       const parsed: unknown = JSON.parse(raw);
       if (Array.isArray(parsed)) {
-        const compatible = (parsed as GhostRun[])
-          .filter((g) => Array.isArray(g.offsetsMs) && g.offsetsMs.length > 0)
-          .sort((a, b) => a.totalMs - b.totalMs)
-          .slice(0, 3);
-        if (compatible.length > 0) {
-          return compatible;
-        }
+        realRuns = (parsed as GhostRun[]).filter(
+          (g) => !g.isBot && Array.isArray(g.offsetsMs) && g.offsetsMs.length > 0
+        );
       }
     } catch {
-      // Fallback to bot ghosts below
+      realRuns = [];
     }
   }
-
-  const botSample = [BOT_PRESETS[2]!, BOT_PRESETS[1]!, BOT_PRESETS[0]!];
-  return botSample.map((b) => ({
-    userId: b.id,
-    username: b.name,
-    snoovatarUrl: null,
-    totalMs: Math.round((b.targetMs / GAME_CONFIG.alphabetLength) * letterCount),
-    offsetsMs: buildBotGhostOffsets(
-      Math.round((b.targetMs / GAME_CONFIG.alphabetLength) * letterCount),
-      letterCount
-    ),
-    isBot: true,
-  }));
+  return buildFeedPreviewGhosts(realRuns, letterCount, 3);
 }
 
 export async function incrementHumanWinsBoards(

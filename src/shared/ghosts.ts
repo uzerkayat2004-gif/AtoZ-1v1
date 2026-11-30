@@ -1,3 +1,5 @@
+import { BOT_PRESETS } from './bots';
+import { GAME_CONFIG } from './config';
 import type { GhostRun, KeyLogEntry } from './types';
 
 export function extractOffsetsFromKeyLog(keyLog: readonly KeyLogEntry[]): number[] {
@@ -103,5 +105,55 @@ export function buildBotGhostOffsets(
   for (let i = 0; i < safeCount; i++) {
     out.push(Math.round((i + 1) * step));
   }
+  return out;
+}
+
+/**
+ * Builds up to 3 lanes for the live feed & desktop preview:
+ * uses real stored runs first sorted fastest->slowest, and only fills
+ * empty lanes with bots guaranteed to be slower than the slowest real run shown.
+ */
+export function buildFeedPreviewGhosts(
+  realRuns: readonly GhostRun[],
+  letterCount: number,
+  maxLanes = 3
+): GhostRun[] {
+  const normalizedReal = [...realRuns]
+    .filter((g) => !g.isBot && Array.isArray(g.offsetsMs) && g.offsetsMs.length > 0 && g.totalMs > 0)
+    .sort((a, b) => a.totalMs - b.totalMs)
+    .slice(0, maxLanes);
+
+  if (normalizedReal.length >= maxLanes) {
+    return normalizedReal;
+  }
+
+  const slowestRealMs =
+    normalizedReal.length > 0
+      ? normalizedReal[normalizedReal.length - 1]!.totalMs
+      : 0;
+
+  const botPool = [BOT_PRESETS[2]!, BOT_PRESETS[1]!, BOT_PRESETS[0]!];
+  const out: GhostRun[] = [...normalizedReal];
+  let botIdx = 0;
+
+  while (out.length < maxLanes && botIdx < botPool.length) {
+    const preset = botPool[botIdx]!;
+    const scaledMs = Math.round((preset.targetMs / GAME_CONFIG.alphabetLength) * letterCount);
+    const botMs =
+      normalizedReal.length > 0
+        ? Math.max(scaledMs, slowestRealMs + (botIdx + 1) * 1100)
+        : scaledMs;
+
+    out.push({
+      userId: preset.id,
+      username: preset.name,
+      snoovatarUrl: null,
+      totalMs: botMs,
+      offsetsMs: buildBotGhostOffsets(botMs, letterCount),
+      isBot: true,
+    });
+    botIdx++;
+  }
+
   return out;
 }

@@ -3,6 +3,7 @@ import { ALPHABET } from '../src/shared/sequences';
 import {
   analyzeKeyLogHeatmap,
   buildBotGhostOffsets,
+  buildFeedPreviewGhosts,
   computeGhostCursorAtElapsed,
   countBeatenGhosts,
   extractOffsetsFromKeyLog,
@@ -48,5 +49,27 @@ describe('Ghost replay, beaten count, and letter heatmap helpers', () => {
     expect(res.top3Slowest[1]?.letter).toBe('X');
     expect(res.top3Slowest[1]?.gapMs).toBe(600);
     expect(res.aggregatedByLetter['Q']?.totalMs).toBe(850);
+  });
+
+  it('fills feed preview lanes with real runs first and ensures bots stay slower than real runs', () => {
+    const botsOnly = buildFeedPreviewGhosts([], 26, 3);
+    expect(botsOnly).toHaveLength(3);
+    expect(botsOnly.every((g) => g.isBot)).toBe(true);
+
+    const fastHuman = {
+      userId: 'u1',
+      username: 'Speedster',
+      snoovatarUrl: null,
+      totalMs: 27161,
+      offsetsMs: buildBotGhostOffsets(27161, 26),
+    };
+    const mixed = buildFeedPreviewGhosts([fastHuman], 26, 3);
+    expect(mixed).toHaveLength(3);
+    expect(mixed[0]?.userId).toBe('u1');
+    expect(mixed[0]?.isBot).toBeUndefined();
+    expect(mixed[1]?.isBot).toBe(true);
+    expect(mixed[2]?.isBot).toBe(true);
+    expect(mixed[1]!.totalMs).toBeGreaterThan(27161);
+    expect(mixed[2]!.totalMs).toBeGreaterThan(mixed[1]!.totalMs);
   });
 });

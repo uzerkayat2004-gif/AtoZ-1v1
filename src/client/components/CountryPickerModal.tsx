@@ -9,6 +9,7 @@ import {
 } from '../../shared/countries';
 import type { PlayerProfile, RankedStanding } from '../../shared/types';
 import { apiClient } from '../engine/apiClient';
+import { CountryFlag } from './CountryFlag';
 
 type CountryPickerModalProps = {
   open: boolean;
@@ -115,7 +116,7 @@ export function CountryPickerModal({
                   }`}
                 >
                   <div className="flex min-w-0 items-center gap-2.5">
-                    <span className="text-lg leading-none">{c.flag}</span>
+                    <CountryFlag code={c.code} size="inline" />
                     <div className="min-w-0">
                       <div className="truncate text-sm font-bold text-ink">{c.name}</div>
                       <div className="font-mono text-[10px] font-semibold text-ink-3">
@@ -141,7 +142,15 @@ export function CountryPickerModal({
               onClick={() => void handleConfirm()}
               className="btn btn-primary btn-sm"
             >
-              {saving ? 'Saving...' : `Confirm ${chosenCountry.flag} ${chosenCountry.code}`}
+              {saving ? (
+                'Saving...'
+              ) : (
+                <span className="inline-flex items-center gap-1.5">
+                  <span>Confirm</span>
+                  <CountryFlag code={chosenCountry.code} size="inline" />
+                  <span>{chosenCountry.code}</span>
+                </span>
+              )}
             </button>
           </div>
         </div>
