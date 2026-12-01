@@ -18,7 +18,12 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import { canRunAsUser, showShareSheet, showToast } from '@devvit/web/client';
+import { canRunAsUser, showToast } from '@devvit/web/client';
+import { formatLocalTimeWithZone } from '../../shared/calendar';
+import {
+  buildCustomChallengeSharePayload,
+  generateChallengeJoinCode,
+} from '../../shared/shareLinks';
 import type { CustomChallengeView, PlayerProfile } from '../../shared/types';
 import { apiClient } from '../engine/apiClient';
 import { copyTextToClipboard } from '../engine/shareCard';
@@ -33,6 +38,8 @@ type CustomChallengeViewPanelProps = {
   view: CustomChallengeView;
   profile: PlayerProfile | null;
   loggedIn: boolean;
+  todayPostUrl?: string | null | undefined;
+  subredditName?: string | null | undefined;
   musicEnabled: boolean;
   onToggleMusic: () => void;
   soundMuted: boolean;
@@ -48,6 +55,8 @@ export function CustomChallengeViewPanel({
   view,
   profile,
   loggedIn,
+  todayPostUrl,
+  subredditName,
   musicEnabled,
   onToggleMusic,
   soundMuted,
@@ -65,11 +74,43 @@ export function CustomChallengeViewPanel({
   const [trashMuted, setTrashMuted] = useState(() => soundEngine.getTrashTalkMuted());
   const introPlayedForRef = useRef<string | null>(null);
 
-  const shareUrl =
-    challenge.postUrl ??
-    (typeof window !== 'undefined'
-      ? `${window.location.origin}${window.location.pathname}?challenge=${encodeURIComponent(challenge.id)}`
-      : `?challenge=${challenge.id}`);
+  const joinCode = challenge.joinCode ?? generateChallengeJoinCode(challenge.id);
+  const sharePayload = buildCustomChallengeSharePayload({
+    title: view.title,
+    ruleLabel: challenge.ruleLabel,
+    hostUsername: challenge.hostUsername,
+    hostTimeMs: challenge.hostTimeMs,
+    timeLeftLabel: view.timeLeftLabel,
+    postUrl: challenge.postUrl,
+    postId: challenge.postId,
+    joinCode,
+    mainPostUrl: todayPostUrl,
+    subredditName,
+  });
+
+  const handleNativeShare = async () => {
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: sharePayload.title,
+          text: sharePayload.text,
+          url: sharePayload.url,
+        });
+        showToast('Opened share');
+        return;
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+      }
+    }
+    await copyTextToClipboard(sharePayload.fullShareText);
+    setCopied(true);
+    showToast(
+      sharePayload.isPostPermalink
+        ? 'Challenge link & details copied!'
+        : `Challenge code ${joinCode} copied!`
+    );
+    setTimeout(() => setCopied(false), 1800);
+  };
 
   // Play host's Intro Taunt once when opponent opens the challenge
   useEffect(() => {
@@ -161,8 +202,20 @@ export function CustomChallengeViewPanel({
         await copyTextToClipboard(res.postUrl);
         showToast({ appearance: 'success', text: 'Posted to subreddit! Link copied.' });
       } else {
-        await copyTextToClipboard(shareUrl);
-        showToast('Challenge link copied! Share it with players.');
+        const fallbackPayload = buildCustomChallengeSharePayload({
+          title: res.view.title,
+          ruleLabel: res.view.challenge.ruleLabel,
+          hostUsername: res.view.challenge.hostUsername,
+          hostTimeMs: res.view.challenge.hostTimeMs,
+          timeLeftLabel: res.view.timeLeftLabel,
+          postUrl: res.view.challenge.postUrl,
+          postId: res.view.challenge.postId,
+          joinCode: res.view.challenge.joinCode ?? joinCode,
+          mainPostUrl: todayPostUrl,
+          subredditName,
+        });
+        await copyTextToClipboard(fallbackPayload.copyLink);
+        showToast(`Post unavailable — join code ${joinCode} copied!`);
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unable to publish challenge post.');
@@ -277,6 +330,12 @@ export function CustomChallengeViewPanel({
               <span className="inline-flex items-center gap-1 rounded-full bg-black/6 px-2 py-0.5 font-mono text-[10px] font-bold text-ink-2 dark:bg-white/10">
                 {isLiveMode ? <Radio className="h-3 w-3 text-accent" /> : <Ghost className="h-3 w-3" />}
                 {isLiveMode ? 'Live Race' : 'Ghost Race'}
+              </span>
+              <span
+                className="inline-flex items-center gap-1 rounded-full border border-accent/25 bg-accent/10 px-2 py-0.5 font-mono text-[10px] font-extrabold text-accent"
+                data-testid="custom-challenge-join-code"
+              >
+                Code: {joinCode}
               </span>
             </div>
             <span
@@ -428,28 +487,30 @@ export function CustomChallengeViewPanel({
                 <button
                   type="button"
                   onClick={() => {
-                    void copyTextToClipboard(shareUrl);
+                    void copyTextToClipboard(sharePayload.copyLink);
                     setCopied(true);
-                    showToast('Challenge link copied!');
+                    showToast(
+                      sharePayload.isPostPermalink
+                        ? 'Reddit challenge link copied!'
+                        : `Join code ${joinCode} copied!`
+                    );
                     setTimeout(() => setCopied(false), 1800);
                   }}
                   className="btn btn-secondary"
+                  data-testid="custom-copy-link-btn"
                 >
                   {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
-                  {copied ? 'Copied' : 'Copy Link'}
+                  {copied
+                    ? 'Copied'
+                    : sharePayload.isPostPermalink
+                      ? 'Copy Link'
+                      : `Copy Code (${joinCode})`}
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    void showShareSheet({
-                      data: `challenge:${challenge.id}`,
-                      title: view.title,
-                      text: `${view.title} — ${
-                        challenge.hostTimeMs !== null ? formatMs(challenge.hostTimeMs) : 'Open'
-                      } to beat!`,
-                    }).catch(() => undefined);
-                  }}
+                  onClick={() => void handleNativeShare()}
                   className="btn btn-secondary"
+                  data-testid="custom-share-btn"
                 >
                   <Share2 className="h-4 w-4" />
                   Share
@@ -600,27 +661,26 @@ export function CustomChallengeViewPanel({
               },
             ],
             footerNote: profile ? `u/${profile.username}` : `Hosted by u/${challenge.hostUsername}`,
-            shareText: `${view.title}${
-              challenge.hostTimeMs !== null ? ` · Target ${formatMs(challenge.hostTimeMs)}` : ''
-            }`,
-            postUrl: shareUrl,
+            shareText: sharePayload.text,
+            postUrl: sharePayload.url,
+            subredditName,
           }}
         />
       </div>
 
-      {/* Live Standings */}
+      {/* Live Standings & Accepted Players */}
       <div className="card space-y-2.5 rounded-2xl p-4" data-testid="custom-standings">
         <div className="flex items-center justify-between gap-2">
           <span className="inline-flex items-center gap-1.5 font-mono text-xs font-extrabold uppercase tracking-wider text-accent">
             <Trophy className="h-3.5 w-3.5" />
-            Live Standings
+            Players &amp; Standings
           </span>
           <span className="font-mono text-[11px] font-bold text-ink-2">{view.slotsLabel}</span>
         </div>
 
-        {view.standings.length === 0 ? (
+        {view.standings.length === 0 && view.approvedParticipants.length === 0 ? (
           <div className="subtile rounded-xl px-3 py-3 text-xs font-semibold text-ink-2">
-            No runs completed yet.
+            No players have accepted yet.
           </div>
         ) : (
           <div className="space-y-1.5">
@@ -630,6 +690,7 @@ export function CustomChallengeViewPanel({
                 <div
                   key={entry.userId}
                   className="subtile flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
+                  data-testid="custom-standing-row"
                 >
                   <div className="flex min-w-0 items-center gap-2">
                     <span className="w-5 shrink-0 font-mono font-extrabold text-amber-500">
@@ -641,17 +702,24 @@ export function CustomChallengeViewPanel({
                       snoovatarUrl={entry.snoovatarUrl}
                       size="xs"
                     />
-                    <span className="truncate font-bold text-ink">u/{entry.username}</span>
-                    {isHost && (
-                      <span className="rounded-full bg-accent/15 px-1.5 py-0.5 font-mono text-[9px] font-extrabold text-accent">
-                        HOST
-                      </span>
-                    )}
-                    {entry.beatHost && (
-                      <span className="rounded-full bg-win/15 px-1.5 py-0.5 font-mono text-[9px] font-extrabold text-win">
-                        BEAT HOST
-                      </span>
-                    )}
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span className="truncate font-bold text-ink">u/{entry.username}</span>
+                        {isHost && (
+                          <span className="rounded-full bg-accent/15 px-1.5 py-0.5 font-mono text-[9px] font-extrabold text-accent">
+                            HOST
+                          </span>
+                        )}
+                        {entry.beatHost && (
+                          <span className="rounded-full bg-win/15 px-1.5 py-0.5 font-mono text-[9px] font-extrabold text-win">
+                            BEAT HOST
+                          </span>
+                        )}
+                      </div>
+                      <div className="font-mono text-[10px] text-ink-3">
+                        Played {formatLocalTimeWithZone(entry.updatedAt)}
+                      </div>
+                    </div>
                   </div>
                   <span className="shrink-0 font-mono font-extrabold text-ink">
                     {entry.bestTimeMs !== null ? formatMs(entry.bestTimeMs) : 'DNF'}
@@ -659,6 +727,40 @@ export function CustomChallengeViewPanel({
                 </div>
               );
             })}
+            {view.approvedParticipants
+              .filter((p) => !view.standings.some((e) => e.userId === p.userId))
+              .map((p) => {
+                const isHost = p.userId === challenge.hostUserId;
+                return (
+                  <div
+                    key={`accepted-${p.userId}`}
+                    className="subtile flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs opacity-85"
+                    data-testid="custom-accepted-pending-row"
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="w-5 shrink-0 font-mono font-bold text-ink-3">—</span>
+                      <CountryFlag code={p.countryCode} size="inline" />
+                      <AvatarCircle username={p.username} snoovatarUrl={p.snoovatarUrl} size="xs" />
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span className="truncate font-bold text-ink">u/{p.username}</span>
+                          {isHost && (
+                            <span className="rounded-full bg-accent/15 px-1.5 py-0.5 font-mono text-[9px] font-extrabold text-accent">
+                              HOST
+                            </span>
+                          )}
+                        </div>
+                        <div className="font-mono text-[10px] text-ink-3">
+                          Joined {formatLocalTimeWithZone(p.requestedAt)}
+                        </div>
+                      </div>
+                    </div>
+                    <span className="shrink-0 font-mono text-[11px] font-semibold text-ink-3">
+                      Not raced
+                    </span>
+                  </div>
+                );
+              })}
           </div>
         )}
       </div>

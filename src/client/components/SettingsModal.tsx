@@ -340,6 +340,16 @@ export function SettingsModal({
                 checked={settings.showAmbientBg}
                 onChange={(v) => onUpdateSetting('showAmbientBg', v)}
               />
+              <div className="space-y-0.5 rounded-xl bg-black/3 px-1 py-0.5 dark:bg-white/4">
+                <CreamySwitch
+                  label="Practice key guide"
+                  checked={Boolean(settings.practiceKeyGuide)}
+                  onChange={(v) => onUpdateSetting('practiceKeyGuide', v)}
+                />
+                <p className="px-2 pb-1 text-[11px] font-medium text-ink-3">
+                  Practice only (off in all scored play). Runs with it on never save scores, ghosts, PBs, or Career stats.
+                </p>
+              </div>
               {profile && onToggleShowRankFlair && (
                 <CreamySwitch
                   label="Show my rank as flair"

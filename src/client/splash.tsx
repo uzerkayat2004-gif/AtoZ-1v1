@@ -17,11 +17,13 @@ import {
   buildFeedPreviewGhosts,
   mergeLeaderboardWithStoredGhosts,
 } from '../shared/ghosts';
+import { isMobileBrowserOutsideRedditApp } from '../shared/shareLinks';
 import type { InitPayload } from '../shared/types';
 import { AvatarCircle } from './components/AvatarBadge';
 import { CountryFlag } from './components/CountryFlag';
 import { LiveGhostPreviewStrip } from './components/LiveGhostPreviewStrip';
 import { Logo } from './components/Logo';
+import { OpenInRedditAppCard } from './components/OpenInRedditAppCard';
 import { apiClient } from './engine/apiClient';
 import { formatLimitSeconds, formatMs } from './engine/typingEngine';
 import { applyThemeClass } from './hooks/useUiPrefs';
@@ -88,8 +90,11 @@ function readSharedInviteTokens(): { roomCode: string | null; challengeId: strin
 export function Splash() {
   const [init, setInit] = useState<InitPayload | null>(null);
   const [initDone, setInitDone] = useState(false);
+  const [initFailed, setInitFailed] = useState(false);
+  const [expandFailed, setExpandFailed] = useState(false);
   const [clockOffsetMs, setClockOffsetMs] = useState(0);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const mobileBrowserOutsideApp = isMobileBrowserOutsideRedditApp();
 
   useEffect(() => {
     let active = true;
@@ -99,6 +104,7 @@ export function Splash() {
         if (!active) return;
         const offset = res.serverNow - Date.now();
         setInit(res);
+        setInitFailed(false);
         setClockOffsetMs(offset);
         setNowMs(Date.now() + offset);
         console.info(
@@ -106,7 +112,7 @@ export function Splash() {
         );
       })
       .catch(() => {
-        // Fallback metadata renders immediately
+        if (active) setInitFailed(true);
       })
       .finally(() => {
         if (active) setInitDone(true);
@@ -115,6 +121,14 @@ export function Splash() {
       active = false;
     };
   }, []);
+
+  const safeExpandGame = (nativeEvent: MouseEvent) => {
+    try {
+      requestExpandedMode(nativeEvent, 'game');
+    } catch {
+      setExpandFailed(true);
+    }
+  };
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -227,7 +241,7 @@ export function Splash() {
                 tab: 'today',
                 customChallengeId: customChallenge.challenge.id,
               });
-              requestExpandedMode(e.nativeEvent, 'game');
+              safeExpandGame(e.nativeEvent);
             }}
             className="btn btn-primary btn-lg w-full"
           >
@@ -238,6 +252,14 @@ export function Splash() {
                 ? 'Request to Join Challenge'
                 : 'Join Challenge & Race Host Ghost'}
           </button>
+
+          {(mobileBrowserOutsideApp || expandFailed || initFailed) && (
+            <OpenInRedditAppCard
+              postUrl={customChallenge.challenge.postUrl ?? init?.todayPostUrl}
+              subredditName={init?.subredditName ?? 'atoz_1v1_dev'}
+              compact={!expandFailed && !initFailed}
+            />
+          )}
         </div>
       </div>
     );
@@ -324,7 +346,7 @@ export function Splash() {
                         ? 'join'
                         : undefined,
                   });
-                  requestExpandedMode(e.nativeEvent, 'game');
+                  safeExpandGame(e.nativeEvent);
                 }}
                 className="inline-flex cursor-pointer items-center gap-1 font-mono font-extrabold text-amber-600 hover:underline dark:text-amber-300"
               >
@@ -343,7 +365,7 @@ export function Splash() {
                 type="button"
                 onClick={(e) => {
                   setLaunchIntent({ tab: 'today', startTwist: true });
-                  requestExpandedMode(e.nativeEvent, 'game');
+                  safeExpandGame(e.nativeEvent);
                 }}
                 className="inline-flex cursor-pointer items-center gap-1 font-mono font-extrabold text-purple-600 hover:underline dark:text-purple-300"
               >
@@ -458,7 +480,7 @@ export function Splash() {
             type="button"
             onClick={(e) => {
               setLaunchIntent({ tab: 'today', autoStartSolo: !isPastPost });
-              requestExpandedMode(e.nativeEvent, 'game');
+              safeExpandGame(e.nativeEvent);
             }}
             className="btn btn-primary w-full py-2 text-xs sm:text-sm"
           >
@@ -483,7 +505,7 @@ export function Splash() {
                   ? { tab: '1v1', inviteRoomCode: activeInviteCode }
                   : { tab: '1v1' }
               );
-              requestExpandedMode(e.nativeEvent, 'game');
+              safeExpandGame(e.nativeEvent);
             }}
             className="btn btn-secondary w-full py-2 text-xs sm:text-sm"
           >
@@ -492,6 +514,16 @@ export function Splash() {
           </button>
         </div>
       </div>
+
+      {(mobileBrowserOutsideApp || expandFailed || initFailed) && (
+        <div className="mx-auto w-full max-w-lg pt-1">
+          <OpenInRedditAppCard
+            postUrl={init?.todayPostUrl}
+            subredditName={init?.subredditName ?? 'atoz_1v1_dev'}
+            compact={!expandFailed && !initFailed}
+          />
+        </div>
+      )}
 
       {/* Bottom Avatar + Streak / Non-Duplicate Line */}
       <div className="mx-auto flex w-full max-w-lg items-center justify-between gap-2 px-0.5 text-xs">

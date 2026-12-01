@@ -84,6 +84,9 @@ type HomeViewProps = {
   onStartRanked: () => void;
   onOpenFriendDuel: () => void;
   onOpenCustomChallengeModal: () => void;
+  onOpenMyChallenges: () => void;
+  onJoinChallengeByCode: (code: string) => Promise<void> | void;
+  joiningCodeLoading?: boolean | undefined;
   onStartSprint: () => void;
   onStartBotDojo: (bot: BotPreset, seq: SequenceMode, fmt: SeriesFormat) => void;
   onRequireLogin: () => void;
@@ -126,10 +129,15 @@ export function HomeView({
   onStartRanked,
   onOpenFriendDuel,
   onOpenCustomChallengeModal,
+  onOpenMyChallenges,
+  onJoinChallengeByCode,
+  joiningCodeLoading = false,
   onStartSprint,
   onStartBotDojo,
   onRequireLogin,
 }: HomeViewProps) {
+  const [joinCodeInput, setJoinCodeInput] = useState('');
+  const [joinCodeError, setJoinCodeError] = useState<string | null>(null);
   const [modesSub, setModesSub] = useState<'grid' | 'dojo'>('grid');
   const [dojoSeq, setDojoSeq] = useState<SequenceMode>('classic');
   const [dojoFmt, setDojoFmt] = useState<SeriesFormat>(3);
@@ -1193,7 +1201,7 @@ export function HomeView({
               </button>
             </div>
 
-            <div className="w-full max-w-md">
+            <div className="w-full max-w-md space-y-2.5">
               <button
                 type="button"
                 onClick={loggedIn ? onOpenCustomChallengeModal : onRequireLogin}
@@ -1208,6 +1216,67 @@ export function HomeView({
                 </div>
                 <ArrowRight className="h-4 w-4 shrink-0 text-accent" />
               </button>
+
+              <button
+                type="button"
+                onClick={loggedIn ? onOpenMyChallenges : onRequireLogin}
+                className="card flex w-full cursor-pointer items-center justify-between gap-3 rounded-2xl px-4 py-3 text-left transition hover:border-accent"
+                data-testid="open-my-challenges-btn"
+              >
+                <div className="min-w-0">
+                  <div className="text-sm font-extrabold text-ink">My Challenges</div>
+                  <div className="text-xs text-ink-2">
+                    View your Active, Joined, and Finished challenges
+                  </div>
+                </div>
+                <ArrowRight className="h-4 w-4 shrink-0 text-accent" />
+              </button>
+
+              {/* Join with 6-character challenge code */}
+              <form
+                className="card space-y-2 rounded-2xl p-3.5 text-left"
+                data-testid="join-challenge-code-form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const cleaned = joinCodeInput.toUpperCase().replace(/[^A-Z0-9]/g, '');
+                  if (cleaned.length !== 6) {
+                    setJoinCodeError('Enter a 6-character challenge code (e.g. K7QX2M).');
+                    return;
+                  }
+                  setJoinCodeError(null);
+                  void onJoinChallengeByCode(cleaned);
+                }}
+              >
+                <div className="text-xs font-extrabold text-ink">Join with code</div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    inputMode="text"
+                    autoCapitalize="characters"
+                    maxLength={8}
+                    value={joinCodeInput}
+                    onChange={(e) => {
+                      setJoinCodeInput(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6));
+                      if (joinCodeError) setJoinCodeError(null);
+                    }}
+                    placeholder="K7QX2M"
+                    aria-label="Challenge join code"
+                    data-testid="join-challenge-code-input"
+                    className="min-w-0 flex-1 rounded-xl border border-line bg-[var(--color-surface)] px-3 py-2 font-mono text-sm font-extrabold tracking-widest text-ink uppercase outline-none focus:border-accent"
+                  />
+                  <button
+                    type="submit"
+                    disabled={joiningCodeLoading}
+                    className="btn btn-primary btn-sm shrink-0 px-4"
+                    data-testid="join-challenge-code-btn"
+                  >
+                    {joiningCodeLoading ? 'Opening...' : 'Join'}
+                  </button>
+                </div>
+                {joinCodeError && (
+                  <div className="text-[11px] font-semibold text-danger">{joinCodeError}</div>
+                )}
+              </form>
             </div>
           </div>
         )}
@@ -1416,6 +1485,7 @@ export function HomeView({
             loggedIn={loggedIn}
             postNumber={daily.postNumber}
             subredditName={init.subredditName}
+            todayPostUrl={init.todayPostUrl}
             theme={theme}
             onRefresh={onRefreshCup}
             onJoinCup={onJoinCup}
@@ -1446,8 +1516,10 @@ export function HomeView({
               soloStatus={soloStatus}
               postNumber={daily.postNumber}
               subredditName={init.subredditName}
+              todayPostUrl={init.todayPostUrl}
               theme={theme}
               onOpenCountryPicker={onOpenCountryPicker}
+              onOpenMyChallenges={onOpenMyChallenges}
             />
           ) : (
             <div className="mx-auto max-w-md py-10 text-center">

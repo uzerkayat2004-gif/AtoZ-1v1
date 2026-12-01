@@ -201,7 +201,13 @@ api.get('/init', async (c) => {
   let customChallengeId =
     queryChallengeId ?? readCustomChallengeIdFromPostData(context.postData);
   if (!customChallengeId && postId) {
-    customChallengeId = (await redis.get(REDIS_KEYS.postCustomChallenge(postId))) ?? null;
+    const barePostId = postId.replace(/^t3_/, '');
+    customChallengeId =
+      (await redis.get(REDIS_KEYS.postCustomChallenge(postId))) ??
+      (barePostId !== postId
+        ? await redis.get(REDIS_KEYS.postCustomChallenge(barePostId))
+        : null) ??
+      null;
   }
   const inviteRoomCode = queryRoomCode ?? readRoomCodeFromPostData(context.postData);
 
@@ -563,6 +569,63 @@ api.post('/solo/finish', async (c) => {
         validTimeMs: soloSuddenDeathFailed ? null : effectiveTimeMs,
         limitMs: token.limitMs,
       });
+
+  const practiceGuideUsed = Boolean(body.practiceGuideUsed);
+
+  // v0.0.18 Section 4: Runs with Practice key guide NEVER save scores, ghosts, PBs, or Career stats.
+  if (practiceGuideUsed) {
+    const existingProfile = (await getProfile(player.userId, nowMs)) ?? {
+      userId: player.userId,
+      username: player.username,
+      snoovatarUrl: player.snoovatarUrl,
+      countryCode: 'US',
+      countryUpdatedAt: 0,
+      countryChosen: false,
+      rating: ELO_CONFIG.startingElo,
+      rankedWins: 0,
+      rankedLosses: 0,
+      rankedWinStreak: 0,
+      lastRankedAt: 0,
+      sprintPbMs: null,
+      pbOffsetsMs: null,
+      recentTimes: [],
+      streak: 0,
+      bestStreak: 0,
+      lastStreakDay: null,
+      letterStats: {},
+      createdAt: nowMs,
+    };
+    const totalPlayers = await redis.zCard(
+      token.mode === 'solo-daily' ? REDIS_KEYS.lbSolo(token.dayKey) : REDIS_KEYS.lbSprint
+    );
+    const unscoredResponse: SoloFinishResponse = {
+      accepted: true,
+      unverified: false,
+      timeMs: effectiveTimeMs,
+      completed: evalRes.completed,
+      passed: token.mode === 'sprint' ? validation.completed : evalRes.passed,
+      limitMs: token.limitMs,
+      reachedIndex: validation.reachedIndex,
+      totalLetters: token.sequence.length,
+      accuracyPct: validation.accuracyPct,
+      isOfficialFirstFinish: false,
+      isPractice: true,
+      isNewPb: false,
+      rank: null,
+      totalPlayers,
+      percentileFaster: null,
+      streak: existingProfile.streak,
+      bestStreak: existingProfile.bestStreak,
+      ghostsBeaten: 0,
+      ghostsTotal: 0,
+      enteredTop5Today: false,
+      tookRank1Today: false,
+      canShare: false,
+      sharedToday: false,
+      profile: existingProfile,
+    };
+    return c.json(unscoredResponse, 200);
+  }
 
   await markPlayerRacedToday(token.dayKey, player.userId);
 
@@ -1517,6 +1580,56 @@ api.post('/twist/finish', async (c) => {
       timeMs: finalTimeMs,
       bossTargetMs: token.bossTargetMs,
     });
+
+  const practiceGuideUsed = Boolean(body.practiceGuideUsed);
+  if (practiceGuideUsed) {
+    const existingProfile = (await getProfile(player.userId, nowMs)) ?? {
+      userId: player.userId,
+      username: player.username,
+      snoovatarUrl: player.snoovatarUrl,
+      countryCode: 'US',
+      countryUpdatedAt: 0,
+      countryChosen: false,
+      rating: ELO_CONFIG.startingElo,
+      rankedWins: 0,
+      rankedLosses: 0,
+      rankedWinStreak: 0,
+      lastRankedAt: 0,
+      sprintPbMs: null,
+      pbOffsetsMs: null,
+      recentTimes: [],
+      streak: 0,
+      bestStreak: 0,
+      lastStreakDay: null,
+      letterStats: {},
+      createdAt: nowMs,
+    };
+    const totalPlayers = await redis.zCard(REDIS_KEYS.lbTwist(token.dayKey));
+    const unscoredResponse: TwistFinishResponse = {
+      accepted: true,
+      timeMs: finalTimeMs,
+      completed,
+      passed,
+      beatBoss: false,
+      deadAtLetter,
+      bossTargetMs: token.bossTargetMs,
+      boss,
+      twist,
+      limitMs: token.limitMs,
+      reachedIndex: sdEval.suddenDeathDied ? sdEval.reachedIndex : validation.reachedIndex,
+      totalLetters: token.sequence.length,
+      accuracyPct: validation.accuracyPct,
+      isOfficialFirstFinish: false,
+      isPractice: true,
+      rank: null,
+      totalPlayers,
+      twistStreak: existingProfile.twistStreak ?? 0,
+      bestTwistStreak: existingProfile.bestTwistStreak ?? 0,
+      beatenByCount: 0,
+      profile: existingProfile,
+    };
+    return c.json(unscoredResponse, 200);
+  }
 
   await markPlayerRacedToday(token.dayKey, player.userId);
 

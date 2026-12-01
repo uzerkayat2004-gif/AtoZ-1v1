@@ -83,7 +83,7 @@
   },
   "scripts": {
     "dev": "vite build --watch",
-    "build": "node scripts/verify-rule-clips.mjs && vite build"
+    "build": "node scripts/verify-rule-clips.mjs && node scripts/verify-share-links.mjs && vite build"
   },
   "dev": {
     "subreddit": "atoz_1v1_dev"

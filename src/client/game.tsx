@@ -14,6 +14,7 @@ import { Loader2, MessageSquareQuote, Play, RefreshCw, SkipForward, Swords } fro
 import { generateSequence } from '../shared/sequences';
 import { getViewerCupCeremonyOutcome, type CupCeremonyOutcome } from '../shared/cup';
 import { RULE_REGISTRY } from '../shared/rules';
+import { isMobileBrowserOutsideRedditApp } from '../shared/shareLinks';
 import type {
   BotPreset,
   CupFinishMatchResponse,
@@ -46,6 +47,8 @@ import {
 } from './components/CreateCustomChallengeModal';
 import { CupCeremonyModal } from './components/CupCeremonyModal';
 import { CustomChallengeViewPanel } from './components/CustomChallengeView';
+import { MyChallengesView } from './components/MyChallengesView';
+import { OpenInRedditAppCard } from './components/OpenInRedditAppCard';
 import { FriendDuelModal, QueueOverlay } from './components/QueueAndFriendModal';
 import { SettingsModal } from './components/SettingsModal';
 import { TopAudioControls } from './components/TopAudioControls';
@@ -65,7 +68,8 @@ type ScreenState =
   | { kind: 'home' }
   | { kind: 'arena'; session: ArenaSession }
   | { kind: 'result'; payload: AnyResultPayload }
-  | { kind: 'custom-challenge'; view: CustomChallengeView };
+  | { kind: 'custom-challenge'; view: CustomChallengeView }
+  | { kind: 'my-challenges' };
 
 type LaunchIntent = {
   tab?: 'today' | '1v1' | 'cup';
@@ -209,6 +213,8 @@ export function App() {
   const [customQuota, setCustomQuota] = useState(3);
   const [customCreating, setCustomCreating] = useState(false);
   const [customCreateError, setCustomCreateError] = useState<string | null>(null);
+  const [joiningCodeLoading, setJoiningCodeLoading] = useState(false);
+  const [challengeBackTarget, setChallengeBackTarget] = useState<'home' | 'my-challenges'>('home');
   const [offlineFriendOffer, setOfflineFriendOffer] = useState<OfflineFriendOffer | null>(null);
   const [ghostLoading, setGhostLoading] = useState(false);
   const [resultSeq, setResultSeq] = useState(0);
@@ -699,10 +705,12 @@ export function App() {
       _keyLog: KeyLogEntry[]
     ) => {
       if (data.isHostSetup && data.passed) {
+        setCustomQuota(data.view.remainingDailyQuota);
         showToast({
           appearance: 'success',
           text: 'Time locked! Now publish or share your challenge.',
         });
+        setChallengeBackTarget('home');
         setScreen({ kind: 'custom-challenge', view: data.view });
         return;
       }
@@ -726,6 +734,29 @@ export function App() {
       .getCustomQuota()
       .then((res) => setCustomQuota(res.remainingDailyQuota))
       .catch(() => undefined);
+  }, []);
+
+  const handleJoinChallengeByCode = useCallback(async (code: string) => {
+    setJoiningCodeLoading(true);
+    try {
+      const res = await apiClient.getCustomChallengeByCode(code);
+      setChallengeBackTarget('home');
+      setScreen({ kind: 'custom-challenge', view: res.view });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'No challenge found for that code.');
+    } finally {
+      setJoiningCodeLoading(false);
+    }
+  }, []);
+
+  const handleOpenChallengeFromMyList = useCallback(async (challengeId: string) => {
+    try {
+      const res = await apiClient.getCustomChallenge(challengeId);
+      setChallengeBackTarget('my-challenges');
+      setScreen({ kind: 'custom-challenge', view: res.view });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to open challenge.');
+    }
   }, []);
 
   const handleCreateCustomChallenge = useCallback(
@@ -1071,13 +1102,29 @@ export function App() {
   }
 
   if (loadError && !init) {
+    const mobileBrowserOutsideApp = isMobileBrowserOutsideRedditApp();
     return (
       <div className="dot-matrix flex min-h-dvh flex-col items-center justify-center gap-3 bg-[var(--color-bg)] p-4 text-center text-ink">
-        <p className="text-sm font-bold text-danger">{loadError}</p>
-        <button type="button" onClick={() => void refreshInit()} className="btn btn-primary">
-          <RefreshCw className="h-4 w-4" />
-          Retry
-        </button>
+        {mobileBrowserOutsideApp ? (
+          <div className="w-full max-w-md space-y-3">
+            <OpenInRedditAppCard
+              postUrl="https://www.reddit.com/r/atoz_1v1_dev/"
+              subtitle={loadError}
+            />
+            <button type="button" onClick={() => void refreshInit()} className="btn btn-secondary btn-sm">
+              <RefreshCw className="h-3.5 w-3.5" />
+              Retry here
+            </button>
+          </div>
+        ) : (
+          <>
+            <p className="text-sm font-bold text-danger">{loadError}</p>
+            <button type="button" onClick={() => void refreshInit()} className="btn btn-primary">
+              <RefreshCw className="h-4 w-4" />
+              Retry
+            </button>
+          </>
+        )}
       </div>
     );
   }
@@ -1225,9 +1272,29 @@ export function App() {
               setFriendOpen(true);
             }}
             onOpenCustomChallengeModal={openCustomChallengeCreator}
+            onOpenMyChallenges={() => setScreen({ kind: 'my-challenges' })}
+            onJoinChallengeByCode={handleJoinChallengeByCode}
+            joiningCodeLoading={joiningCodeLoading}
             onStartSprint={() => void launchSoloRace('sprint')}
             onStartBotDojo={handleStartBotDojo}
             onRequireLogin={handleRequireLogin}
+          />
+        )}
+
+        {screen.kind === 'my-challenges' && (
+          <MyChallengesView
+            subredditName={init.subredditName}
+            todayPostUrl={init.todayPostUrl}
+            musicEnabled={settings.musicEnabled}
+            onToggleMusic={toggleMusic}
+            soundMuted={settings.masterMuted}
+            onToggleSound={toggleSound}
+            onOpenChallenge={(challengeId) => void handleOpenChallengeFromMyList(challengeId)}
+            onCreateNew={openCustomChallengeCreator}
+            onBack={() => {
+              setScreen({ kind: 'home' });
+              void refreshInit();
+            }}
           />
         )}
 
@@ -1236,6 +1303,8 @@ export function App() {
             view={screen.view}
             profile={init.profile}
             loggedIn={Boolean(init.profile)}
+            subredditName={init.subredditName}
+            todayPostUrl={init.todayPostUrl}
             musicEnabled={settings.musicEnabled}
             onToggleMusic={toggleMusic}
             soundMuted={settings.masterMuted}
@@ -1249,8 +1318,10 @@ export function App() {
               setFriendOpen(true);
             }}
             onBack={() => {
-              setScreen({ kind: 'home' });
-              void refreshInit();
+              setScreen({ kind: challengeBackTarget });
+              if (challengeBackTarget === 'home') {
+                void refreshInit();
+              }
             }}
             onRequireLogin={handleRequireLogin}
           />
@@ -1318,6 +1389,7 @@ export function App() {
                 result={screen.payload}
                 theme={theme}
                 audioProfile={audioProfile}
+                todayPostUrl={init.todayPostUrl}
                 postedResultToday={Boolean(init.postedResultToday)}
                 onResultPostedToday={() =>
                   setInit((prev) => (prev ? { ...prev, postedResultToday: true } : prev))
@@ -1412,6 +1484,7 @@ export function App() {
             userId={init.profile.userId}
             initialJoinCode={sharedRoomCode}
             todayPostUrl={init.todayPostUrl}
+            subredditName={init.subredditName}
             onMatched={(m) => void handleLiveMatchFound(m)}
             onRecordGhostForRoom={(room: FriendRoom) => {
               void startFriendGhostRace(
@@ -1523,6 +1596,7 @@ export function App() {
         outcome={cupCeremony?.outcome ?? null}
         profile={init.profile}
         audioProfile={audioProfile}
+        todayPostUrl={init.todayPostUrl}
         onClose={() => setCupCeremony(null)}
       />
 

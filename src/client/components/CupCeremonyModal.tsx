@@ -18,6 +18,8 @@ type CupCeremonyModalProps = {
   outcome: CupCeremonyOutcome | null;
   profile: PlayerProfile | null;
   audioProfile: AudioProfile;
+  todayPostUrl?: string | null | undefined;
+  subredditName?: string | null | undefined;
   onClose: () => void;
 };
 
@@ -29,6 +31,8 @@ export function CupCeremonyModal({
   outcome,
   profile,
   audioProfile,
+  todayPostUrl,
+  subredditName,
   onClose,
 }: CupCeremonyModalProps) {
   const [sharing, setSharing] = useState(false);
@@ -268,6 +272,8 @@ export function CupCeremonyModal({
                 shareText: isWinner
                   ? `🏆 Won today's AtoZ Daily Cup (${dayKey})!`
                   : `Finished ${outcome.stageLabel} in today's AtoZ Daily Cup (${dayKey})!`,
+                postUrl: todayPostUrl,
+                subredditName,
                 richCardParams: {
                   variant: 'cup',
                   username: profile.username,

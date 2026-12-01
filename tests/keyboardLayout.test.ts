@@ -48,11 +48,11 @@ describe('QWERTY keyboard layout & key state logic (desktop + 390px phone)', () 
     expect(run3End.currentRun).toBe(3);
   });
 
-  it('highlights next letter, flashes correct key green, marks done keys, and shakes wrong key red', () => {
+  it('never shows next-key/active/done guide in scored play by default, but keeps press flash and wrong red', () => {
     const seq = generateSequence('classic', { runs: 1 });
 
-    // Racing at cursor 2 ('C'): 'A','B' done, 'B' justHit, 'C' active, 'D' next
-    const hitStates = computeQwertyKeyStates({
+    // Default (scored mode): showKeyGuide is false — only just-hit and wrong appear
+    const scoredStates = computeQwertyKeyStates({
       sequence: seq,
       cursor: 2,
       active: true,
@@ -60,13 +60,44 @@ describe('QWERTY keyboard layout & key state logic (desktop + 390px phone)', () 
       stunned: false,
       recentHitLetter: 'B',
     });
+    expect(scoredStates.get('A')).toBe('idle');
+    expect(scoredStates.get('B')).toBe('just-hit');
+    expect(scoredStates.get('C')).toBe('idle');
+    expect(scoredStates.get('D')).toBe('idle');
+    expect(scoredStates.get('Z')).toBe('idle');
+
+    // Wrong key 'K' pressed while expecting 'C' in scored mode
+    const scoredWrong = computeQwertyKeyStates({
+      sequence: seq,
+      cursor: 2,
+      active: true,
+      running: true,
+      stunned: true,
+      wrongLetter: 'K',
+    });
+    expect(scoredWrong.get('K')).toBe('wrong');
+    expect(scoredWrong.get('C')).toBe('idle');
+  });
+
+  it('highlights next letter, flashes correct key green, marks done keys, and shakes wrong key red when Practice key guide is explicitly enabled', () => {
+    const seq = generateSequence('classic', { runs: 1 });
+
+    // Practice mode with showKeyGuide: true
+    const hitStates = computeQwertyKeyStates({
+      sequence: seq,
+      cursor: 2,
+      active: true,
+      running: true,
+      stunned: false,
+      recentHitLetter: 'B',
+      showKeyGuide: true,
+    });
     expect(hitStates.get('A')).toBe('done');
     expect(hitStates.get('B')).toBe('just-hit');
     expect(hitStates.get('C')).toBe('active');
     expect(hitStates.get('D')).toBe('next');
     expect(hitStates.get('Z')).toBe('idle');
 
-    // Wrong key 'K' pressed while expecting 'C'
     const wrongStates = computeQwertyKeyStates({
       sequence: seq,
       cursor: 2,
@@ -74,6 +105,7 @@ describe('QWERTY keyboard layout & key state logic (desktop + 390px phone)', () 
       running: true,
       stunned: true,
       wrongLetter: 'K',
+      showKeyGuide: true,
     });
     expect(wrongStates.get('K')).toBe('wrong');
     expect(wrongStates.get('C')).toBe('active');

@@ -148,25 +148,28 @@ export function CreateCustomChallengeModal({
       >
         <div className="glass-chamber space-y-3 p-3.5 sm:p-5">
           {/* Header */}
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-2">
-              <Swords className="h-4 w-4 shrink-0 text-accent" />
-              <h2 className="truncate text-base font-extrabold text-ink sm:text-lg">
-                Challenge Anyone
-              </h2>
-            </div>
-            <div className="flex shrink-0 items-center gap-1.5">
-              <span className="rounded-full bg-black/6 px-2 py-0.5 font-mono text-[11px] font-bold text-ink-2 dark:bg-white/10">
-                {remainingQuota}/{CUSTOM_CHALLENGE_DAILY_LIMIT} left
-              </span>
+          <div className="space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <Swords className="h-4 w-4 shrink-0 text-accent" />
+                <h2 className="truncate text-base font-extrabold text-ink sm:text-lg">
+                  Challenge Anyone
+                </h2>
+              </div>
               <button
                 type="button"
                 onClick={onClose}
-                className="btn btn-ghost btn-sm px-1.5"
+                className="btn btn-ghost btn-sm shrink-0 px-1.5"
                 aria-label="Close"
               >
                 <X className="h-4 w-4" />
               </button>
+            </div>
+            <div
+              className="font-mono text-[11px] font-bold text-ink-2"
+              data-testid="custom-quota-label"
+            >
+              {remainingQuota} of {CUSTOM_CHALLENGE_DAILY_LIMIT} challenges left today
             </div>
           </div>
 

@@ -45,6 +45,13 @@ export function getRunSliceInfo(sequence: readonly string[], cursor: number): {
   };
 }
 
+export function isKeyGuideAllowed(params: {
+  isPracticeMode: boolean;
+  practiceKeyGuideEnabled: boolean;
+}): boolean {
+  return Boolean(params.isPracticeMode && params.practiceKeyGuideEnabled);
+}
+
 export function computeQwertyKeyStates(params: {
   sequence: readonly string[];
   cursor: number;
@@ -53,27 +60,39 @@ export function computeQwertyKeyStates(params: {
   stunned: boolean;
   wrongLetter?: string | null | undefined;
   recentHitLetter?: string | null | undefined;
+  showKeyGuide?: boolean | undefined;
 }): Map<string, QwertyKeyVisualState> {
-  const { sequence, cursor, active, running, stunned, wrongLetter, recentHitLetter } = params;
+  const {
+    sequence,
+    cursor,
+    active,
+    running,
+    stunned,
+    wrongLetter,
+    recentHitLetter,
+    showKeyGuide = false,
+  } = params;
   const slice = getRunSliceInfo(sequence, cursor);
-  const completedSet = new Set(slice.visibleSlice.slice(0, slice.localCursor));
+  const completedSet = showKeyGuide
+    ? new Set(slice.visibleSlice.slice(0, slice.localCursor))
+    : new Set<string>();
   const targetLetter = active ? sequence[cursor] : undefined;
-  const nextLetter = running && active ? sequence[cursor + 1] : undefined;
+  const nextLetter = showKeyGuide && running && active ? sequence[cursor + 1] : undefined;
   const normalizedWrong = wrongLetter ? wrongLetter.toUpperCase() : null;
   const normalizedHit = recentHitLetter ? recentHitLetter.toUpperCase() : null;
 
   const states = new Map<string, QwertyKeyVisualState>();
   for (const row of QWERTY_ROWS) {
     for (const letter of row) {
-      if (stunned && (normalizedWrong === letter || (!normalizedWrong && targetLetter === letter))) {
+      if (stunned && (normalizedWrong === letter || (!normalizedWrong && showKeyGuide && targetLetter === letter))) {
         states.set(letter, 'wrong');
-      } else if (running && normalizedHit === letter && letter !== targetLetter) {
+      } else if (running && normalizedHit === letter && (!showKeyGuide || letter !== targetLetter)) {
         states.set(letter, 'just-hit');
-      } else if (letter === targetLetter) {
+      } else if (showKeyGuide && letter === targetLetter) {
         states.set(letter, 'active');
-      } else if (completedSet.has(letter)) {
+      } else if (showKeyGuide && completedSet.has(letter)) {
         states.set(letter, 'done');
-      } else if (letter === nextLetter) {
+      } else if (showKeyGuide && letter === nextLetter) {
         states.set(letter, 'next');
       } else {
         states.set(letter, 'idle');

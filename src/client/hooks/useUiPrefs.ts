@@ -71,6 +71,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   voiceEnabled: true,
   captionsEnabled: true,
   audioOffsetMs: 0,
+  practiceKeyGuide: false,
 };
 
 function detectDefaultSettings(): GameSettings {

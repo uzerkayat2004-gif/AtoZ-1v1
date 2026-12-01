@@ -20,6 +20,7 @@ type MechanicalKeyboard3DProps = {
   mirrored?: boolean | undefined;
   blackout?: boolean | undefined;
   hideActiveHighlight?: boolean | undefined;
+  showKeyGuide?: boolean | undefined;
   customRows?: string[][] | undefined;
   shiftActive?: boolean | undefined;
   onToggleShift?: (() => void) | undefined;
@@ -45,6 +46,7 @@ export function MechanicalKeyboard3D({
   mirrored = false,
   blackout = false,
   hideActiveHighlight = false,
+  showKeyGuide = false,
   customRows,
   shiftActive = false,
   onToggleShift,
@@ -58,6 +60,7 @@ export function MechanicalKeyboard3D({
   const [row1 = [], row2 = [], row3 = []] = customRows ?? getQwertyRowsForDisplay(mirrored);
   const slice = getRunSliceInfo(sequence, cursor);
   const { sliceStart, visibleSlice } = slice;
+  const effectiveGuide = Boolean(showKeyGuide && !blackout && !hideActiveHighlight);
   const keyStates = computeQwertyKeyStates({
     sequence,
     cursor,
@@ -66,12 +69,12 @@ export function MechanicalKeyboard3D({
     stunned,
     wrongLetter,
     recentHitLetter,
+    showKeyGuide: effectiveGuide,
   });
 
-  const suppressHints = blackout || hideActiveHighlight;
   const justHitLetter = cursor > 0 ? sequence[cursor - 1] : undefined;
   const rivalTargetLetter =
-    !suppressHints && running && active && rivalCursor !== undefined && rivalCursor < sequence.length
+    effectiveGuide && running && active && rivalCursor !== undefined && rivalCursor < sequence.length
       ? sequence[rivalCursor]
       : undefined;
 
@@ -79,14 +82,14 @@ export function MechanicalKeyboard3D({
     const rawVisualState = keyStates.get(letter) ?? 'idle';
     const isWrong = rawVisualState === 'wrong';
     const isJustHitState = rawVisualState === 'just-hit';
-    const isTarget = !suppressHints && rawVisualState === 'active';
-    const isNext = !suppressHints && rawVisualState === 'next';
-    const isDone = !suppressHints && rawVisualState === 'done';
+    const isTarget = effectiveGuide && rawVisualState === 'active';
+    const isNext = effectiveGuide && rawVisualState === 'next';
+    const isDone = effectiveGuide && rawVisualState === 'done';
     const isJustHit = (isJustHitState || letter === justHitLetter) && running;
-    const isRivalTarget = letter === rivalTargetLetter && !isTarget;
+    const isRivalTarget = effectiveGuide && letter === rivalTargetLetter && !isTarget;
     const isHoming = !blackout && (letter === 'F' || letter === 'J');
     const visualState =
-      suppressHints && rawVisualState !== 'wrong' && rawVisualState !== 'just-hit'
+      !effectiveGuide && rawVisualState !== 'wrong' && rawVisualState !== 'just-hit'
         ? 'idle'
         : rawVisualState;
 
@@ -174,40 +177,45 @@ export function MechanicalKeyboard3D({
 
         {topSlot && <div className="mb-3 px-1">{topSlot}</div>}
 
-        <div className="mb-3 flex items-center justify-between gap-0.5 rounded-2xl border border-indigo-100/90 bg-white/85 px-2 py-1.5 shadow-inner dark:border-white/8 dark:bg-[#161513] sm:gap-1 sm:px-3">
-          {visibleSlice.map((ch, idx) => {
-            const globalIdx = sliceStart + idx;
-            const done = globalIdx < cursor;
-            const cur = globalIdx === cursor && active;
-            const isRivalHere =
-              rivalCursor !== undefined &&
-              rivalCursor > sliceStart &&
-              rivalCursor <= sliceStart + 26 &&
-              rivalCursor - 1 === globalIdx;
-            return (
-              <span
-                key={`seq-${globalIdx}`}
-                className={`relative flex h-6 flex-1 items-center justify-center rounded-md font-mono text-[11px] font-bold transition-all sm:text-xs ${
-                  done
-                    ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
-                    : cur
-                      ? stunned
-                        ? 'scale-110 bg-[#FF4D6D] text-white shadow-xs'
-                        : 'scale-110 bg-accent text-[var(--color-accent-ink)] shadow-xs'
-                      : 'text-slate-400 dark:text-[#6E6A62]'
-                }`}
-              >
-                {ch}
-                {isRivalHere && (
-                  <span
-                    aria-hidden="true"
-                    className="pointer-events-none absolute -bottom-1 left-1/2 h-1.5 w-3 -translate-x-1/2 rounded-full bg-[#FF4D6D] shadow-[0_0_6px_rgba(255,77,109,0.8)]"
-                  />
-                )}
-              </span>
-            );
-          })}
-        </div>
+        {effectiveGuide && (
+          <div
+            className="mb-3 flex items-center justify-between gap-0.5 rounded-2xl border border-indigo-100/90 bg-white/85 px-2 py-1.5 shadow-inner dark:border-white/8 dark:bg-[#161513] sm:gap-1 sm:px-3"
+            data-testid="practice-key-guide-ribbon"
+          >
+            {visibleSlice.map((ch, idx) => {
+              const globalIdx = sliceStart + idx;
+              const done = globalIdx < cursor;
+              const cur = globalIdx === cursor && active;
+              const isRivalHere =
+                rivalCursor !== undefined &&
+                rivalCursor > sliceStart &&
+                rivalCursor <= sliceStart + 26 &&
+                rivalCursor - 1 === globalIdx;
+              return (
+                <span
+                  key={`seq-${globalIdx}`}
+                  className={`relative flex h-6 flex-1 items-center justify-center rounded-md font-mono text-[11px] font-bold transition-all sm:text-xs ${
+                    done
+                      ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
+                      : cur
+                        ? stunned
+                          ? 'scale-110 bg-[#FF4D6D] text-white shadow-xs'
+                          : 'scale-110 bg-accent text-[var(--color-accent-ink)] shadow-xs'
+                        : 'text-slate-400 dark:text-[#6E6A62]'
+                  }`}
+                >
+                  {ch}
+                  {isRivalHere && (
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute -bottom-1 left-1/2 h-1.5 w-3 -translate-x-1/2 rounded-full bg-[#FF4D6D] shadow-[0_0_6px_rgba(255,77,109,0.8)]"
+                    />
+                  )}
+                </span>
+              );
+            })}
+          </div>
+        )}
 
         <div
           className="mech-plate-well space-y-2 p-3"

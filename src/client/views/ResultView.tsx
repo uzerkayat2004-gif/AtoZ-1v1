@@ -167,6 +167,7 @@ type ResultViewProps = {
   result: AnyResultPayload;
   theme: ThemeMode;
   audioProfile: AudioProfile;
+  todayPostUrl?: string | null | undefined;
   postedResultToday?: boolean | undefined;
   onResultPostedToday?: (() => void) | undefined;
   onRematchReady?: ((newMatch: MatchState) => void) | undefined;
@@ -202,6 +203,7 @@ export function ResultView({
   result,
   theme,
   audioProfile,
+  todayPostUrl,
   postedResultToday = false,
   onResultPostedToday,
   onRematchReady,
@@ -855,6 +857,7 @@ export function ResultView({
       shareText: `AtoZ Day ${postNumber} · ${challengeName}${
         data.timeMs !== null ? ` ${formatMs(data.timeMs)}` : ''
       }${data.rank ? ` · #${data.rank}` : ''}`,
+      postUrl: todayPostUrl,
       subredditName,
       richCardParams: buildSoloRichCardParams(),
     };
@@ -1176,6 +1179,7 @@ export function ResultView({
       shareText: `AtoZ Day ${postNumber} · ${
         response.isChampion ? '🏆 Daily Cup Champion' : `${cm.roundLabel} · Daily Cup`
       }${bestSplitMs > 0 ? ` (${formatMs(bestSplitMs)})` : ''}`,
+      postUrl: todayPostUrl,
       subredditName,
       richCardParams: buildCupRichCardParams(),
     };
@@ -1375,6 +1379,7 @@ export function ResultView({
       shareText: `AtoZ Day ${postNumber} · ${challengeLabel}${
         data.completed && data.timeMs !== null ? ` ${formatMs(data.timeMs)}` : ''
       }${data.beatBoss ? ` · Beat ${data.boss.name}` : ''}`,
+      postUrl: todayPostUrl,
       subredditName,
       richCardParams: buildTwistRichCardParams(),
     };
@@ -1597,6 +1602,7 @@ export function ResultView({
       shareText: `AtoZ Day ${postNumber} · Daily Troll${
         data.completed && data.timeMs !== null ? ` ${formatMs(data.timeMs)}` : ''
       }${data.beatGremlin ? ' · GREMLIN SLAYER 👹' : ''}`,
+      postUrl: todayPostUrl,
       subredditName,
       richCardParams: {
         variant: 'twist' as const,
@@ -1827,7 +1833,7 @@ export function ResultView({
       shareText: `AtoZ 1v1 · ${customSession.ruleLabel} Custom Challenge${
         data.completed && data.timeMs !== null ? ` · ${formatMs(data.timeMs)}` : ''
       }`,
-      postUrl: data.view.challenge.postUrl,
+      postUrl: data.view.challenge.postUrl ?? todayPostUrl,
     };
     return (
       <div className="mx-auto flex min-h-dvh w-full max-w-md items-center justify-center p-3 sm:p-5">
@@ -1914,6 +1920,7 @@ export function ResultView({
       shareText: `AtoZ 1v1 · Friend Ghost Room ${result.code}${
         result.completed && result.timeMs !== null ? ` · ${formatMs(result.timeMs)}` : ''
       }`,
+      postUrl: todayPostUrl,
     };
     return (
       <div className="mx-auto flex min-h-dvh w-full max-w-md items-center justify-center p-3 sm:p-5">
@@ -2069,6 +2076,7 @@ export function ResultView({
     shareText: `AtoZ Day ${postNumber} · ${matchRichCardParams.challengeName} ${selfScore}–${oppScore} vs u/${oppPlayer.username}${
       matchRichCardParams.timeMs ? ` (${formatMs(matchRichCardParams.timeMs)})` : ''
     }`,
+    postUrl: todayPostUrl,
     subredditName: result.subredditName,
     richCardParams: matchRichCardParams,
   };

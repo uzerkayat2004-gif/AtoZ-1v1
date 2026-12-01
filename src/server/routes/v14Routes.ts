@@ -41,7 +41,9 @@ import {
   createCustomChallenge,
   decideCustomChallengeParticipant,
   getCustomChallenge,
+  getCustomChallengeByJoinCode,
   getCustomChallengeView,
+  getMyChallenges,
   getRemainingCustomChallengeQuota,
   issueCustomChallengeRaceToken,
   joinOrRequestCustomChallenge,
@@ -333,6 +335,43 @@ v14Routes.post('/troll/finish', async (c) => {
     passed && totalTimeMs !== null && totalTimeMs <= token.gremlinTargetMs
   );
 
+  if (body.practiceGuideUsed) {
+    const existingProfile =
+      (await getProfile(player.userId, nowMs)) ?? buildFallbackProfile(player, nowMs);
+    const detourPrank = token.pranks.find((p) => p.kind === 'detour');
+    const totalLetters = token.sequence.length + (detourPrank ? 1 : 0);
+    const pranksSurvived = token.pranks
+      .filter((p) => p.triggerIndex < validation.reachedIndex || completed)
+      .map((p) => p.label);
+    const totalPlayers = await redis.zCard(REDIS_KEYS.lbTroll(token.dayKey));
+    const unscoredResponse: TrollFinishResponse = {
+      accepted: true,
+      timeMs: totalTimeMs,
+      rawTypingMs: validation.rawTypingMs,
+      penaltyMs: validation.penaltyMs,
+      completed,
+      passed,
+      beatGremlin: false,
+      badgeNewlyUnlocked: false,
+      gremlinTargetMs: token.gremlinTargetMs,
+      limitMs: token.limitMs,
+      reachedIndex: validation.reachedIndex,
+      totalLetters,
+      accuracyPct: validation.accuracyPct,
+      isOfficialFirstFinish: false,
+      isPractice: true,
+      rank: null,
+      totalPlayers,
+      trollStreak: existingProfile.trollStreak ?? 0,
+      bestTrollStreak: existingProfile.bestTrollStreak ?? 0,
+      beatenByCount: 0,
+      gremlinLine: beatGremlin ? GREMLIN_LINES.win : GREMLIN_LINES.lose,
+      pranksSurvived,
+      profile: existingProfile,
+    };
+    return c.json(unscoredResponse, 200);
+  }
+
   await markPlayerRacedToday(token.dayKey, player.userId);
 
   const rec = await recordTrollDailyFinish({
@@ -407,7 +446,7 @@ v14Routes.post('/troll/finish', async (c) => {
 
 v14Routes.get('/custom/quota', async (c) => {
   const player = await resolveCurrentRedditPlayer();
-  if (!player) return c.json({ remainingDailyQuota: 0 }, 200);
+  if (!player) return c.json({ error: 'Log in required.' }, 401);
   const remaining = await getRemainingCustomChallengeQuota(player.userId, getUtcDayKey());
   return c.json({ remainingDailyQuota: remaining }, 200);
 });
@@ -423,6 +462,30 @@ v14Routes.get('/custom/get', async (c) => {
   });
   if (!view) return c.json({ error: 'Custom challenge not found.' }, 404);
   return c.json({ view }, 200);
+});
+
+v14Routes.get('/custom/by-code', async (c) => {
+  const code = c.req.query('code');
+  if (!code) return c.json({ error: 'Enter a 6-character challenge code.' }, 400);
+  const challenge = await getCustomChallengeByJoinCode(code);
+  if (!challenge) {
+    return c.json({ error: 'No challenge found for that code.' }, 404);
+  }
+  const player = await resolveCurrentRedditPlayer();
+  const view = await getCustomChallengeView({
+    id: challenge.id,
+    viewerUserId: player?.userId ?? null,
+    dayKey: getUtcDayKey(),
+  });
+  if (!view) return c.json({ error: 'Custom challenge not found.' }, 404);
+  return c.json({ view }, 200);
+});
+
+v14Routes.get('/custom/my', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) return c.json({ error: 'Log in required.' }, 401);
+  const payload = await getMyChallenges(player.userId);
+  return c.json(payload, 200);
 });
 
 v14Routes.post('/custom/create', async (c) => {
@@ -665,6 +728,7 @@ v14Routes.post('/custom/finish', async (c) => {
         timeMs,
         accuracyPct: validation.accuracyPct,
         keyLog,
+        dayKey: getUtcDayKey(nowMs),
         nowMs,
       });
     }
@@ -760,16 +824,28 @@ v14Routes.post('/custom/publish-post', async (c) => {
   if (published.postId) {
     challenge.postId = published.postId;
     challenge.postUrl = published.postUrl;
+    const shortPostId = published.postId.replace(/^t3_/, '');
     const expMs =
       challenge.expiresAt !== null
-        ? challenge.expiresAt + 86400 * 1000
+        ? challenge.expiresAt + 30 * 86400 * 1000
         : Date.now() + 31 * 86400 * 1000;
-    await Promise.all([
+    const ops: Promise<unknown>[] = [
       saveCustomChallenge(challenge),
       redis.set(REDIS_KEYS.postCustomChallenge(published.postId), challenge.id, {
         expiration: new Date(expMs),
       }),
-    ]);
+      redis.set(REDIS_KEYS.challengePost(challenge.id), published.postId, {
+        expiration: new Date(expMs),
+      }),
+    ];
+    if (shortPostId && shortPostId !== published.postId) {
+      ops.push(
+        redis.set(REDIS_KEYS.postCustomChallenge(shortPostId), challenge.id, {
+          expiration: new Date(expMs),
+        })
+      );
+    }
+    await Promise.all(ops);
   }
 
   const view = await getCustomChallengeView({

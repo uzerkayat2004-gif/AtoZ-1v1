@@ -21,6 +21,7 @@ import type {
   LeaderboardResponse,
   MatchEmote,
   MatchState,
+  MyChallengesResponse,
   PlayerProfile,
   QueueStatusResponse,
   QueueType,
@@ -467,6 +468,15 @@ export const apiClient = {
       `/api/custom/get?id=${encodeURIComponent(id)}`,
       { cache: 'no-store' }
     );
+  },
+  getCustomChallengeByCode(code: string): Promise<{ view: CustomChallengeView }> {
+    return fetchJson<{ view: CustomChallengeView }>(
+      `/api/custom/by-code?code=${encodeURIComponent(code.trim().toUpperCase())}`,
+      { cache: 'no-store' }
+    );
+  },
+  getMyChallenges(): Promise<MyChallengesResponse> {
+    return fetchJson<MyChallengesResponse>('/api/custom/my', { cache: 'no-store' });
   },
   createCustomChallenge(body: {
     mode: CustomChallengeMode;

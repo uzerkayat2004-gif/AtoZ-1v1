@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { connectRealtime, showShareSheet, showToast } from '@devvit/web/client';
+import { connectRealtime, showToast } from '@devvit/web/client';
+import { buildFriendRoomSharePayload } from '../../shared/shareLinks';
 import { Check, Copy, Link2, Loader2, Play, Swords, Users, X } from 'lucide-react';
 import { formatLocalAndUtcTime } from '../../shared/calendar';
 import {
@@ -227,6 +228,7 @@ type FriendDuelModalProps = {
   userId: string;
   initialJoinCode?: string | undefined;
   todayPostUrl?: string | null | undefined;
+  subredditName?: string | null | undefined;
   onMatched: (match: MatchState) => void;
   onRecordGhostForRoom?: ((room: FriendRoom) => void) | undefined;
   onClose: () => void;
@@ -236,6 +238,7 @@ function FriendDuelDialogBody({
   userId,
   initialJoinCode,
   todayPostUrl,
+  subredditName,
   onMatched,
   onRecordGhostForRoom,
   onClose,
@@ -243,6 +246,7 @@ function FriendDuelDialogBody({
   userId: string;
   initialJoinCode?: string | undefined;
   todayPostUrl?: string | null | undefined;
+  subredditName?: string | null | undefined;
   onMatched: (match: MatchState) => void;
   onRecordGhostForRoom?: ((room: FriendRoom) => void) | undefined;
   onClose: () => void;
@@ -408,18 +412,14 @@ function FriendDuelDialogBody({
                   <button
                     type="button"
                     onClick={() => {
-                      const baseUrl =
-                        todayPostUrl && todayPostUrl.startsWith('http')
-                          ? todayPostUrl
-                          : typeof window !== 'undefined'
-                            ? `${window.location.origin}${window.location.pathname}`
-                            : '';
-                      const directLink = baseUrl
-                        ? `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}room=${room.code}`
-                        : room.code;
-                      void copyTextToClipboard(directLink);
+                      const payload = buildFriendRoomSharePayload({
+                        code: room.code,
+                        todayPostUrl,
+                        subredditName,
+                      });
+                      void copyTextToClipboard(payload.copyLink);
                       setCopied(true);
-                      showToast('Invite link copied!');
+                      showToast('Invite link & code copied!');
                       setTimeout(() => setCopied(false), 1800);
                     }}
                     className="btn btn-secondary"
@@ -431,11 +431,26 @@ function FriendDuelDialogBody({
                   <button
                     type="button"
                     onClick={() => {
-                      void showShareSheet({
-                        data: room.code,
-                        title: `AtoZ 1v1 Friend Duel (${room.code})`,
-                        text: `Click to join my AtoZ 1v1 lobby (${room.code})!`,
-                      }).catch(() => undefined);
+                      const payload = buildFriendRoomSharePayload({
+                        code: room.code,
+                        todayPostUrl,
+                        subredditName,
+                      });
+                      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+                        void navigator
+                          .share({
+                            title: payload.title,
+                            text: payload.text,
+                            url: payload.url,
+                          })
+                          .catch(() => {
+                            void copyTextToClipboard(payload.copyLink);
+                            showToast('Invite link & code copied!');
+                          });
+                      } else {
+                        void copyTextToClipboard(payload.copyLink);
+                        showToast('Invite link & code copied!');
+                      }
                     }}
                     className="btn btn-primary"
                   >
@@ -565,6 +580,7 @@ export function FriendDuelModal({
   userId,
   initialJoinCode,
   todayPostUrl,
+  subredditName,
   onMatched,
   onRecordGhostForRoom,
   onClose,
@@ -576,6 +592,7 @@ export function FriendDuelModal({
       userId={userId}
       initialJoinCode={initialJoinCode}
       todayPostUrl={todayPostUrl}
+      subredditName={subredditName}
       onMatched={onMatched}
       onRecordGhostForRoom={onRecordGhostForRoom}
       onClose={onClose}

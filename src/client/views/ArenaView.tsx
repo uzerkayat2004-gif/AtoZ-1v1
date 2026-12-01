@@ -21,7 +21,7 @@ import {
 import { generatePresetBotSchedule } from '../../shared/bots';
 import { LIVE_MATCH_CONFIG, MATCH_EMOTES, getMatchRealtimeChannel } from '../../shared/config';
 import { computeGhostCursorAtElapsed } from '../../shared/ghosts';
-import { QWERTY_ROWS } from '../../shared/qwertyLayout';
+import { isKeyGuideAllowed, QWERTY_ROWS } from '../../shared/qwertyLayout';
 import { getCountdownNumber } from '../../shared/readyStateMachine';
 import { generateSequence } from '../../shared/sequences';
 import {
@@ -423,6 +423,17 @@ function ArenaRoundRunner({
   }, []);
   const [audioDebugEntries, setAudioDebugEntries] = useState<AudioDebugEntry[]>([]);
 
+  // v0.0.18 Section 4: Key guide is NEVER shown in scored play; only in Practice when explicitly toggled on.
+  const isPracticeSession =
+    session.kind === 'bot-dojo' ||
+    (session.kind === 'solo' && Boolean(session.race.isPractice)) ||
+    (session.kind === 'twist' && Boolean(session.twistSession.isPractice)) ||
+    (session.kind === 'troll' && Boolean(session.trollSession.isPractice));
+  const showKeyGuide = isKeyGuideAllowed({
+    isPracticeMode: isPracticeSession,
+    practiceKeyGuideEnabled: Boolean(settings.practiceKeyGuide),
+  });
+
   // v0.0.17 new rule mechanics + Trash Talk mute state
   const requireShift = session.kind === 'solo' && Boolean(session.race.requireShift);
   const typoTaxMs = session.kind === 'solo' ? (session.race.typoTaxMs ?? 0) : 0;
@@ -761,6 +772,7 @@ function ArenaRoundRunner({
             mistakes: stateSnapshot.mistakes,
             falseStarted: stateSnapshot.falseStarted,
             timedOut,
+            practiceGuideUsed: showKeyGuide,
           });
           soundEngine.playFinish(audioProfile);
           onDismissHint();
@@ -779,7 +791,7 @@ function ArenaRoundRunner({
       pendingRetryRef.current = exec;
       await exec();
     },
-    [audioProfile, onDismissHint, onSoloComplete, session]
+    [audioProfile, onDismissHint, onSoloComplete, session, showKeyGuide]
   );
 
   const submitTwistAttempt = useCallback(
@@ -799,6 +811,7 @@ function ArenaRoundRunner({
             falseStarted: stateSnapshot.falseStarted,
             timedOut,
             deadAtLetter: deadAtLetter ?? null,
+            practiceGuideUsed: showKeyGuide,
           });
           soundEngine.playFinish(audioProfile);
           onDismissHint();
@@ -817,7 +830,7 @@ function ArenaRoundRunner({
       pendingRetryRef.current = exec;
       await exec();
     },
-    [audioProfile, onDismissHint, onTwistComplete, session]
+    [audioProfile, onDismissHint, onTwistComplete, session, showKeyGuide]
   );
 
   const submitLiveMatchRound = useCallback(
@@ -876,6 +889,7 @@ function ArenaRoundRunner({
             falseStarted: stateSnapshot.falseStarted,
             timedOut,
             fakeGoPenaltyMs: fakeGoPenaltyRef.current,
+            practiceGuideUsed: showKeyGuide,
           });
           soundEngine.playFinish(audioProfile);
           onDismissHint();
@@ -894,7 +908,7 @@ function ArenaRoundRunner({
       pendingRetryRef.current = exec;
       await exec();
     },
-    [audioProfile, onDismissHint, onTrollComplete, session]
+    [audioProfile, onDismissHint, onTrollComplete, session, showKeyGuide]
   );
 
   const submitCustomAttempt = useCallback(
@@ -2845,14 +2859,26 @@ function ArenaRoundRunner({
               >
                 {memoryHidden ? '?' : targetLetter}
               </span>
-              {nextLetter &&
+              {showKeyGuide &&
+                nextLetter &&
                 typingState.phase === 'racing' &&
                 !trollInvisibleLetter &&
                 !memoryHidden && (
-                  <span className="font-mono text-sm font-bold text-ink-3">
+                  <span
+                    className="font-mono text-sm font-bold text-ink-3"
+                    data-testid="next-letter-guide-arrow"
+                  >
                     → {nextLetter}
                   </span>
                 )}
+              {showKeyGuide && (
+                <span
+                  className="rounded-md bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-amber-600 dark:text-amber-300"
+                  data-testid="practice-key-guide-badge"
+                >
+                  KEY GUIDE · UNSCORED
+                </span>
+              )}
               {memoryHidden && (
                 <span className="rounded-md bg-amber-500/15 px-1.5 py-0.5 font-mono text-[11px] font-extrabold text-amber-600 dark:text-amber-300">
                   FROM MEMORY
@@ -2887,7 +2913,7 @@ function ArenaRoundRunner({
           <div className="rounded-xl border border-accent/25 bg-accent/10 px-3 py-1.5 text-center text-xs font-semibold text-accent">
             {twistDesktopKeyboardDisabled
               ? 'Click or tap each letter key below once GO! appears.'
-              : 'Tap highlighted letter tiles or use your keyboard as soon as GO! appears.'}
+              : 'Tap each letter key below or use your keyboard as soon as GO! appears.'}
           </div>
         )}
 
@@ -2958,6 +2984,7 @@ function ArenaRoundRunner({
             mirrored={twistMirrored}
             blackout={twistBlackoutActive}
             hideActiveHighlight={memoryHidden}
+            showKeyGuide={showKeyGuide && !memoryHidden}
             requireShift={requireShift}
             shiftActive={shiftLocked}
             onToggleShift={requireShift ? handleToggleShift : undefined}

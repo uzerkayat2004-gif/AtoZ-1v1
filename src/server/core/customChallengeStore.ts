@@ -9,6 +9,11 @@ import {
 } from '../../shared/customChallenge';
 import { buildBotGhostOffsets, extractOffsetsFromKeyLog } from '../../shared/ghosts';
 import { PAR_MS } from '../../shared/par';
+import {
+  generateChallengeJoinCode,
+  isValidChallengeJoinCode,
+  normalizeChallengeJoinCode,
+} from '../../shared/shareLinks';
 import type {
   CustomChallenge,
   CustomChallengeEntry,
@@ -19,6 +24,8 @@ import type {
   FriendTauntConfig,
   GhostRun,
   KeyLogEntry,
+  MyChallengeSummary,
+  MyChallengesResponse,
   PlayerProfile,
 } from '../../shared/types';
 import {
@@ -42,15 +49,90 @@ type StoredCustomRaceToken = {
 };
 
 const CUSTOM_RACE_TTL_SEC = 600;
+export const FINISHED_CHALLENGE_TTL_SEC = 30 * 24 * 3600; // 30 days
 const NO_LIMIT_TTL_SEC = 31 * 24 * 3600;
+const CHALLENGE_LIMIT_TTL_SEC = 48 * 3600;
+
+async function readDailyChallengeUsedCount(userId: string, dayKey: string): Promise<number> {
+  const raw = await redis.get(REDIS_KEYS.challengeLimit(userId, dayKey));
+  const used = raw ? Number.parseInt(raw, 10) : 0;
+  return Number.isFinite(used) && used > 0 ? used : 0;
+}
 
 export async function getRemainingCustomChallengeQuota(
   userId: string,
   dayKey: string
 ): Promise<number> {
-  const raw = await redis.get(REDIS_KEYS.customCreatedCount(dayKey, userId));
-  const used = raw ? Number.parseInt(raw, 10) : 0;
-  return Math.max(0, CUSTOM_CHALLENGE_DAILY_LIMIT - (Number.isFinite(used) ? used : 0));
+  const used = await readDailyChallengeUsedCount(userId, dayKey);
+  return Math.max(0, CUSTOM_CHALLENGE_DAILY_LIMIT - used);
+}
+
+/**
+ * Counts a challenge against the host's daily quota (`challengeLimit:{userId}:{dayKey}`)
+ * ONLY after the challenge has been saved and opened, and never double-counts.
+ */
+async function consumeChallengeDailyQuotaOnce(
+  challenge: CustomChallenge,
+  dayKey: string
+): Promise<{ ok: true; remainingDailyQuota: number } | { ok: false; error: string }> {
+  if (challenge.quotaCounted) {
+    return {
+      ok: true,
+      remainingDailyQuota: await getRemainingCustomChallengeQuota(challenge.hostUserId, dayKey),
+    };
+  }
+  const countKey = REDIS_KEYS.challengeLimit(challenge.hostUserId, dayKey);
+  const currentCount = await readDailyChallengeUsedCount(challenge.hostUserId, dayKey);
+  if (currentCount >= CUSTOM_CHALLENGE_DAILY_LIMIT) {
+    return {
+      ok: false,
+      error: `Daily limit reached (${CUSTOM_CHALLENGE_DAILY_LIMIT}/${CUSTOM_CHALLENGE_DAILY_LIMIT} custom challenges today).`,
+    };
+  }
+
+  const nextCount = await redis.incrBy(countKey, 1);
+  if (nextCount === 1) {
+    await redis.expire(countKey, CHALLENGE_LIMIT_TTL_SEC);
+  }
+  if (nextCount > CUSTOM_CHALLENGE_DAILY_LIMIT) {
+    await redis.incrBy(countKey, -1).catch(() => undefined);
+    return {
+      ok: false,
+      error: `Daily limit reached (${CUSTOM_CHALLENGE_DAILY_LIMIT}/${CUSTOM_CHALLENGE_DAILY_LIMIT} custom challenges today).`,
+    };
+  }
+
+  challenge.quotaCounted = true;
+  return {
+    ok: true,
+    remainingDailyQuota: Math.max(0, CUSTOM_CHALLENGE_DAILY_LIMIT - nextCount),
+  };
+}
+
+async function generateUniqueJoinCode(fallbackSeed: string): Promise<string> {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const candidate = generateChallengeJoinCode();
+    const existing = await redis.get(REDIS_KEYS.customJoinCode(candidate));
+    if (!existing) return candidate;
+  }
+  return generateChallengeJoinCode(fallbackSeed);
+}
+
+function computeChallengeTtlSec(challenge: CustomChallenge, nowMs: number): number {
+  const isExpired = challenge.expiresAt !== null && nowMs >= challenge.expiresAt;
+  const isFinished = challenge.status === 'closed' || isExpired;
+  if (isFinished) {
+    const endedAt = challenge.closedAt ?? challenge.expiresAt ?? nowMs;
+    const remainingFromEndSec = Math.ceil(
+      (endedAt + FINISHED_CHALLENGE_TTL_SEC * 1000 - nowMs) / 1000
+    );
+    return Math.max(3600, Math.min(FINISHED_CHALLENGE_TTL_SEC, remainingFromEndSec));
+  }
+  if (challenge.expiresAt !== null) {
+    const remainingOpenSec = Math.max(0, Math.ceil((challenge.expiresAt - nowMs) / 1000));
+    return remainingOpenSec + FINISHED_CHALLENGE_TTL_SEC;
+  }
+  return NO_LIMIT_TTL_SEC;
 }
 
 export async function createCustomChallenge(params: {
@@ -70,21 +152,8 @@ export async function createCustomChallenge(params: {
   { ok: true; challenge: CustomChallenge; remainingDailyQuota: number } | { ok: false; error: string }
 > {
   const nowMs = params.nowMs ?? Date.now();
-  const countKey = REDIS_KEYS.customCreatedCount(params.dayKey, params.host.userId);
-  const currentRaw = await redis.get(countKey);
-  const currentCount = currentRaw ? Number.parseInt(currentRaw, 10) : 0;
-  if (Number.isFinite(currentCount) && currentCount >= CUSTOM_CHALLENGE_DAILY_LIMIT) {
-    return {
-      ok: false,
-      error: `Daily limit reached (${CUSTOM_CHALLENGE_DAILY_LIMIT}/${CUSTOM_CHALLENGE_DAILY_LIMIT} custom challenges today).`,
-    };
-  }
-
-  const nextCount = await redis.incrBy(countKey, 1);
-  if (nextCount === 1) {
-    await redis.expire(countKey, 48 * 3600);
-  }
-  if (nextCount > CUSTOM_CHALLENGE_DAILY_LIMIT) {
+  const currentCount = await readDailyChallengeUsedCount(params.host.userId, params.dayKey);
+  if (currentCount >= CUSTOM_CHALLENGE_DAILY_LIMIT) {
     return {
       ok: false,
       error: `Daily limit reached (${CUSTOM_CHALLENGE_DAILY_LIMIT}/${CUSTOM_CHALLENGE_DAILY_LIMIT} custom challenges today).`,
@@ -94,6 +163,7 @@ export async function createCustomChallenge(params: {
   const rule = getCustomChallengeRule(params.ruleId);
   const sequence = getCustomChallengeSequence(params.ruleId);
   const id = createRandomId('cc');
+  const joinCode = await generateUniqueJoinCode(id);
   const expiresAt = params.durationMs !== null ? nowMs + params.durationMs : null;
 
   let hostTimeMs: number | null = null;
@@ -132,6 +202,7 @@ export async function createCustomChallenge(params: {
 
   const challenge: CustomChallenge = {
     id,
+    joinCode,
     postId: null,
     postUrl: null,
     dayKey: params.dayKey,
@@ -157,6 +228,8 @@ export async function createCustomChallenge(params: {
     approveJoiners: params.approveJoiners,
     createdAt: nowMs,
     expiresAt,
+    closedAt: null,
+    quotaCounted: false,
     status: initialStatus,
     hostTimeMs,
     hostGhost,
@@ -176,12 +249,36 @@ export async function createCustomChallenge(params: {
     liveInviteRoomByUser: {},
   };
 
+  // Save first so failed saves NEVER burn daily quota.
   await saveCustomChallenge(challenge, nowMs);
+
+  // Only count quota & index under "My Challenges" once the challenge is actually open.
+  // Drafts in `awaiting-host` count ONLY when the host completes their setup run.
+  if (initialStatus === 'open') {
+    const quotaRes = await consumeChallengeDailyQuotaOnce(challenge, params.dayKey);
+    if (!quotaRes.ok) {
+      await redis.del(REDIS_KEYS.customChallenge(challenge.id)).catch(() => undefined);
+      await redis.del(REDIS_KEYS.customJoinCode(joinCode)).catch(() => undefined);
+      return quotaRes;
+    }
+    await Promise.all([
+      saveCustomChallenge(challenge, nowMs),
+      redis.zAdd(REDIS_KEYS.userChallengesMade(params.host.userId), {
+        member: challenge.id,
+        score: challenge.createdAt,
+      }),
+    ]);
+    return {
+      ok: true,
+      challenge,
+      remainingDailyQuota: quotaRes.remainingDailyQuota,
+    };
+  }
 
   return {
     ok: true,
     challenge,
-    remainingDailyQuota: Math.max(0, CUSTOM_CHALLENGE_DAILY_LIMIT - nextCount),
+    remainingDailyQuota: Math.max(0, CUSTOM_CHALLENGE_DAILY_LIMIT - currentCount),
   };
 }
 
@@ -189,6 +286,7 @@ function normalizeLoadedChallenge(raw: CustomChallenge): CustomChallenge {
   const rule = getCustomChallengeRule(raw.ruleId);
   return {
     ...raw,
+    joinCode: raw.joinCode || generateChallengeJoinCode(raw.id),
     mode: raw.mode === 'live' ? 'live' : 'ghost',
     canonicalRuleId: raw.canonicalRuleId || rule.canonicalRuleId,
     explainerClipId: raw.explainerClipId || rule.explainerClipId,
@@ -199,6 +297,8 @@ function normalizeLoadedChallenge(raw: CustomChallenge): CustomChallenge {
           ? raw.durationHours * 3_600_000
           : null,
     expiresAt: raw.expiresAt ?? null,
+    closedAt: raw.closedAt ?? null,
+    quotaCounted: raw.quotaCounted ?? raw.status !== 'awaiting-host',
   };
 }
 
@@ -212,17 +312,38 @@ export async function getCustomChallenge(id: string): Promise<CustomChallenge | 
   }
 }
 
+export async function getCustomChallengeByJoinCode(code: string): Promise<CustomChallenge | null> {
+  const normalized = normalizeChallengeJoinCode(code);
+  if (!isValidChallengeJoinCode(normalized)) return null;
+  const challengeId = await redis.get(REDIS_KEYS.customJoinCode(normalized));
+  if (!challengeId) return null;
+  return getCustomChallenge(challengeId);
+}
+
 export async function saveCustomChallenge(
   challenge: CustomChallenge,
   nowMs: number = Date.now()
 ): Promise<void> {
-  const ttlSec =
-    challenge.expiresAt !== null
-      ? Math.max(86400, Math.ceil((challenge.expiresAt - nowMs) / 1000) + 86400)
-      : NO_LIMIT_TTL_SEC;
-  await redis.set(REDIS_KEYS.customChallenge(challenge.id), JSON.stringify(challenge), {
-    expiration: new Date(nowMs + ttlSec * 1000),
-  });
+  const joinCode = challenge.joinCode || generateChallengeJoinCode(challenge.id);
+  challenge.joinCode = joinCode;
+  const ttlSec = computeChallengeTtlSec(challenge, nowMs);
+  const expiration = new Date(nowMs + ttlSec * 1000);
+  const ops: Promise<unknown>[] = [
+    redis.set(REDIS_KEYS.customChallenge(challenge.id), JSON.stringify(challenge), {
+      expiration,
+    }),
+    redis.set(REDIS_KEYS.customJoinCode(joinCode), challenge.id, {
+      expiration,
+    }),
+  ];
+  if (challenge.postId) {
+    ops.push(
+      redis.set(REDIS_KEYS.challengePost(challenge.id), challenge.postId, {
+        expiration,
+      })
+    );
+  }
+  await Promise.all(ops);
 }
 
 async function applyLiveHostAbsenceFallbackIfNeeded(
@@ -239,6 +360,7 @@ async function applyLiveHostAbsenceFallbackIfNeeded(
       challenge.liveAutoFellBackToGhost = true;
     } else {
       challenge.status = 'closed';
+      challenge.closedAt = nowMs;
     }
     await saveCustomChallenge(challenge, nowMs);
     return true;
@@ -284,6 +406,7 @@ export async function closeCustomChallenge(params: {
   }
   const nowMs = params.nowMs ?? Date.now();
   challenge.status = 'closed';
+  challenge.closedAt = challenge.closedAt ?? nowMs;
   challenge.hostLastActiveAt = nowMs;
   await saveCustomChallenge(challenge, nowMs);
   return { ok: true, challenge };
@@ -363,6 +486,7 @@ export async function recordHostCustomFinish(params: {
   timeMs: number;
   accuracyPct: number;
   keyLog: KeyLogEntry[];
+  dayKey?: string | undefined;
   nowMs?: number | undefined;
 }): Promise<CustomChallenge | null> {
   const challenge = await getCustomChallenge(params.challengeId);
@@ -370,6 +494,16 @@ export async function recordHostCustomFinish(params: {
     return null;
   }
   const nowMs = params.nowMs ?? Date.now();
+  const effectiveDayKey = params.dayKey ?? challenge.dayKey;
+  const wasAwaitingHost = challenge.status === 'awaiting-host';
+
+  if (wasAwaitingHost && !challenge.quotaCounted) {
+    const used = await readDailyChallengeUsedCount(challenge.hostUserId, effectiveDayKey);
+    if (used >= CUSTOM_CHALLENGE_DAILY_LIMIT) {
+      return null;
+    }
+  }
+
   const offsetsMs = extractOffsetsFromKeyLog(params.keyLog);
   const safeOffsets =
     offsetsMs.length === challenge.sequence.length
@@ -399,7 +533,7 @@ export async function recordHostCustomFinish(params: {
   challenge.hostTimeMs = params.timeMs;
   challenge.hostGhost = hostGhost;
   challenge.hostLastActiveAt = nowMs;
-  if (challenge.status === 'awaiting-host') {
+  if (wasAwaitingHost) {
     challenge.status = 'open';
   }
 
@@ -423,7 +557,24 @@ export async function recordHostCustomFinish(params: {
     challenge.entries.push(hostEntry);
   }
 
+  // Save first, then consume quota once and index under host's My Challenges.
   await saveCustomChallenge(challenge, nowMs);
+
+  if (!challenge.quotaCounted) {
+    const quotaRes = await consumeChallengeDailyQuotaOnce(challenge, effectiveDayKey);
+    if (!quotaRes.ok) {
+      challenge.status = 'awaiting-host';
+      await saveCustomChallenge(challenge, nowMs);
+      return null;
+    }
+    await saveCustomChallenge(challenge, nowMs);
+  }
+
+  await redis.zAdd(REDIS_KEYS.userChallengesMade(challenge.hostUserId), {
+    member: challenge.id,
+    score: challenge.createdAt,
+  });
+
   return challenge;
 }
 
@@ -446,6 +597,7 @@ export async function joinOrRequestCustomChallenge(params: {
     challenge.status === 'closed'
   ) {
     challenge.status = 'closed';
+    challenge.closedAt = challenge.closedAt ?? challenge.expiresAt ?? nowMs;
     await saveCustomChallenge(challenge, nowMs);
     return { ok: false, error: 'This custom challenge has closed or expired.' };
   }
@@ -457,6 +609,12 @@ export async function joinOrRequestCustomChallenge(params: {
   if (existing) {
     if (existing.status === 'declined') {
       return { ok: false, error: 'The host declined your join request.' };
+    }
+    if (existing.status === 'approved' && params.user.userId !== challenge.hostUserId) {
+      await redis.zAdd(REDIS_KEYS.userChallengesJoined(params.user.userId), {
+        member: challenge.id,
+        score: challenge.createdAt,
+      });
     }
     return { ok: true, challenge, status: existing.status };
   }
@@ -483,10 +641,17 @@ export async function joinOrRequestCustomChallenge(params: {
       challenge.liveStartedAt = nowMs;
     } else if (challenge.mode === 'ghost') {
       challenge.status = 'closed';
+      challenge.closedAt = nowMs;
     }
   }
 
   await saveCustomChallenge(challenge, nowMs);
+  if (nextStatus === 'approved' && params.user.userId !== challenge.hostUserId) {
+    await redis.zAdd(REDIS_KEYS.userChallengesJoined(params.user.userId), {
+      member: challenge.id,
+      score: challenge.createdAt,
+    });
+  }
   return { ok: true, challenge, status: nextStatus };
 }
 
@@ -520,6 +685,7 @@ export async function decideCustomChallengeParticipant(params: {
         challenge.liveStartedAt = nowMs;
       } else if (challenge.mode === 'ghost') {
         challenge.status = 'closed';
+        challenge.closedAt = nowMs;
       }
     }
   } else {
@@ -527,6 +693,12 @@ export async function decideCustomChallengeParticipant(params: {
   }
 
   await saveCustomChallenge(challenge, nowMs);
+  if (params.decision === 'approve' && params.targetUserId !== challenge.hostUserId) {
+    await redis.zAdd(REDIS_KEYS.userChallengesJoined(params.targetUserId), {
+      member: challenge.id,
+      score: challenge.createdAt,
+    });
+  }
   return { ok: true, challenge };
 }
 
@@ -607,5 +779,133 @@ export async function recordCustomChallengerFinish(params: {
   }
 
   await saveCustomChallenge(challenge, nowMs);
+  if (params.user.userId !== challenge.hostUserId) {
+    await redis.zAdd(REDIS_KEYS.userChallengesJoined(params.user.userId), {
+      member: challenge.id,
+      score: challenge.createdAt,
+    });
+  }
   return challenge;
+}
+
+export async function getMyChallenges(
+  userId: string,
+  nowMs: number = Date.now()
+): Promise<MyChallengesResponse> {
+  const madeKey = REDIS_KEYS.userChallengesMade(userId);
+  const joinedKey = REDIS_KEYS.userChallengesJoined(userId);
+
+  const [madeRows, joinedRows] = await Promise.all([
+    redis.zRange(madeKey, 0, 99, { by: 'rank', reverse: true }),
+    redis.zRange(joinedKey, 0, 99, { by: 'rank', reverse: true }),
+  ]);
+
+  const madeSet = new Set(madeRows.map((r) => r.member));
+  const joinedSet = new Set(joinedRows.map((r) => r.member));
+  const allIds = Array.from(new Set([...madeSet, ...joinedSet]));
+
+  const active: MyChallengeSummary[] = [];
+  const joined: MyChallengeSummary[] = [];
+  const finished: MyChallengeSummary[] = [];
+  const staleMadeIds: string[] = [];
+  const staleJoinedIds: string[] = [];
+
+  for (const id of allIds) {
+    const challenge = await getCustomChallenge(id);
+    if (!challenge) {
+      if (madeSet.has(id)) staleMadeIds.push(id);
+      if (joinedSet.has(id)) staleJoinedIds.push(id);
+      continue;
+    }
+
+    if (challenge.status === 'awaiting-host') {
+      continue;
+    }
+
+    await applyLiveHostAbsenceFallbackIfNeeded(challenge, nowMs);
+
+    const view = buildCustomChallengeView({
+      challenge,
+      viewerUserId: userId,
+      remainingDailyQuota: CUSTOM_CHALLENGE_DAILY_LIMIT,
+      nowMs,
+    });
+
+    const isHost = challenge.hostUserId === userId;
+    const participant = challenge.participants[userId];
+    if (!isHost && participant?.status !== 'approved') {
+      continue;
+    }
+
+    const completedEntries = view.standings.filter((e) => e.completed && e.bestTimeMs !== null);
+    const leader = completedEntries[0] ?? null;
+    const myIdx = completedEntries.findIndex((e) => e.userId === userId);
+    const myEntry = myIdx >= 0 ? completedEntries[myIdx] : null;
+    const isFinished = view.isExpired || challenge.status === 'closed';
+
+    const summary: MyChallengeSummary = {
+      challengeId: challenge.id,
+      joinCode: challenge.joinCode || generateChallengeJoinCode(challenge.id),
+      title: view.title,
+      ruleLabel: challenge.ruleLabel,
+      mode: challenge.mode,
+      status: challenge.status,
+      hostUserId: challenge.hostUserId,
+      hostUsername: challenge.hostUsername,
+      hostTimeMs: challenge.hostTimeMs,
+      postId: challenge.postId ?? null,
+      postUrl: challenge.postUrl ?? null,
+      createdAt: challenge.createdAt,
+      expiresAt: challenge.expiresAt,
+      closedAt: challenge.closedAt ?? (view.isExpired ? challenge.expiresAt : null),
+      timeLeftLabel: view.timeLeftLabel,
+      joinedCount: view.joinedCount,
+      playerLimit: challenge.playerLimit,
+      slotsLabel: view.slotsLabel,
+      leaderUsername: leader?.username ?? null,
+      leaderTimeMs: leader?.bestTimeMs ?? null,
+      winnerUsername: isFinished ? (leader?.username ?? null) : null,
+      winnerTimeMs: isFinished ? (leader?.bestTimeMs ?? null) : null,
+      myTimeMs: myEntry?.bestTimeMs ?? null,
+      myRank: myIdx >= 0 ? myIdx + 1 : null,
+      totalFinished: completedEntries.length,
+      isActive: !isFinished,
+      viewerIsHost: isHost,
+      topStandings: completedEntries.slice(0, 3).map((e, idx) => ({
+        rank: idx + 1,
+        username: e.username,
+        bestTimeMs: e.bestTimeMs,
+        completed: e.completed,
+        updatedAt: e.updatedAt,
+      })),
+    };
+
+    if (isFinished) {
+      finished.push(summary);
+    } else if (isHost) {
+      active.push(summary);
+    } else {
+      joined.push(summary);
+    }
+  }
+
+  if (staleMadeIds.length > 0) {
+    await redis.zRem(madeKey, staleMadeIds).catch(() => undefined);
+  }
+  if (staleJoinedIds.length > 0) {
+    await redis.zRem(joinedKey, staleJoinedIds).catch(() => undefined);
+  }
+
+  active.sort((a, b) => b.createdAt - a.createdAt);
+  joined.sort((a, b) => b.createdAt - a.createdAt);
+  finished.sort(
+    (a, b) =>
+      (b.closedAt ?? b.expiresAt ?? b.createdAt) - (a.closedAt ?? a.expiresAt ?? a.createdAt)
+  );
+
+  return {
+    active,
+    joined,
+    finished,
+  };
 }

@@ -50,6 +50,7 @@ type CupViewProps = {
   profile: PlayerProfile | null;
   loggedIn: boolean;
   postNumber: number;
+  todayPostUrl?: string | null | undefined;
   subredditName?: string | null | undefined;
   theme: ThemeMode;
   onRefresh: () => void;
@@ -253,6 +254,7 @@ export function CupView({
   profile,
   loggedIn,
   postNumber,
+  todayPostUrl,
   subredditName,
   theme,
   onRefresh,
@@ -877,6 +879,7 @@ export function CupView({
             subheadline: `u/${profile.username} won the Daily Cup`,
             stats: [{ label: 'Cup Wins', value: String((profile.cupWins ?? 0) || 1) }],
             shareText: `🏆 Won today's AtoZ Daily Cup (${cup.dayKey})!`,
+            postUrl: todayPostUrl,
             subredditName,
             richCardParams: {
               variant: 'cup',

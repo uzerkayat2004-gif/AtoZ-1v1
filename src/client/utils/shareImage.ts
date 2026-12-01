@@ -1,5 +1,6 @@
 import { navigateTo } from '@devvit/web/client';
 import { resolveFriendlyTimeZoneName } from '../../shared/calendar';
+import { isForbiddenShareUrl, sanitizeRedditPermalink } from '../../shared/shareLinks';
 import { renderShareCardBlob, type ShareCardParams } from '../engine/shareCard';
 
 export type ShareImageActionId = 'share' | 'download' | 'copy-image' | 'copy-text';
@@ -460,16 +461,28 @@ async function tryHostedUploadFallback(
   };
 }
 
+export function formatShareImageText(spec: ShareImageCardSpec): string {
+  const safePostUrl = sanitizeRedditPermalink(spec.postUrl, spec.subredditName);
+  const rawBase = isForbiddenShareUrl(spec.shareText)
+    ? spec.shareText.replace(/https?:\/\/\S*(?:devvit\.net|webview|\/r\/_\/s\/)\S*/gi, '').trim()
+    : spec.shareText.trim();
+  const withAppHint = /Best in the Reddit app/i.test(rawBase)
+    ? rawBase
+    : `${rawBase}\nBest in the Reddit app`;
+  if (safePostUrl && !withAppHint.includes(safePostUrl)) {
+    return `${withAppHint}\n${safePostUrl}`;
+  }
+  return withAppHint;
+}
+
 export async function runShareImageAction(
   action: ShareImageActionId,
   spec: ShareImageCardSpec,
   caps: ShareImageCapabilities
 ): Promise<ShareActionOutcome> {
+  const textWithLink = formatShareImageText(spec);
+
   if (action === 'copy-text') {
-    const textWithLink =
-      spec.postUrl && !spec.shareText.includes(spec.postUrl)
-        ? `${spec.shareText}\n${spec.postUrl}`
-        : spec.shareText;
     try {
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(textWithLink);
@@ -501,10 +514,7 @@ export async function runShareImageAction(
 
   if (action === 'share') {
     const file = new File([img.blob], img.filename, { type: 'image/png' });
-    const textWithLink =
-      spec.postUrl && !spec.shareText.includes(spec.postUrl)
-        ? `${spec.shareText}\n${spec.postUrl}`
-        : spec.shareText;
+    const safeUrl = sanitizeRedditPermalink(spec.postUrl, spec.subredditName);
     try {
       if (
         typeof navigator !== 'undefined' &&
@@ -516,6 +526,7 @@ export async function runShareImageAction(
           files: [file],
           title: `AtoZ 1v1 — ${spec.badge}`,
           text: textWithLink,
+          ...(safeUrl ? { url: safeUrl } : {}),
         });
         return { ok: true, toast: 'Opened share' };
       }

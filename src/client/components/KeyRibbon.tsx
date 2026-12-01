@@ -23,6 +23,7 @@ type KeyRibbonProps = {
   mirrored?: boolean | undefined;
   blackout?: boolean | undefined;
   hideActiveHighlight?: boolean | undefined;
+  showKeyGuide?: boolean | undefined;
   requireShift?: boolean | undefined;
   shiftActive?: boolean | undefined;
   onToggleShift?: (() => void) | undefined;
@@ -43,6 +44,7 @@ function PhoneQwertyKeyboard({
   mirrored = false,
   blackout = false,
   hideActiveHighlight = false,
+  showKeyGuide = false,
   customRows,
   onLetterPress,
 }: {
@@ -58,10 +60,12 @@ function PhoneQwertyKeyboard({
   mirrored?: boolean | undefined;
   blackout?: boolean | undefined;
   hideActiveHighlight?: boolean | undefined;
+  showKeyGuide?: boolean | undefined;
   customRows?: string[][] | undefined;
   onLetterPress?: ((letter: string) => void) | undefined;
 }) {
   const rows = customRows ?? getQwertyRowsForDisplay(mirrored);
+  const effectiveGuide = Boolean(showKeyGuide && !blackout && !hideActiveHighlight);
   const keyStates = computeQwertyKeyStates({
     sequence,
     cursor,
@@ -70,6 +74,7 @@ function PhoneQwertyKeyboard({
     stunned,
     wrongLetter,
     recentHitLetter,
+    showKeyGuide: effectiveGuide,
   });
 
   return (
@@ -92,14 +97,13 @@ function PhoneQwertyKeyboard({
             }}
           >
             {row.map((letter) => {
-              const suppressHints = blackout || hideActiveHighlight;
               const rawVisualState = keyStates.get(letter) ?? 'idle';
               const isWrong = rawVisualState === 'wrong';
               const isJustHit = rawVisualState === 'just-hit';
-              const isTarget = !suppressHints && rawVisualState === 'active';
-              const isDone = !suppressHints && rawVisualState === 'done';
+              const isTarget = effectiveGuide && rawVisualState === 'active';
+              const isDone = effectiveGuide && rawVisualState === 'done';
               const visualState =
-                suppressHints && !isWrong && !isJustHit ? 'idle' : rawVisualState;
+                !effectiveGuide && !isWrong && !isJustHit ? 'idle' : rawVisualState;
 
               let cls = 'phone-key';
               if (isWrong) cls = 'phone-key-wrong animate-key-shake';
@@ -161,6 +165,7 @@ export function KeyRibbon({
   mirrored = false,
   blackout = false,
   hideActiveHighlight = false,
+  showKeyGuide = false,
   requireShift = false,
   shiftActive = false,
   onToggleShift,
@@ -172,6 +177,7 @@ export function KeyRibbon({
   const active = phase !== 'finished';
   const running = phase === 'racing';
 
+  const effectiveGuide = Boolean(showKeyGuide && !blackout && !hideActiveHighlight);
   const spaceLabel =
     phase === 'ready' || phase === 'countdown'
       ? 'A → Z · QWERTY'
@@ -179,7 +185,9 @@ export function KeyRibbon({
         ? 'WRONG KEY · 0.25s'
         : hideActiveHighlight
           ? `FROM MEMORY · ${cursor}/${slice.total}`
-          : `RUN ${slice.currentRun}/${slice.totalRuns} · [${sequence[cursor] ?? 'Z'}] · ${cursor}/${slice.total}`;
+          : effectiveGuide
+            ? `RUN ${slice.currentRun}/${slice.totalRuns} · [${sequence[cursor] ?? 'Z'}] · ${cursor}/${slice.total}`
+            : `RUN ${slice.currentRun}/${slice.totalRuns} · ${cursor}/${slice.total}`;
 
   return (
     <div
@@ -242,6 +250,7 @@ export function KeyRibbon({
           mirrored={mirrored}
           blackout={blackout}
           hideActiveHighlight={hideActiveHighlight}
+          showKeyGuide={effectiveGuide}
           customRows={customRows}
           onLetterPress={onLetterPress}
         />
@@ -263,6 +272,7 @@ export function KeyRibbon({
           mirrored={mirrored}
           blackout={blackout}
           hideActiveHighlight={hideActiveHighlight}
+          showKeyGuide={effectiveGuide}
           customRows={customRows}
           shiftActive={shiftActive}
           onToggleShift={requireShift ? onToggleShift : undefined}

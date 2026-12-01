@@ -15,6 +15,7 @@ import { BOARD_CONFIG } from '../../shared/config';
 import { canReceiveCupChampionRewards } from '../../shared/cup';
 import { formatRankedUserFlair } from '../../shared/elo';
 import { ALPHABET } from '../../shared/sequences';
+import { buildRedditPostPermalink } from '../../shared/shareLinks';
 import { getTwistForDay } from '../../shared/twists';
 import type { KeyLogEntry } from '../../shared/types';
 import { REDIS_KEYS, fetchBoard, getOrCreateProfile, getProfile } from './redisStore';
@@ -729,8 +730,7 @@ export async function submitUserOnlyCustomChallengePost(params: {
       await post.delete?.().catch(() => undefined);
       return { postedAs: 'LINK_FALLBACK', postId: null, postUrl: null, authorName: null };
     }
-    const cleanId = post.id.replace(/^t3_/, '');
-    const postUrl = `https://www.reddit.com/r/${subredditName}/comments/${cleanId}/`;
+    const postUrl = buildRedditPostPermalink(subredditName, post.id);
     return { postedAs: 'USER', postId: post.id, postUrl, authorName: author };
   } catch (err) {
     console.warn('[customChallenge] User custom post unavailable; falling back to link:', err);

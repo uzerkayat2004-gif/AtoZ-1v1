@@ -37,9 +37,11 @@ type CareerViewProps = {
   rankedStanding: RankedStanding | null;
   soloStatus: SoloStatus;
   postNumber: number;
+  todayPostUrl?: string | null | undefined;
   subredditName?: string | null | undefined;
   theme: ThemeMode;
   onOpenCountryPicker: () => void;
+  onOpenMyChallenges?: (() => void) | undefined;
 };
 
 function EloHistorySvgChart({
@@ -178,9 +180,11 @@ export function CareerView({
   rankedStanding,
   soloStatus,
   postNumber,
+  todayPostUrl,
   subredditName,
   theme,
   onOpenCountryPicker,
+  onOpenMyChallenges,
 }: CareerViewProps) {
   const [copiedMsg, setCopiedMsg] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
@@ -743,11 +747,29 @@ export function CareerView({
             ],
             footerNote: `Day ${postNumber}`,
             shareText: `u/${profile.username} on AtoZ 1v1 · ${profile.rating} Elo (${tierInfo.label}) · ${profile.streak}d streak`,
+            postUrl: todayPostUrl,
             subredditName,
             richCardParams: buildCardParams(),
           }}
         />
       </div>
+
+      {onOpenMyChallenges && (
+        <button
+          type="button"
+          onClick={onOpenMyChallenges}
+          className="card flex w-full cursor-pointer items-center justify-between gap-3 rounded-2xl px-4 py-3.5 text-left transition hover:border-accent"
+          data-testid="career-my-challenges-btn"
+        >
+          <div className="min-w-0 space-y-0.5">
+            <div className="text-sm font-extrabold text-ink">My Challenges</div>
+            <div className="text-xs font-medium text-ink-2">
+              View Active, Joined, and Finished custom challenges &amp; standings
+            </div>
+          </div>
+          <span className="shrink-0 font-mono text-xs font-extrabold text-accent">Open →</span>
+        </button>
+      )}
 
       <ShareCardModal
         open={modalOpen}
@@ -763,6 +785,7 @@ export function CareerView({
           subheadline: `u/${profile.username} · ${tierInfo.label}`,
           stats: [{ label: 'Rating', value: `${profile.rating} Elo` }],
           shareText: `u/${profile.username} on AtoZ 1v1 · ${profile.rating} Elo`,
+          postUrl: todayPostUrl,
           subredditName,
           richCardParams: buildCardParams(),
         }}

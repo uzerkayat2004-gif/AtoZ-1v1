@@ -94,6 +94,7 @@ export type GameSettings = {
   voiceEnabled: boolean;
   captionsEnabled: boolean;
   audioOffsetMs: number;
+  practiceKeyGuide?: boolean | undefined;
 };
 
 /**
@@ -591,6 +592,7 @@ export type TwistFinishRequest = {
   falseStarted: boolean;
   timedOut?: boolean | undefined;
   deadAtLetter?: string | null | undefined;
+  practiceGuideUsed?: boolean | undefined;
 };
 
 export type TwistFinishResponse = {
@@ -712,6 +714,7 @@ export type TrollFinishRequest = {
   falseStarted: boolean;
   timedOut?: boolean | undefined;
   fakeGoPenaltyMs?: number | undefined;
+  practiceGuideUsed?: boolean | undefined;
 };
 
 export type TrollFinishResponse = {
@@ -817,6 +820,7 @@ export type CustomChallengeParticipant = {
 
 export type CustomChallenge = {
   id: string;
+  joinCode?: string | undefined;
   postId?: string | null | undefined;
   postUrl?: string | null | undefined;
   dayKey: string;
@@ -843,6 +847,8 @@ export type CustomChallenge = {
   approveJoiners: boolean;
   createdAt: number;
   expiresAt: number | null;
+  closedAt?: number | null | undefined;
+  quotaCounted?: boolean | undefined;
   status: 'awaiting-host' | 'open' | 'live-racing' | 'closed';
   hostTimeMs: number | null;
   hostGhost: GhostRun | null;
@@ -874,6 +880,49 @@ export type CustomChallengeView = {
   approvedParticipants: CustomChallengeParticipant[];
   standings: Array<CustomChallengeEntry & { rank: number }>;
   remainingDailyQuota: number;
+};
+
+export type MyChallengeSummary = {
+  challengeId: string;
+  joinCode: string;
+  title: string;
+  ruleLabel: string;
+  mode: CustomChallengeMode;
+  status: CustomChallenge['status'];
+  hostUserId: string;
+  hostUsername: string;
+  hostTimeMs: number | null;
+  postId: string | null;
+  postUrl: string | null;
+  createdAt: number;
+  expiresAt: number | null;
+  closedAt: number | null;
+  timeLeftLabel: string;
+  joinedCount: number;
+  playerLimit: CustomChallengeLimit;
+  slotsLabel: string;
+  leaderUsername: string | null;
+  leaderTimeMs: number | null;
+  winnerUsername: string | null;
+  winnerTimeMs: number | null;
+  myTimeMs: number | null;
+  myRank: number | null;
+  totalFinished: number;
+  isActive: boolean;
+  viewerIsHost: boolean;
+  topStandings: Array<{
+    rank: number;
+    username: string;
+    bestTimeMs: number | null;
+    completed: boolean;
+    updatedAt: number;
+  }>;
+};
+
+export type MyChallengesResponse = {
+  active: MyChallengeSummary[];
+  joined: MyChallengeSummary[];
+  finished: MyChallengeSummary[];
 };
 
 export type VoiceSessionState = {
@@ -950,6 +999,7 @@ export type SoloFinishRequest = {
   mistakes: number;
   falseStarted: boolean;
   timedOut?: boolean | undefined;
+  practiceGuideUsed?: boolean | undefined;
 };
 
 export type SoloFinishResponse = {
