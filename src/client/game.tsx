@@ -1283,6 +1283,7 @@ export function App() {
 
         {screen.kind === 'my-challenges' && (
           <MyChallengesView
+            loggedIn={Boolean(init.profile)}
             subredditName={init.subredditName}
             todayPostUrl={init.todayPostUrl}
             musicEnabled={settings.musicEnabled}
@@ -1290,7 +1291,10 @@ export function App() {
             soundMuted={settings.masterMuted}
             onToggleSound={toggleSound}
             onOpenChallenge={(challengeId) => void handleOpenChallengeFromMyList(challengeId)}
-            onCreateNew={openCustomChallengeCreator}
+            onCreateNew={() =>
+              init.profile ? openCustomChallengeCreator() : handleRequireLogin()
+            }
+            onRequireLogin={handleRequireLogin}
             onBack={() => {
               setScreen({ kind: 'home' });
               void refreshInit();

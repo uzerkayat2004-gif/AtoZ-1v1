@@ -1114,19 +1114,31 @@ export function HomeView({
 
         {/* TAB 2: 1v1 VS STAGE */}
         {activeTab === '1v1' && (
-          <div className="m-auto flex w-full max-w-4xl flex-col items-center space-y-6 py-4 text-center">
-            <button
-              type="button"
-              onClick={() => switchTab('modes')}
-              className="subtile inline-flex cursor-pointer items-center gap-2 rounded-full px-4 py-1.5 text-xs font-bold text-ink transition hover:border-accent"
-            >
-              <Swords className="h-3.5 w-3.5 text-accent" />
-              <span>Ranked 1v1 · Best of 3</span>
-              <span className="text-accent">Modes →</span>
-            </button>
+          <div className="m-auto flex w-full max-w-4xl flex-col items-center space-y-4 py-2 text-center sm:space-y-5 sm:py-4">
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => switchTab('modes')}
+                className="subtile inline-flex cursor-pointer items-center gap-2 rounded-full px-3.5 py-1.5 text-xs font-bold text-ink transition hover:border-accent"
+              >
+                <Swords className="h-3.5 w-3.5 text-accent" />
+                <span>Ranked 1v1 · Best of 3</span>
+                <span className="text-accent">Modes →</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onOpenMyChallenges}
+                className="subtile inline-flex cursor-pointer items-center gap-1.5 rounded-full border-accent/40 px-3.5 py-1.5 text-xs font-extrabold text-accent transition hover:border-accent"
+                data-testid="1v1-top-my-challenges-btn"
+              >
+                <Trophy className="h-3.5 w-3.5" />
+                <span>My Challenges →</span>
+              </button>
+            </div>
 
             <div className="glass-bezel w-full">
-              <div className="glass-chamber dot-matrix grid grid-cols-1 items-center gap-6 p-6 sm:grid-cols-[1fr_auto_1fr] sm:p-9">
+              <div className="glass-chamber dot-matrix grid grid-cols-1 items-center gap-4 p-4 sm:grid-cols-[1fr_auto_1fr] sm:gap-6 sm:p-7">
                 {/* Player Pod */}
                 <div className="flex flex-col items-center">
                   <div className="relative">
@@ -1219,7 +1231,7 @@ export function HomeView({
 
               <button
                 type="button"
-                onClick={loggedIn ? onOpenMyChallenges : onRequireLogin}
+                onClick={onOpenMyChallenges}
                 className="card flex w-full cursor-pointer items-center justify-between gap-3 rounded-2xl px-4 py-3 text-left transition hover:border-accent"
                 data-testid="open-my-challenges-btn"
               >
@@ -1351,6 +1363,26 @@ export function HomeView({
                       </div>
                       <p className="mt-1 text-xs font-medium text-ink-2">
                         Custom rules, player limit &amp; approval · 3 posts/day
+                      </p>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={onOpenMyChallenges}
+                    className="card group flex cursor-pointer flex-col items-start justify-between gap-5 rounded-2xl p-5 text-left transition hover:-translate-y-0.5 hover:border-accent"
+                    data-testid="modes-my-challenges-btn"
+                  >
+                    <span className="subtile flex h-10 w-10 items-center justify-center rounded-xl text-accent">
+                      <Trophy className="h-5 w-5" />
+                    </span>
+                    <div className="w-full">
+                      <div className="flex items-center justify-between">
+                        <span className="text-base font-extrabold text-ink">My Challenges</span>
+                        <ArrowRight className="h-4 w-4 text-ink-2 transition group-hover:translate-x-1" />
+                      </div>
+                      <p className="mt-1 text-xs font-medium text-ink-2">
+                        Active, Joined, and Finished custom challenges &amp; standings
                       </p>
                     </div>
                   </button>
@@ -1522,7 +1554,22 @@ export function HomeView({
               onOpenMyChallenges={onOpenMyChallenges}
             />
           ) : (
-            <div className="mx-auto max-w-md py-10 text-center">
+            <div className="mx-auto max-w-md space-y-3 py-6 text-center">
+              <button
+                type="button"
+                onClick={onOpenMyChallenges}
+                className="card flex w-full cursor-pointer items-center justify-between gap-3 rounded-2xl px-4 py-3.5 text-left transition hover:border-accent"
+                data-testid="career-my-challenges-btn"
+              >
+                <div className="min-w-0 space-y-0.5">
+                  <div className="text-sm font-extrabold text-ink">My Challenges</div>
+                  <div className="text-xs font-medium text-ink-2">
+                    View Active, Joined, and Finished custom challenges &amp; standings
+                  </div>
+                </div>
+                <span className="shrink-0 font-mono text-xs font-extrabold text-accent">Open →</span>
+              </button>
+
               <div className="card space-y-4 rounded-3xl p-6">
                 <h2 className="text-lg font-extrabold text-ink">Log in to view your Career</h2>
                 <p className="text-xs text-ink-2">

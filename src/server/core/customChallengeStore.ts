@@ -1,4 +1,4 @@
-import { redis } from '@devvit/web/server';
+import { context, reddit, redis } from '@devvit/web/server';
 import {
   CUSTOM_CHALLENGE_DAILY_LIMIT,
   CUSTOM_CHALLENGE_LIVE_HOST_TIMEOUT_MS,
@@ -10,6 +10,7 @@ import {
 import { buildBotGhostOffsets, extractOffsetsFromKeyLog } from '../../shared/ghosts';
 import { PAR_MS } from '../../shared/par';
 import {
+  buildRedditPostPermalink,
   generateChallengeJoinCode,
   isValidChallengeJoinCode,
   normalizeChallengeJoinCode,
@@ -320,6 +321,52 @@ export async function getCustomChallengeByJoinCode(code: string): Promise<Custom
   return getCustomChallenge(challengeId);
 }
 
+export async function indexChallengeForParticipants(challenge: CustomChallenge): Promise<void> {
+  if (
+    challenge.status === 'awaiting-host' &&
+    challenge.hostTimeMs === null &&
+    challenge.entries.length === 0
+  ) {
+    return;
+  }
+
+  const score = Number.isFinite(challenge.createdAt) ? challenge.createdAt : Date.now();
+  const ops: Promise<unknown>[] = [
+    redis.zAdd(REDIS_KEYS.allCustomChallenges, { member: challenge.id, score }),
+    redis.zAdd(REDIS_KEYS.userChallengesMade(challenge.hostUserId), {
+      member: challenge.id,
+      score,
+    }),
+  ];
+
+  const joinedUserIds = new Set<string>();
+  for (const participant of Object.values(challenge.participants ?? {})) {
+    if (
+      participant?.userId &&
+      participant.userId !== challenge.hostUserId &&
+      participant.status === 'approved'
+    ) {
+      joinedUserIds.add(participant.userId);
+    }
+  }
+  for (const entry of challenge.entries ?? []) {
+    if (entry?.userId && entry.userId !== challenge.hostUserId) {
+      joinedUserIds.add(entry.userId);
+    }
+  }
+
+  for (const uid of joinedUserIds) {
+    ops.push(
+      redis.zAdd(REDIS_KEYS.userChallengesJoined(uid), {
+        member: challenge.id,
+        score,
+      })
+    );
+  }
+
+  await Promise.all(ops);
+}
+
 export async function saveCustomChallenge(
   challenge: CustomChallenge,
   nowMs: number = Date.now()
@@ -344,6 +391,7 @@ export async function saveCustomChallenge(
     );
   }
   await Promise.all(ops);
+  await indexChallengeForParticipants(challenge).catch(() => undefined);
 }
 
 async function applyLiveHostAbsenceFallbackIfNeeded(
@@ -382,6 +430,7 @@ export async function getCustomChallengeView(params: {
     await saveCustomChallenge(challenge, nowMs);
   } else {
     await applyLiveHostAbsenceFallbackIfNeeded(challenge, nowMs);
+    await indexChallengeForParticipants(challenge).catch(() => undefined);
   }
   const quota = params.viewerUserId
     ? await getRemainingCustomChallengeQuota(params.viewerUserId, params.dayKey)
@@ -788,10 +837,191 @@ export async function recordCustomChallengerFinish(params: {
   return challenge;
 }
 
+async function extractChallengeIdFromPost(post: {
+  id: string;
+  getPostData?: (() => Promise<Record<string, unknown> | undefined>) | undefined;
+}): Promise<string | null> {
+  const barePostId = post.id.replace(/^t3_/, '');
+  const mapped =
+    (await redis.get(REDIS_KEYS.postCustomChallenge(post.id))) ??
+    (barePostId !== post.id ? await redis.get(REDIS_KEYS.postCustomChallenge(barePostId)) : null);
+  if (mapped) return mapped;
+
+  if (typeof post.getPostData === 'function') {
+    try {
+      const pd = await post.getPostData();
+      if (pd && typeof pd['customChallengeId'] === 'string' && pd['customChallengeId'].trim()) {
+        return pd['customChallengeId'].trim();
+      }
+    } catch {
+      // Ignore postData lookup failures on non-app posts
+    }
+  }
+  return null;
+}
+
+/**
+ * One-time non-destructive backfill that rebuilds `custom:made:{userId}` and
+ * `custom:joined:{userId}` from existing pre-v0.0.18 `custom:challenge:{id}` records
+ * discovered via `custom:all`, subreddit posts (`post:{postId}:customChallengeId` & postData),
+ * and user posts. Never deletes any challenge or user data.
+ */
+export async function backfillLegacyCustomChallenges(options?: {
+  subredditName?: string | undefined;
+  userId?: string | undefined;
+  username?: string | undefined;
+  seedChallengeIds?: readonly string[] | undefined;
+  force?: boolean | undefined;
+  nowMs?: number | undefined;
+}): Promise<{ scanned: number; indexed: number; alreadyRan: boolean }> {
+  const nowMs = options?.nowMs ?? Date.now();
+  const force = Boolean(options?.force);
+  const sub = options?.subredditName?.trim() || context.subredditName?.trim() || '';
+  const userId = options?.userId?.trim() || '';
+  const username = options?.username?.trim() || '';
+  const seedIds = options?.seedChallengeIds ?? [];
+
+  const [globalDone, userDone] = await Promise.all([
+    redis.get(REDIS_KEYS.customChallengesBackfillDone),
+    userId ? redis.get(REDIS_KEYS.customChallengesUserBackfillDone(userId)) : Promise.resolve('1'),
+  ]);
+
+  if (!force && Boolean(globalDone) && (!userId || Boolean(userDone)) && seedIds.length === 0) {
+    return { scanned: 0, indexed: 0, alreadyRan: true };
+  }
+
+  const candidatePostByChallengeId = new Map<string, string | null>();
+  for (const id of seedIds) {
+    if (id && id.trim()) candidatePostByChallengeId.set(id.trim(), null);
+  }
+
+  // 1. Include any already-indexed IDs from global custom:all
+  try {
+    const knownRows = await redis.zRange(REDIS_KEYS.allCustomChallenges, 0, -1, { by: 'rank' });
+    for (const row of knownRows) {
+      if (row.member && !candidatePostByChallengeId.has(row.member)) {
+        candidatePostByChallengeId.set(row.member, null);
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  let globalScanSucceeded = Boolean(globalDone);
+  let userScanSucceeded = Boolean(userDone);
+
+  // 2. Scan recent subreddit posts to discover pre-v0.0.18 challenge posts
+  if ((!globalDone || force) && sub) {
+    try {
+      const listing = reddit.getNewPosts?.({ subredditName: sub, limit: 100 });
+      const posts = listing ? await listing.all() : [];
+      for (const post of posts) {
+        if (!post?.id) continue;
+        const challengeId = await extractChallengeIdFromPost(post);
+        if (challengeId) {
+          candidatePostByChallengeId.set(challengeId, post.id);
+        }
+      }
+      globalScanSucceeded = true;
+    } catch {
+      // Leave globalScanSucceeded false so a later call can retry safely
+    }
+  }
+
+  // 3. Scan the requesting user's recent posts (covers cases where subreddit has >100 posts)
+  if (userId && username && (!userDone || force)) {
+    try {
+      const listing = reddit.getPostsByUser?.({ username, limit: 100 });
+      const posts = listing ? await listing.all() : [];
+      for (const post of posts) {
+        if (!post?.id) continue;
+        if (
+          sub &&
+          'subredditName' in post &&
+          typeof post.subredditName === 'string' &&
+          post.subredditName.toLowerCase() !== sub.toLowerCase()
+        ) {
+          continue;
+        }
+        const challengeId = await extractChallengeIdFromPost(post);
+        if (challengeId) {
+          candidatePostByChallengeId.set(challengeId, post.id);
+        }
+      }
+      userScanSucceeded = true;
+    } catch {
+      // Leave userScanSucceeded false so a later call can retry safely
+    }
+  }
+
+  let indexed = 0;
+  for (const [challengeId, discoveredPostId] of candidatePostByChallengeId.entries()) {
+    const challenge = await getCustomChallenge(challengeId);
+    if (!challenge) continue;
+
+    // Non-destructively backfill missing postId/postUrl/joinCode mappings if discovered
+    let needsMetadataSave = false;
+    if (discoveredPostId && !challenge.postId) {
+      challenge.postId = discoveredPostId;
+      needsMetadataSave = true;
+    }
+    if (discoveredPostId && !challenge.postUrl && sub) {
+      challenge.postUrl = buildRedditPostPermalink(sub, discoveredPostId);
+      needsMetadataSave = true;
+    }
+
+    if (needsMetadataSave) {
+      await saveCustomChallenge(challenge, nowMs);
+    } else {
+      await indexChallengeForParticipants(challenge);
+      // Ensure joinCode lookup exists for pre-v0.0.18 challenges without mutating the record
+      const code = challenge.joinCode || generateChallengeJoinCode(challenge.id);
+      const codeKey = REDIS_KEYS.customJoinCode(code);
+      const existingCodeTarget = await redis.get(codeKey);
+      if (!existingCodeTarget) {
+        const ttlSec = computeChallengeTtlSec(challenge, nowMs);
+        await redis
+          .set(codeKey, challenge.id, { expiration: new Date(nowMs + ttlSec * 1000) })
+          .catch(() => undefined);
+      }
+    }
+    indexed++;
+  }
+
+  const markerOps: Promise<unknown>[] = [];
+  if (globalScanSucceeded && (!globalDone || force)) {
+    markerOps.push(redis.set(REDIS_KEYS.customChallengesBackfillDone, String(nowMs)));
+  }
+  if (userId && userScanSucceeded && (!userDone || force)) {
+    markerOps.push(redis.set(REDIS_KEYS.customChallengesUserBackfillDone(userId), String(nowMs)));
+  }
+  if (markerOps.length > 0) {
+    await Promise.all(markerOps);
+  }
+
+  return {
+    scanned: candidatePostByChallengeId.size,
+    indexed,
+    alreadyRan: false,
+  };
+}
+
 export async function getMyChallenges(
   userId: string,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  options?: {
+    subredditName?: string | undefined;
+    username?: string | undefined;
+  }
 ): Promise<MyChallengesResponse> {
+  // Run safe one-time backfill for legacy pre-v0.0.18 challenges before reading user indexes
+  await backfillLegacyCustomChallenges({
+    subredditName: options?.subredditName ?? context.subredditName,
+    userId,
+    username: options?.username,
+    nowMs,
+  }).catch(() => undefined);
+
   const madeKey = REDIS_KEYS.userChallengesMade(userId);
   const joinedKey = REDIS_KEYS.userChallengesJoined(userId);
 

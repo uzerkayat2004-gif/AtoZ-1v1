@@ -8,6 +8,7 @@ import {
   Ghost,
   History,
   Loader2,
+  LogIn,
   Plus,
   Radio,
   RefreshCw,
@@ -26,6 +27,7 @@ import { TopAudioControls } from './TopAudioControls';
 type MyChallengesTab = 'active' | 'joined' | 'finished';
 
 type MyChallengesViewProps = {
+  loggedIn?: boolean | undefined;
   subredditName?: string | null | undefined;
   todayPostUrl?: string | null | undefined;
   musicEnabled?: boolean | undefined;
@@ -34,6 +36,7 @@ type MyChallengesViewProps = {
   onToggleSound?: (() => void) | undefined;
   onOpenChallenge: (challengeId: string) => void;
   onCreateNew: () => void;
+  onRequireLogin?: (() => void) | undefined;
   onBack: () => void;
 };
 
@@ -94,6 +97,7 @@ async function shareChallengeSummary(
 }
 
 export function MyChallengesView({
+  loggedIn = true,
   subredditName,
   todayPostUrl,
   musicEnabled = false,
@@ -102,16 +106,23 @@ export function MyChallengesView({
   onToggleSound,
   onOpenChallenge,
   onCreateNew,
+  onRequireLogin,
   onBack,
 }: MyChallengesViewProps) {
   const [tab, setTab] = useState<MyChallengesTab>('active');
   const [data, setData] = useState<MyChallengesResponse | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(loggedIn);
   const [error, setError] = useState<string | null>(null);
   const [closingId, setClosingId] = useState<string | null>(null);
   const [openingId, setOpeningId] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
+    if (!loggedIn) {
+      setData({ active: [], joined: [], finished: [] });
+      setLoading(false);
+      setError(null);
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
@@ -122,7 +133,7 @@ export function MyChallengesView({
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [loggedIn]);
 
   useEffect(() => {
     let active = true;
@@ -257,8 +268,29 @@ export function MyChallengesView({
         })}
       </div>
 
-      {/* Loading / Error / Empty / List */}
-      {loading && !data ? (
+      {/* Loading / Logged-out / Error / Empty / List */}
+      {!loggedIn ? (
+        <div
+          className="card space-y-3 rounded-2xl p-6 text-center"
+          data-testid="my-challenges-empty-guest"
+        >
+          <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-xl bg-accent/12 text-accent">
+            <Swords className="h-5 w-5" />
+          </div>
+          <div className="space-y-1">
+            <div className="text-sm font-extrabold text-ink">No challenges yet</div>
+            <p className="text-xs text-ink-2">
+              Log in to Reddit to view challenges you made or joined, or to create a new one.
+            </p>
+          </div>
+          {onRequireLogin && (
+            <button type="button" onClick={onRequireLogin} className="btn btn-primary btn-sm">
+              <LogIn className="h-3.5 w-3.5" />
+              Log in
+            </button>
+          )}
+        </div>
+      ) : loading && !data ? (
         <div className="card flex flex-col items-center justify-center gap-2 rounded-2xl p-8 text-center">
           <Loader2 className="h-5 w-5 animate-spin text-accent" />
           <div className="text-xs font-bold text-ink-2">Loading your challenges...</div>
@@ -286,11 +318,13 @@ export function MyChallengesView({
           </div>
           <div className="space-y-1">
             <div className="text-sm font-extrabold text-ink">
-              {tab === 'active'
-                ? 'No active challenges yet'
-                : tab === 'joined'
-                  ? 'No joined challenges right now'
-                  : 'No finished challenges yet'}
+              {activeList.length + joinedList.length + finishedList.length === 0
+                ? 'No challenges yet'
+                : tab === 'active'
+                  ? 'No active challenges yet'
+                  : tab === 'joined'
+                    ? 'No joined challenges yet'
+                    : 'No finished challenges yet'}
             </div>
             <p className="text-xs text-ink-2">
               {tab === 'active'
@@ -300,12 +334,34 @@ export function MyChallengesView({
                   : 'Ended or closed challenges stay here with final standings for 30 days.'}
             </p>
           </div>
-          {tab === 'active' && (
-            <button type="button" onClick={onCreateNew} className="btn btn-primary btn-sm">
-              <Plus className="h-3.5 w-3.5" />
-              Challenge Anyone
-            </button>
-          )}
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {tab === 'active' && (
+              <button type="button" onClick={onCreateNew} className="btn btn-primary btn-sm">
+                <Plus className="h-3.5 w-3.5" />
+                Challenge Anyone
+              </button>
+            )}
+            {tab !== 'finished' && finishedList.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setTab('finished')}
+                className="btn btn-secondary btn-sm"
+                data-testid="my-challenges-jump-finished"
+              >
+                View {finishedList.length} Finished →
+              </button>
+            )}
+            {tab !== 'joined' && joinedList.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setTab('joined')}
+                className="btn btn-secondary btn-sm"
+                data-testid="my-challenges-jump-joined"
+              >
+                View {joinedList.length} Joined →
+              </button>
+            )}
+          </div>
         </div>
       ) : (
         <div className="space-y-2.5" data-testid={`my-challenges-list-${tab}`}>

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Flag, Moon, Play, Sun, Volume2, VolumeX, X } from 'lucide-react';
+import { APP_VERSION } from '../../shared/config';
 import { getCountryByCode } from '../../shared/countries';
 import type {
   AudioProfile,
@@ -358,6 +359,13 @@ export function SettingsModal({
                 />
               )}
             </div>
+          </div>
+
+          <div
+            className="border-t border-line pt-2 text-center font-mono text-[10px] font-bold text-ink-3"
+            data-testid="app-version-label"
+          >
+            AtoZ 1v1 · v{APP_VERSION}
           </div>
         </div>
       </div>

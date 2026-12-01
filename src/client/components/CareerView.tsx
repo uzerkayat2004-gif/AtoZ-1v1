@@ -444,6 +444,29 @@ export function CareerView({
         </div>
       </div>
 
+      {/* 1b. Always-visible My Challenges entry right below the Career header */}
+      {onOpenMyChallenges && (
+        <button
+          type="button"
+          onClick={onOpenMyChallenges}
+          className="card flex w-full cursor-pointer items-center justify-between gap-3 rounded-2xl border-accent/35 px-4 py-3.5 text-left transition hover:border-accent"
+          data-testid="career-my-challenges-btn"
+        >
+          <div className="flex min-w-0 items-center gap-3">
+            <span className="subtile flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-accent">
+              <Trophy className="h-4 w-4" />
+            </span>
+            <div className="min-w-0 space-y-0.5">
+              <div className="text-sm font-extrabold text-ink">My Challenges</div>
+              <div className="text-xs font-medium text-ink-2">
+                View Active, Joined, and Finished custom challenges &amp; standings
+              </div>
+            </div>
+          </div>
+          <span className="shrink-0 font-mono text-xs font-extrabold text-accent">Open →</span>
+        </button>
+      )}
+
       {/* 2. 14-Day Elo Trend Graph */}
       <div className="card space-y-2.5 rounded-3xl p-4 sm:p-5" data-testid="career-elo-graph">
         <div className="flex items-center justify-between gap-2">
@@ -753,23 +776,6 @@ export function CareerView({
           }}
         />
       </div>
-
-      {onOpenMyChallenges && (
-        <button
-          type="button"
-          onClick={onOpenMyChallenges}
-          className="card flex w-full cursor-pointer items-center justify-between gap-3 rounded-2xl px-4 py-3.5 text-left transition hover:border-accent"
-          data-testid="career-my-challenges-btn"
-        >
-          <div className="min-w-0 space-y-0.5">
-            <div className="text-sm font-extrabold text-ink">My Challenges</div>
-            <div className="text-xs font-medium text-ink-2">
-              View Active, Joined, and Finished custom challenges &amp; standings
-            </div>
-          </div>
-          <span className="shrink-0 font-mono text-xs font-extrabold text-accent">Open →</span>
-        </button>
-      )}
 
       <ShareCardModal
         open={modalOpen}

@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { media, realtime, redis } from '@devvit/web/server';
+import { context, media, realtime, redis } from '@devvit/web/server';
 import { getUtcDayKey, getYesterdayDayKey, isValidDayKey } from '../../shared/calendar';
 import { ELO_CONFIG, getUserRealtimeChannel } from '../../shared/config';
 import {
@@ -484,7 +484,10 @@ v14Routes.get('/custom/by-code', async (c) => {
 v14Routes.get('/custom/my', async (c) => {
   const player = await resolveCurrentRedditPlayer();
   if (!player) return c.json({ error: 'Log in required.' }, 401);
-  const payload = await getMyChallenges(player.userId);
+  const payload = await getMyChallenges(player.userId, Date.now(), {
+    subredditName: context.subredditName,
+    username: player.username,
+  });
   return c.json(payload, 200);
 });
 
