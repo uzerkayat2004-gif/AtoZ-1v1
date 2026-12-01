@@ -70,6 +70,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   masterMuted: false,
   voiceEnabled: true,
   captionsEnabled: true,
+  audioOffsetMs: 0,
 };
 
 function detectDefaultSettings(): GameSettings {
@@ -127,8 +128,10 @@ export function useUiPrefs() {
       masterMuted: settings.masterMuted,
       voiceEnabled: settings.voiceEnabled,
       captionsEnabled: settings.captionsEnabled,
+      audioOffsetMs: settings.audioOffsetMs,
     });
   }, [
+    settings.audioOffsetMs,
     settings.captionsEnabled,
     settings.masterMuted,
     settings.musicEnabled,

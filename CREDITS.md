@@ -3,15 +3,16 @@
 All sound effects and music jingles in `D:\atoz-1v1\public\audio` are original procedural syntheses authored for AtoZ 1v1 (zero third-party ripped audio or copyrighted samples).
 
 ## Sound Effects (`public/audio/sfx/`)
-Generated locally via Node DSP synthesis (`scripts/generate-audio.mjs`) and encoded with `ffmpeg` (`libmp3lame`, mono 48kHz, leading silence trimmed to 0ms):
+Generated locally via Node DSP synthesis (`scripts/generate-audio.mjs`) and encoded with `ffmpeg` (`libmp3lame`, mono 48kHz, leading and trailing silence trimmed to <= 10ms):
 - `key_correct_1.mp3`, `key_correct_2.mp3`, `key_correct_3.mp3` — short mechanical switch click variations (<50ms)
 - `key_wrong.mp3` — low buzz error feedback
 - `combo_tick.mp3` — pitch-scaled combo streak blip
-- `countdown.mp3` & `countdown_go.mp3` — cartoon countdown bloops & GO boing
+- `countdown.mp3` & `countdown_go.mp3` — frame-aligned countdown bloops & GO boing
 - `tick_last5.mp3` — final 5-second limit clock tick
 - `finish.mp3` — race completion chime
 - `elo_up.mp3` & `elo_down.mp3` — rating delta cues
 - `rank_up.mp3` & `rank_down.mp3` — tier promotion fanfare & demotion slide-whistle
+- `crowd_cheer.mp3` — original procedural stadium crowd cheer & triumph chord for Daily Cup Winner Trophy Ceremony
 
 ## Music Jingles & Lobby Loop (`public/audio/music/`)
 Synthesized locally via `scripts/generate-audio.mjs` (original procedural Node DSP, zero third-party samples) and encoded with `ffmpeg` (`libmp3lame`, mono 48kHz, 112kbps):
@@ -20,5 +21,5 @@ Synthesized locally via `scripts/generate-audio.mjs` (original procedural Node D
 - `lose.mp3` (~2.4s) — original playful brass slide "wah wah wahhh"
 - `pb.mp3` (~2.0s) — original sparkling arpeggio fanfare
 
-## Voice Lines (`public/audio/voice/`)
-Generated via `scripts/generate-voice.mjs` using Deepgram's latest **Flux TTS (`v2`, `/v2/speak`)** multi-voice male & female English cast (`flux-cole-en`, `flux-wade-en`, `flux-kit-en`, `flux-cliff-en`, `flux-rufus-en`, `flux-brooke-en`, `flux-heather-en`, `flux-meghan-en`, `flux-maeve-en`, `flux-hannah-en`, `flux-gemma-en`) at **0.9x speed** (`speed=0.9` or pitch-preserved `ffmpeg atempo=0.9`), plus optional countdown announcer clips (`5, 4, 3, 2, 1, Go!`), encoded from 48kHz linear16 WAV via `ffmpeg` (`silenceremove` + `-16 LUFS` loudnorm) to mono 64kbps `.mp3`.
+## Voice Lines (`public/audio/voice/cast/`)
+Generated via `scripts/generate-voice.mjs` using Deepgram **Flux TTS (`v2`, `/v2/speak`)** across 8 named characters (4 male, 4 female: Kai `flux-cole-en`, Vex `flux-brooke-en`, Rex `flux-cliff-en`, Jade `flux-maeve-en`, Koa `flux-drew-en`, Sunny `flux-meghan-en`, AURA-9 `flux-brittany-en`, The Gremlin `flux-wade-en`) at natural speed (`0.95–1.05x`), individually trimmed to <= 10ms leading/trailing silence (`ffmpeg silenceremove` at -45dB) and normalized (`loudnorm=I=-16:TP=-1.5:LRA=11`) before packing into 8 mono audio sprite MP3s with exact millisecond offsets in `manifest.json`.

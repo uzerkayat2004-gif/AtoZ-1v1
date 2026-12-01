@@ -1134,3 +1134,216 @@ export function resolvePlayoffBracketStep(params: {
 
   return { playoffMatches: next, champion };
 }
+
+export type CupSimpleStatusChip = 'SIGN-UPS OPEN' | 'LIVE NOW' | 'FINISHED';
+
+export function getCupSimpleStatusChip(cup: {
+  phase: CupPhase;
+  champion: CupParticipant | null;
+}): CupSimpleStatusChip {
+  if (cup.phase === 'finished' || cup.champion) return 'FINISHED';
+  if (cup.phase === 'joining') return 'SIGN-UPS OPEN';
+  return 'LIVE NOW';
+}
+
+const STAGE_DEPTH: Record<string, { rank: number; label: string }> = {
+  final: { rank: 5, label: 'Grand Final' },
+  semis: { rank: 4, label: 'Semifinals' },
+  quarters: { rank: 3, label: 'Quarterfinals' },
+  r16: { rank: 2, label: 'Round of 16' },
+  'group-decider': { rank: 1, label: 'Groups (Decider)' },
+  'group-winners': { rank: 1, label: 'Groups' },
+  'group-elim': { rank: 1, label: 'Groups' },
+  'group-opening': { rank: 1, label: 'Groups' },
+};
+
+export function findBestHumanInCup(cup: {
+  groups: readonly CupGroup[];
+  playoffMatches: readonly CupMatch[];
+  entrants?: readonly CupParticipant[] | undefined;
+  champion: CupParticipant | null;
+}): { username: string; userId: string; stage: string } | null {
+  if (cup.champion && !cup.champion.isBot) {
+    return {
+      username: cup.champion.username,
+      userId: cup.champion.userId,
+      stage: 'Champion',
+    };
+  }
+
+  let best: { username: string; userId: string; stage: string; depth: number } | null = null;
+  const consider = (p: CupParticipant | null, roundKind: string) => {
+    if (!p || p.isBot) return;
+    const info = STAGE_DEPTH[roundKind] ?? { rank: 1, label: 'Groups' };
+    if (!best || info.rank > best.depth) {
+      best = { username: p.username, userId: p.userId, stage: info.label, depth: info.rank };
+    }
+  };
+
+  for (const m of cup.playoffMatches) {
+    consider(m.p1, m.roundKind);
+    consider(m.p2, m.roundKind);
+  }
+  for (const g of cup.groups) {
+    for (const m of g.matches) {
+      consider(m.p1, m.roundKind);
+      consider(m.p2, m.roundKind);
+    }
+    for (const p of g.participants) {
+      consider(p, 'group-opening');
+    }
+  }
+  if (!best && cup.entrants) {
+    const firstHuman = cup.entrants.find((e) => !e.isBot);
+    if (firstHuman) {
+      return { username: firstHuman.username, userId: firstHuman.userId, stage: 'Sign-ups' };
+    }
+  }
+  if (!best) return null;
+  const resolved = best as { username: string; userId: string; stage: string; depth: number };
+  return { username: resolved.username, userId: resolved.userId, stage: resolved.stage };
+}
+
+export function getCupFinalBestTimeMs(playoffMatches: readonly CupMatch[]): number | null {
+  const finalM = playoffMatches.find((m) => m.roundKind === 'final');
+  if (!finalM || finalM.rounds.length === 0) return null;
+  let best: number | null = null;
+  for (const r of finalM.rounds) {
+    for (const t of [r.p1?.timeMs, r.p2?.timeMs]) {
+      if (typeof t === 'number' && t > 0 && (best === null || t < best)) {
+        best = t;
+      }
+    }
+  }
+  return best;
+}
+
+export function getViewerCupSummaryLine(
+  cup: {
+    joined: boolean;
+    phase: CupPhase;
+    champion: CupParticipant | null;
+    groups: readonly CupGroup[];
+    playoffMatches: readonly CupMatch[];
+    viewerActiveMatch: CupMatch | null;
+    viewerEliminated: boolean;
+  },
+  viewerId: string | null
+): string {
+  if (!viewerId || !cup.joined) {
+    return "You didn't enter today";
+  }
+  if (cup.champion && !cup.champion.isBot && cup.champion.userId === viewerId) {
+    return 'You: Champion 🏆';
+  }
+
+  const allMatches: CupMatch[] = [
+    ...cup.playoffMatches,
+    ...cup.groups.flatMap((g) => g.matches),
+  ];
+  // Find the deepest finished match where the viewer lost
+  const lostMatches = allMatches
+    .filter(
+      (m) =>
+        m.status === 'finished' &&
+        m.winnerUserId &&
+        m.winnerUserId !== viewerId &&
+        (m.p1?.userId === viewerId || m.p2?.userId === viewerId)
+    )
+    .sort(
+      (a, b) =>
+        (STAGE_DEPTH[b.roundKind]?.rank ?? 0) - (STAGE_DEPTH[a.roundKind]?.rank ?? 0)
+    );
+
+  if (cup.viewerEliminated || lostMatches.length > 0) {
+    const elimMatch = lostMatches[0];
+    if (elimMatch) {
+      const opp = elimMatch.p1?.userId === viewerId ? elimMatch.p2 : elimMatch.p1;
+      const stageLabel = STAGE_DEPTH[elimMatch.roundKind]?.label ?? elimMatch.roundLabel;
+      const oppLabel = opp ? (opp.isBot ? opp.username : `u/${opp.username}`) : 'opponent';
+      return `You: out in ${stageLabel} vs ${oppLabel}`;
+    }
+    return 'You: eliminated today';
+  }
+
+  if (cup.viewerActiveMatch) {
+    const stageLabel =
+      STAGE_DEPTH[cup.viewerActiveMatch.roundKind]?.label ?? cup.viewerActiveMatch.roundLabel;
+    return `You: alive in ${stageLabel}`;
+  }
+
+  if (cup.phase === 'joining') {
+    return "You: entered in today's Cup";
+  }
+  return "You: competing in today's Cup";
+}
+
+export type CupCeremonyOutcome = {
+  kind: 'winner' | 'runner-up' | 'third' | 'eliminated';
+  stageLabel: string;
+  opponentName?: string | undefined;
+  finalTimeMs?: number | null | undefined;
+};
+
+export function getViewerCupCeremonyOutcome(
+  cup: {
+    phase: CupPhase;
+    joined: boolean;
+    champion: CupParticipant | null;
+    groups: readonly CupGroup[];
+    playoffMatches: readonly CupMatch[];
+  },
+  viewerId: string | null
+): CupCeremonyOutcome | null {
+  if (!viewerId || !cup.joined) return null;
+  if (cup.phase !== 'finished' && !cup.champion) return null;
+
+  const finalBestMs = getCupFinalBestTimeMs(cup.playoffMatches);
+  if (cup.champion && !cup.champion.isBot && cup.champion.userId === viewerId) {
+    return { kind: 'winner', stageLabel: 'Grand Final', finalTimeMs: finalBestMs };
+  }
+
+  const finalM = cup.playoffMatches.find((m) => m.roundKind === 'final');
+  if (finalM && (finalM.p1?.userId === viewerId || finalM.p2?.userId === viewerId)) {
+    const opp = finalM.p1?.userId === viewerId ? finalM.p2 : finalM.p1;
+    return {
+      kind: 'runner-up',
+      stageLabel: 'Grand Final (#2)',
+      opponentName: opp?.username,
+      finalTimeMs: finalBestMs,
+    };
+  }
+
+  const semiM = cup.playoffMatches.find(
+    (m) => m.roundKind === 'semis' && (m.p1?.userId === viewerId || m.p2?.userId === viewerId)
+  );
+  if (semiM) {
+    const opp = semiM.p1?.userId === viewerId ? semiM.p2 : semiM.p1;
+    return {
+      kind: 'third',
+      stageLabel: 'Semifinals (#3)',
+      opponentName: opp?.username,
+    };
+  }
+
+  const allMatches = [...cup.playoffMatches, ...cup.groups.flatMap((g) => g.matches)];
+  const lost = allMatches
+    .filter(
+      (m) =>
+        m.status === 'finished' &&
+        m.winnerUserId &&
+        m.winnerUserId !== viewerId &&
+        (m.p1?.userId === viewerId || m.p2?.userId === viewerId)
+    )
+    .sort(
+      (a, b) =>
+        (STAGE_DEPTH[b.roundKind]?.rank ?? 0) - (STAGE_DEPTH[a.roundKind]?.rank ?? 0)
+    )[0];
+
+  const opp = lost ? (lost.p1?.userId === viewerId ? lost.p2 : lost.p1) : null;
+  return {
+    kind: 'eliminated',
+    stageLabel: lost ? (STAGE_DEPTH[lost.roundKind]?.label ?? lost.roundLabel) : 'Groups',
+    opponentName: opp?.username,
+  };
+}

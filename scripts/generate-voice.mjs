@@ -10,11 +10,13 @@ const ROOT = path.resolve(__dirname, '..');
 const VOICE_ROOT = path.join(ROOT, 'public', 'audio', 'voice');
 const CAST_ROOT = path.join(VOICE_ROOT, 'cast');
 const CACHE_ROOT = path.join(os.tmpdir(), 'atoz-voice-cache-v15');
+const TRIMMED_CACHE_ROOT = path.join(os.tmpdir(), 'atoz-voice-cache-v16-trimmed');
 
 const SPRITE_SAMPLE_RATE = 24000;
 const PAD_MS = 160;
 const PAD_SAMPLES = Math.round((SPRITE_SAMPLE_RATE * PAD_MS) / 1000);
 const CONCURRENCY = 6;
+const MAX_LEAD_SILENCE_MS = 10;
 
 function readDotEnvKey(envPath, varName) {
   if (!fs.existsSync(envPath)) return '';
@@ -62,18 +64,31 @@ async function resolveDeepgramCatalog(apiKey) {
   throw new Error(`Failed to fetch Deepgram v2 Flux TTS catalog (status ${v2Res.status})`);
 }
 
+/**
+ * Strictly trims leading and trailing silence below -45 dB down to <= 10ms at the start,
+ * applies optional character DSP, and normalizes loudness to -16 LUFS.
+ */
 function normalizeToPcm24k(rawWavBuffer, outPcmPath, dspFilter) {
   const tmpIn = outPcmPath + '.in.wav';
   fs.mkdirSync(path.dirname(outPcmPath), { recursive: true });
   fs.writeFileSync(tmpIn, rawWavBuffer);
 
   const filterParts = [
-    'silenceremove=start_periods=1:start_threshold=-45dB:stop_periods=-1:stop_duration=0.22:stop_threshold=-45dB',
+    'silenceremove=start_periods=1:start_duration=0:start_threshold=-45dB',
+    'areverse',
+    'silenceremove=start_periods=1:start_duration=0:start_threshold=-45dB',
+    'areverse',
   ];
   if (dspFilter) {
     filterParts.push(dspFilter);
   }
   filterParts.push('loudnorm=I=-16:TP=-1.5:LRA=11');
+  filterParts.push(
+    'silenceremove=start_periods=1:start_duration=0:start_threshold=-45dB',
+    'areverse',
+    'silenceremove=start_periods=1:start_duration=0:start_threshold=-45dB',
+    'areverse'
+  );
 
   try {
     execFileSync(
@@ -102,6 +117,45 @@ function normalizeToPcm24k(rawWavBuffer, outPcmPath, dspFilter) {
   } finally {
     if (fs.existsSync(tmpIn)) fs.unlinkSync(tmpIn);
   }
+}
+
+/**
+ * Fast PCM trim pass on already-normalized v15 cache files so leading/trailing silence
+ * is guaranteed <= 10ms (threshold -45 dB = ~184 int16 amplitude) without re-billing TTS.
+ */
+function strictTrimPcmFile(inPcmPath, outPcmPath) {
+  fs.mkdirSync(path.dirname(outPcmPath), { recursive: true });
+  const raw = fs.readFileSync(inPcmPath);
+  const totalSamples = Math.floor(raw.length / 2);
+  // -45 dB of 32767 is ~184
+  const thresh = 184;
+  let start = 0;
+  while (start < totalSamples && Math.abs(raw.readInt16LE(start * 2)) < thresh) {
+    start++;
+  }
+  let end = totalSamples - 1;
+  while (end > start && Math.abs(raw.readInt16LE(end * 2)) < thresh) {
+    end--;
+  }
+  // Keep at most 4ms (~96 samples) pre-roll (< 10ms) and 8ms tail for click-free edge
+  const preRoll = Math.min(start, Math.round((SPRITE_SAMPLE_RATE * 4) / 1000));
+  const postRoll = Math.min(totalSamples - 1 - end, Math.round((SPRITE_SAMPLE_RATE * 8) / 1000));
+  const sliceStart = Math.max(0, start - preRoll);
+  const sliceEnd = Math.min(totalSamples, end + 1 + postRoll);
+  if (sliceEnd <= sliceStart + 200) {
+    fs.copyFileSync(inPcmPath, outPcmPath);
+    return;
+  }
+  const outBuf = Buffer.from(raw.subarray(sliceStart * 2, sliceEnd * 2));
+  // Tiny 3ms linear fade-in/out to prevent clicks while preserving <= 10ms attack
+  const fadeSamples = Math.min(Math.round((SPRITE_SAMPLE_RATE * 3) / 1000), Math.floor(outBuf.length / 4));
+  for (let i = 0; i < fadeSamples; i++) {
+    const g = i / Math.max(1, fadeSamples);
+    outBuf.writeInt16LE(Math.round(outBuf.readInt16LE(i * 2) * g), i * 2);
+    const tailIdx = (outBuf.length / 2 - 1 - i) * 2;
+    outBuf.writeInt16LE(Math.round(outBuf.readInt16LE(tailIdx) * g), tailIdx);
+  }
+  fs.writeFileSync(outPcmPath, outBuf);
 }
 
 async function synthesizeClipToPcm({ apiKey, endpoint, model, speed, dspFilter, text, outPcmPath }) {
@@ -211,18 +265,24 @@ async function main() {
       lines.forEach((caption, idx) => {
         const lineNum = idx + 1;
         const id = `${cfg.id}:${category}:${lineNum}`;
-        const pcmPath = path.join(CACHE_ROOT, cfg.id, `${category}__${lineNum}.pcm`);
-        tasks.push({ cfg, category, lineNum, id, caption, pcmPath });
+        const rawPcmPath = path.join(CACHE_ROOT, cfg.id, `${category}__${lineNum}.pcm`);
+        const pcmPath = path.join(TRIMMED_CACHE_ROOT, cfg.id, `${category}__${lineNum}.pcm`);
+        tasks.push({ cfg, category, lineNum, id, caption, rawPcmPath, pcmPath });
       });
     }
   }
 
-  console.log(`Total lines across 8 characters: ${tasks.length}`);
+  console.log(`Total lines across 8 characters: ${tasks.length} (strict <= ${MAX_LEAD_SILENCE_MS}ms trim)`);
   let synthesized = 0;
   let cached = 0;
 
   await runPool(tasks, CONCURRENCY, async (task) => {
-    if (!forceRegen && fs.existsSync(task.pcmPath) && fs.statSync(task.pcmPath).size > 2000) {
+    if (!forceRegen && fs.existsSync(task.pcmPath) && fs.statSync(task.pcmPath).size > 1500) {
+      cached++;
+      return;
+    }
+    if (!forceRegen && fs.existsSync(task.rawPcmPath) && fs.statSync(task.rawPcmPath).size > 1500) {
+      strictTrimPcmFile(task.rawPcmPath, task.pcmPath);
       cached++;
       return;
     }
@@ -233,11 +293,12 @@ async function main() {
       speed: task.cfg.speed,
       dspFilter: task.cfg.dspFilter,
       text: task.caption,
-      outPcmPath: task.pcmPath,
+      outPcmPath: task.rawPcmPath,
     });
+    strictTrimPcmFile(task.rawPcmPath, task.pcmPath);
     synthesized++;
-    if (synthesized % 40 === 0 || synthesized === 1) {
-      console.log(`  Synthesized ${synthesized} (cached ${cached}) / ${tasks.length}...`);
+    if (synthesized % 25 === 0 || synthesized === 1) {
+      console.log(`  Synthesized ${synthesized} (trimmed/cached ${cached}) / ${tasks.length}...`);
     }
   });
 

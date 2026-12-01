@@ -12,6 +12,7 @@ import {
 import { isT3 } from '@devvit/shared-types/tid.js';
 import { Loader2, MessageSquareQuote, Play, RefreshCw, SkipForward, Swords } from 'lucide-react';
 import { generateSequence } from '../shared/sequences';
+import { getViewerCupCeremonyOutcome, type CupCeremonyOutcome } from '../shared/cup';
 import type { ExplainerChallengeKind } from '../shared/voices';
 import type {
   BotPreset,
@@ -42,6 +43,7 @@ import { AmbientAlphabetBg } from './components/AmbientAlphabetBg';
 import { BoardsView } from './components/BoardsView';
 import { CountryPickerModal } from './components/CountryPickerModal';
 import { CreateCustomChallengeModal } from './components/CreateCustomChallengeModal';
+import { CupCeremonyModal } from './components/CupCeremonyModal';
 import { CustomChallengeViewPanel } from './components/CustomChallengeView';
 import { FriendDuelModal, QueueOverlay } from './components/QueueAndFriendModal';
 import { SettingsModal } from './components/SettingsModal';
@@ -209,6 +211,10 @@ export function App() {
   const [offlineFriendOffer, setOfflineFriendOffer] = useState<OfflineFriendOffer | null>(null);
   const [ghostLoading, setGhostLoading] = useState(false);
   const [resultSeq, setResultSeq] = useState(0);
+  const [cupCeremony, setCupCeremony] = useState<{
+    dayKey: string;
+    outcome: CupCeremonyOutcome;
+  } | null>(null);
 
   const autoLaunchRanRef = useRef(false);
   const welcomeTriggeredRef = useRef(false);
@@ -259,6 +265,29 @@ export function App() {
     },
     [init?.postDayKey]
   );
+
+  // Preload & decode ALL audio upfront on first mount so races never lazy-load
+  useEffect(() => {
+    void soundEngine.preloadAllAudioReady();
+  }, []);
+
+  // Trigger Cup Winner / Podium Ceremony once per finished Cup day on first open
+  useEffect(() => {
+    if (!cup || !init?.profile || screen.kind !== 'home') return;
+    const outcome = getViewerCupCeremonyOutcome(cup, init.profile.userId);
+    if (!outcome) return;
+    const key = `atoz:cup:ceremonySeen:${cup.dayKey}:${init.profile.userId}`;
+    try {
+      if (window.localStorage.getItem(key) === '1') return;
+      window.localStorage.setItem(key, '1');
+    } catch {
+      // ignore storage errors
+    }
+    const rafId = requestAnimationFrame(() => {
+      setCupCeremony({ dayKey: cup.dayKey, outcome });
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [cup, init?.profile, screen.kind]);
 
   // Sync active daily announcer whenever init loads or changes day
   useEffect(() => {
@@ -1473,6 +1502,15 @@ export function App() {
           />
         </>
       )}
+
+      <CupCeremonyModal
+        open={Boolean(cupCeremony)}
+        dayKey={cupCeremony?.dayKey ?? init.postDayKey}
+        outcome={cupCeremony?.outcome ?? null}
+        profile={init.profile}
+        audioProfile={audioProfile}
+        onClose={() => setCupCeremony(null)}
+      />
 
       <SettingsModal
         open={settingsOpen}

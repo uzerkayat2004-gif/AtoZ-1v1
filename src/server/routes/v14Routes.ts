@@ -15,6 +15,7 @@ import {
   TROLL_LIMIT_MS,
   buildGremlinGhost,
   getDailyTrollPranks,
+  getTrollWeekdayDifficulty,
   isTrollKeyboardDay,
   validateTrollKeyLog,
 } from '../../shared/troll';
@@ -56,6 +57,7 @@ import {
 } from '../core/redditHelpers';
 import {
   REDIS_KEYS,
+  appendProfileRecentMatch,
   consumeTrollRaceToken,
   getOrCreateProfile,
   getProfile,
@@ -64,6 +66,7 @@ import {
   markPlayerRacedToday,
   markVoiceExplainerSeen,
   markVoiceWelcomeSeen,
+  recordProfileModePb,
   recordTrollDailyFinish,
 } from '../core/redisStore';
 import type { ExplainerChallengeKind } from '../../shared/voices';
@@ -205,6 +208,7 @@ v14Routes.post('/troll/start', async (c) => {
     postNumber,
     sequence: token.sequence,
     isKeyboardDay,
+    difficultyLabel: getTrollWeekdayDifficulty(dayKey).label,
     limitMs: TROLL_LIMIT_MS,
     gremlinTargetMs,
     gremlinGhost,
@@ -266,9 +270,33 @@ v14Routes.post('/troll/finish', async (c) => {
     nowMs,
   });
 
+  if (passed && totalTimeMs !== null) {
+    await recordProfileModePb({
+      userId: player.userId,
+      key: 'troll:gremlin',
+      label: 'Troll · The Gremlin',
+      timeMs: totalTimeMs,
+      dayKey: token.dayKey,
+    });
+  }
+  await appendProfileRecentMatch(player.userId, {
+    id: token.raceId,
+    mode: 'troll',
+    ruleName: 'The Gremlin',
+    result: beatGremlin ? 'win' : 'loss',
+    timeMs: totalTimeMs,
+    opponent: 'TheGremlin',
+    dayKey: token.dayKey,
+    atMs: nowMs,
+  });
+
   const updatedProfile = (await getProfile(player.userId, nowMs)) ?? buildFallbackProfile(player, nowMs);
   const detourPrank = token.pranks.find((p) => p.kind === 'detour');
   const totalLetters = token.sequence.length + (detourPrank ? 1 : 0);
+
+  const pranksSurvived = token.pranks
+    .filter((p) => p.triggerIndex < validation.reachedIndex || completed)
+    .map((p) => p.label);
 
   const response: TrollFinishResponse = {
     accepted: true,
@@ -292,6 +320,7 @@ v14Routes.post('/troll/finish', async (c) => {
     bestTrollStreak: rec.bestTrollStreak,
     beatenByCount: rec.beatenByCount,
     gremlinLine: beatGremlin ? GREMLIN_LINES.win : GREMLIN_LINES.lose,
+    pranksSurvived,
     profile: updatedProfile,
   };
 

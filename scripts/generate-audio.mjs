@@ -18,12 +18,16 @@ function clamp(v, lo = -1, hi = 1) {
   return Math.max(lo, Math.min(hi, v));
 }
 
-function trimLeadingSilence(samples, threshold = 0.004) {
+function trimLeadingSilence(samples, threshold = 0.0056) {
   let start = 0;
   while (start < samples.length && Math.abs(samples[start]) < threshold) {
     start++;
   }
-  return start > 0 ? samples.slice(start) : samples;
+  let end = samples.length - 1;
+  while (end > start && Math.abs(samples[end]) < threshold) {
+    end--;
+  }
+  return samples.slice(start, end + 1);
 }
 
 function normalizePeak(samples, peakTarget = 0.88) {
@@ -425,6 +429,37 @@ function synthesizeLobbyMusic() {
   return buf;
 }
 
+function synthesizeCrowdCheer() {
+  // Original procedural crowd cheer + bright stadium triumph fanfare (~2.4s)
+  const durSec = 2.4;
+  const buf = makeBuf(durSec);
+  const rng = createRng(7741);
+  let lp1 = 0;
+  let lp2 = 0;
+  for (let i = 0; i < buf.length; i++) {
+    const t = i / SAMPLE_RATE;
+    const white = rng() * 2 - 1;
+    // Band-shaped crowd roar envelope
+    lp1 = 0.84 * lp1 + 0.16 * white;
+    lp2 = 0.94 * lp2 + 0.06 * lp1;
+    const cheerBand = lp1 - lp2 * 0.65;
+    const env =
+      t < 0.12
+        ? t / 0.12
+        : t < 1.55
+          ? 0.9 + 0.1 * Math.sin(2 * Math.PI * 3.5 * t)
+          : Math.max(0, 1 - (t - 1.55) / 0.85);
+    buf[i] += cheerBand * env * 0.58;
+  }
+  // Sparkling triumph chord on top of crowd applause
+  const notes = [523.25, 659.25, 783.99, 1046.5];
+  notes.forEach((freq, idx) => {
+    addTone(buf, idx * 0.075, 0.85, freq, freq, 0.22, 'triangle');
+    addTone(buf, idx * 0.075 + 0.02, 0.7, freq * 2, freq * 2, 0.08, 'sine');
+  });
+  return buf;
+}
+
 function main() {
   ensureDir(SFX_DIR);
   ensureDir(MUSIC_DIR);
@@ -443,6 +478,7 @@ function main() {
     ['elo_down.mp3', synthesizeEloDown(), 0.86],
     ['rank_up.mp3', synthesizeRankUp(), 0.86],
     ['rank_down.mp3', synthesizeRankDown(), 0.86],
+    ['crowd_cheer.mp3', synthesizeCrowdCheer(), 0.88],
   ];
 
   for (const [filename, samples, peak] of sfxTasks) {

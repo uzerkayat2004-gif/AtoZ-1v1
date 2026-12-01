@@ -223,6 +223,134 @@ const SHARED_EXPLAINERS = {
     koa: "Daily Cup match! Just you versus your opponent's ghost — win the series to ride into the next round!",
     sunny: "It's Daily Cup time! Race your opponent's ghost to win this series and advance through the bracket — go claim that trophy!",
   },
+  explain_solo_classic_sprint: {
+    kai: "Classic A to Z Sprint today! Pure speed, twenty-six clean letters, zero gimmicks — let's fly!",
+    vex: "Classic A to Z. No tricks, no excuses. Just twenty-six letters and your questionable typing speed.",
+    rex: "Classic A to Z. The purest test of speed. Twenty-six letters stand between you and the podium.",
+    jade: "Classic A to Z! Standard alphabet, pure speed — don't choke on the easy one!",
+    koa: "Classic A to Z today — smooth, clean, pure flow from A all the way to Z.",
+    sunny: "Classic A to Z day! Pure speed, super clean, go set a sparkling time!",
+  },
+  explain_solo_every_other: {
+    kai: "Every Other Letter Solo! Skip straight through A, C, E, G to Y — thirteen letters, lightning fast!",
+    vex: "Every Other Letter. A, C, E, G, all the way to Y. Watch your muscle memory hit B immediately.",
+    rex: "Every Other Letter. Thirteen keys. Skip the even letters and fly straight to Y.",
+    jade: "Every Other Letter! A, C, E, G! Stop pressing B! Thirteen quick keys and you're done!",
+    koa: "Every Other Letter today — light hops from A to Y, skip every second key!",
+    sunny: "Every Other Letter Solo! Hop A, C, E, G to Y — thirteen snappy taps, you got this!",
+  },
+  explain_solo_double_vowels: {
+    kai: "Vowels Count Double! Every A, E, I, O, and U needs two taps — thirty-one letters, stay sharp!",
+    vex: "Vowels Count Double today. Double-tap A, E, I, O, and U. Easy until your brain forgets on U.",
+    rex: "Double Vowels. Strike every A, E, I, O, and U twice. Rhythm and focus win today.",
+    jade: "Vowels Count Double?! Tap A, E, I, O, and U twice! Don't skip the second tap!",
+    koa: "Double Vowels today — give A, E, I, O, and U a cool double tap as you cruise to Z!",
+    sunny: "Vowels Count Double! Tap A, E, I, O, and U twice — fun rhythm, go crush it!",
+  },
+  explain_solo_no_mistakes: {
+    kai: "Perfect Run Solo! Zero mistakes allowed — one wrong key ends the attempt immediately. Ice in your veins!",
+    vex: "Perfect Run. One wrong key and it's over. No stuns, no forgiveness. Try aiming.",
+    rex: "The Perfect Run. Twenty-six letters. Zero errors permitted. One slip ends everything.",
+    jade: "Perfect Run?! One single typo and it's instant game over?! Slow down one percent and nail it!",
+    koa: "Perfect Run today — zero mistakes allowed, dude. Stay calm, keep it glassy smooth!",
+    sunny: "Perfect Run Solo! Clean A to Z with zero typos — take a deep breath, you've got spotless hands!",
+  },
+  explain_solo_blind_after_5: {
+    kai: "Blind Mode Solo! After letter E, all the keycap letters vanish — pure muscle memory from F to Z!",
+    vex: "Blind Mode. You get five letters with labels, then the keyboard goes dark. Hope you actually know QWERTY.",
+    rex: "Blind Mode. After five letters, the keys fade to shadow. Trust your instincts.",
+    jade: "Blind Mode! After letter E, all the letters disappear off the keys! Don't panic!",
+    koa: "Blind Mode today — keys fade out after E, so just feel the keyboard and flow to Z!",
+    sunny: "Blind Mode Solo! After letter E the key labels hide — trust your muscle memory, you know this board!",
+  },
+  explain_solo_speed_ladder: {
+    kai: "Speed Ladder Solo! First sprint A to M, then immediately run full A to Z — thirty-nine letters, climb fast!",
+    vex: "Speed Ladder. A to M first, then full A to Z right after. Warm-up lap straight into the real sprint.",
+    rex: "The Speed Ladder. Conquer A through M, then ascend the full alphabet without pausing.",
+    jade: "Speed Ladder! A to M and then A to Z right after! Don't stop at M!",
+    koa: "Speed Ladder today — quick half-lap A to M, then ride the full A to Z wave!",
+    sunny: "Speed Ladder Solo! Zip A to M first, then cruise all the way A to Z — thirty-nine fun letters!",
+  },
+  explain_duel_mirror: {
+    kai: "Mirror Duel! Best of three one-v-one with the keyboard flipped left to right — pure brain-melt battle!",
+    vex: "Mirror Duel, best of three. Both of you type on a flipped keyboard. May the least dizzy player win.",
+    rex: "Mirror Duel. Best of three. Every key stands reversed. Conquer the reflection before your rival.",
+    jade: "Mirror Duel! Best of three with the keyboard backwards! Everything's on the wrong side — beat 'em anyway!",
+    koa: "Mirror Duel today — best of three on a flipped board. Roll with it and out-flow your rival!",
+    sunny: "Mirror Duel one-v-one! Best of three on the flipped keyboard — tricky, hilarious, go grab two rounds!",
+  },
+  explain_duel_sudden_death: {
+    kai: "Sudden Death Duel! Best of three — one wrong key costs you the entire round instantly!",
+    vex: "Sudden Death one-v-one. Best of three, and one typo hands your opponent the round. Don't flinch.",
+    rex: "Sudden Death Duel. Best of three rounds. A single misstep surrenders the round immediately.",
+    jade: "Sudden Death one-v-one! One mistake and you lose the round on the spot! Keep those fingers steady!",
+    koa: "Sudden Death Duel, best of three — clean hands take the round, one slip ends it. Breathe easy!",
+    sunny: "Sudden Death one-v-one! Best of three where clean accuracy wins every round — steady and sparkly!",
+  },
+  explain_duel_handicap: {
+    kai: "Handicap Duel! Best of three where underdogs get a slight head start — close finishes guaranteed!",
+    vex: "Handicap Duel, best of three. Underdogs get a tiny boost, favorites have zero excuses.",
+    rex: "Handicap Duel. Best of three. Every rival enters on even ground — pure clutch decides the winner.",
+    jade: "Handicap Duel! Best of three! No whining about Elo gaps, just win two rounds!",
+    koa: "Handicap Duel today — best of three keeping every match super tight and exciting!",
+    sunny: "Handicap Duel one-v-one! Best of three balanced for awesome close races — go win two rounds!",
+  },
+  explain_duel_first_to_3: {
+    kai: "First to Three Duel! Best of five marathon — first player to stack three round wins takes the match!",
+    vex: "First to Three. Best of five rounds. Plenty of room for a reverse sweep or a spectacular collapse.",
+    rex: "First to Three. A five-round epic. Three victories crown the undisputed winner.",
+    jade: "First to Three! Best of five! Long series, zero excuses — lock in and grab three rounds!",
+    koa: "First to Three today — best of five chill marathon. Stack three smooth rounds to win!",
+    sunny: "First to Three one-v-one! Best of five rounds — stay upbeat and grab three awesome round wins!",
+  },
+  explain_twist_double_vowels: {
+    kai: "Double Vowels Twist! Hit every vowel twice — A, E, I, O, U — and smoke today's Boss!",
+    vex: "Double Vowels Twist. Double-tap A, E, I, O, and U while racing a smug Boss. Don't miss a vowel.",
+    rex: "Today's Twist: Double Vowels. Strike every vowel twice and outpace the Daily Boss.",
+    jade: "Double Vowels Twist! Tap A, E, I, O, and U twice and shut this Boss up!",
+    koa: "Double Vowels Twist today — double-tap the vowels and surf right past the Boss!",
+    sunny: "Today's Twist is Double Vowels! Double-tap A, E, I, O, and U and zoom past the Boss!",
+  },
+  explain_twist_blind_5: {
+    kai: "Blindfold Twist! Click or tap only, and after letter E every key goes blank — beat the Boss from memory!",
+    vex: "Blindfold Twist. Click only, and the labels vanish after E. Time to find out if you actually know where K is.",
+    rex: "Today's Twist: Blindfold. Click or tap only. After five letters, the keys go dark. Defeat the Boss.",
+    jade: "Blindfold Twist?! Click only and the keys go blank after E?! Beat the Boss anyway!",
+    koa: "Blindfold Twist today — click or tap only, keys fade after E. Trust your memory and pass the Boss!",
+    sunny: "Today's Twist is Blindfold! Click or tap the keys — labels hide after E, trust your memory and shine!",
+  },
+  explain_twist_shuffled_sprint: {
+    kai: "Chaos Shuffle Twist! Today's alphabet is scrambled — follow the prompt fast and beat the Boss!",
+    vex: "Chaos Shuffle Twist. Completely scrambled alphabet plus a Boss ghost. Eyes on the target letter.",
+    rex: "Today's Twist: Chaos Shuffle. Twenty-six scrambled letters stand between you and the Boss.",
+    jade: "Chaos Shuffle Twist! Scrambled alphabet versus the Boss! Keep your eyes glued to the next key!",
+    koa: "Chaos Shuffle Twist today — scrambled wave from start to finish. Stay loose and beat the Boss!",
+    sunny: "Today's Twist is Chaos Shuffle! Follow each scrambled letter fast and grab that Boss badge!",
+  },
+  explain_twist_half_reverse: {
+    kai: "Split Flip Twist! Type A to M forward, then instantly flip backward Z down to N to beat the Boss!",
+    vex: "Split Flip Twist. Forward A to M, then suddenly backward Z to N. Your brain will hate the turn at M.",
+    rex: "Today's Twist: Split Flip. First half forward, second half reversed. Master the pivot and beat the Boss.",
+    jade: "Split Flip Twist! A to M forward, then Z to N backward! Don't freeze at the halfway flip!",
+    koa: "Split Flip Twist today — cruise A to M forward, then switch stance Z down to N!",
+    sunny: "Today's Twist is Split Flip! Forward A to M, then flip backward Z to N — super fun turn, beat that Boss!",
+  },
+  cup_ceremony_winner: {
+    kai: "LADIES AND GENTLEMEN, WE HAVE A CHAMPION! You literally swept the Daily Cup! Hoist that gold trophy, absolute legend!",
+    vex: "Well, well, well. You actually won the entire Daily Cup. Gold trophy, zero notes, go brag to the subreddit.",
+    rex: "Behold... the Daily Cup Champion! Through groups and playoffs, your speed stood undefeated. Claim your golden trophy!",
+    jade: "NO WAY! You actually won the whole Daily Cup?! Okay, nobody can call THAT luck — enjoy that shiny gold trophy!",
+    koa: "YEEEW! Daily Cup Champion! You rode every single round straight to the golden trophy — pure legend, friend!",
+    sunny: "WOOHOO!! DAILY CUP CHAMPION!! Confetti everywhere! You earned that shiny gold trophy — we are SO proud of you!",
+  },
+  cup_ceremony_close: {
+    kai: "Ooh, SO close in the Daily Cup! Respect the deep run — come back tomorrow and steal the whole crown!",
+    vex: "So close! Honestly, solid Cup run. Dust off those thumbs and come back tomorrow for revenge.",
+    rex: "A valiant campaign in the Daily Cup! You fell just short of the summit — return tomorrow for glory!",
+    jade: "Ugh, SO close! You totally had 'em! Come back tomorrow when the next Cup opens and take what's yours!",
+    koa: "Super close run in today's Cup, dude! Good vibes — catch tomorrow's Cup wave and go all the way!",
+    sunny: "Aww, SO close in today's Cup! You played awesome — jump back in tomorrow, that trophy has your name on it!",
+  },
 };
 
 export const CHARACTER_BANKS = {
@@ -1013,7 +1141,7 @@ export const CHARACTER_BANKS = {
 
   gremlin: {
     explain_troll_daily: [
-      "Hehehe! Welcome to Daily Troll! Three secret pranks are hiding in your alphabet today — same mischief for everyone. Beat my time to steal the Gremlin Slayer badge!",
+      "Hehehe! Welcome to Daily Troll! Four or five secret pranks are hiding in your alphabet today — same mischief for everyone. Beat my time to steal the Gremlin Slayer badge!",
     ],
     gremlin_intro: [
       "Hehehe! Welcome to Gremlin territory! Try not to blink!",
@@ -1042,6 +1170,42 @@ export const CHARACTER_BANKS = {
     gremlin_upside_down: [
       "World flipped! Read upside down, genius!",
       "Topsy-turvy! Let's see you type from the ceiling!",
+    ],
+    gremlin_ghost_key: [
+      "Boo! Ghost letter! Don't trust your eyes!",
+    ],
+    gremlin_mirror: [
+      "Mirror world! Left is right now, hehehe!",
+    ],
+    gremlin_blackout_blink: [
+      "Lights out! Quick blink in the dark!",
+    ],
+    gremlin_key_swap: [
+      "Switcheroo! I swapped two of your keys!",
+    ],
+    gremlin_double_tap: [
+      "Double tap! Hit that key twice, butterfingers!",
+    ],
+    gremlin_invisible: [
+      "Poof! Invisible letter! Type it from memory!",
+    ],
+    gremlin_decoy: [
+      "Ooh, shiny wrong key! Don't click the decoy!",
+    ],
+    gremlin_fake_finish: [
+      "DONE! Haha, psych! You still need Z!",
+    ],
+    gremlin_shake: [
+      "Rumble tumble! Try typing through an earthquake!",
+    ],
+    gremlin_tiny_text: [
+      "Honey, I shrunk your alphabet! Squint harder!",
+    ],
+    gremlin_color_lie: [
+      "Green means go — except when I lie, hehehe!",
+    ],
+    gremlin_slow_motion: [
+      "Sloooow mooootion! Watch those letters crawl in!",
     ],
     gremlin_win: [
       "WAIT WHAT?! You actually beat the Gremlin?! Ugh, respect!",

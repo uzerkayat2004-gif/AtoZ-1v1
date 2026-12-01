@@ -1,3 +1,13 @@
+import {
+  clampAudioOffsetMs,
+  computeCountdownSchedule,
+  computeResultAudioSchedule,
+  DEFAULT_COUNTDOWN_LEAD_IN_SEC,
+  resolveOutputLatencySec,
+  VOICE_CANCEL_FADE_SEC,
+  VOICE_DUCK_GAIN_MULTIPLIER,
+  type CountdownSchedule,
+} from '../../shared/audioScheduler';
 import type { AudioProfile, GameSettings, TierName } from '../../shared/types';
 import {
   getDailyAnnouncerForDay,
@@ -67,6 +77,7 @@ type AudioMixSettings = Pick<
   'sfxVolume' | 'voiceVolume' | 'musicVolume' | 'masterMuted' | 'voiceEnabled' | 'captionsEnabled'
 > & {
   musicEnabled?: boolean | undefined;
+  audioOffsetMs?: number | undefined;
 };
 
 const DEFAULT_MIX: AudioMixSettings = {
@@ -77,6 +88,7 @@ const DEFAULT_MIX: AudioMixSettings = {
   masterMuted: false,
   voiceEnabled: true,
   captionsEnabled: true,
+  audioOffsetMs: 0,
 };
 
 const RECENT_LINES_STORAGE_KEY = 'atoz:audio:recentLines';
@@ -96,6 +108,7 @@ const SFX_FILES: Record<string, string> = {
   elo_down: 'audio/sfx/elo_down.mp3',
   rank_up: 'audio/sfx/rank_up.mp3',
   rank_down: 'audio/sfx/rank_down.mp3',
+  crowd_cheer: 'audio/sfx/crowd_cheer.mp3',
 };
 
 const MUSIC_FILES: Record<'win' | 'lose' | 'pb' | 'lobby', string> = {
@@ -198,6 +211,12 @@ export class SoundEngine {
   private currentMusicSource: AudioBufferSourceNode | null = null;
   private currentLobbySource: AudioBufferSourceNode | null = null;
   private currentVoiceSource: AudioBufferSourceNode | null = null;
+  private currentVoiceNodeGain: GainNode | null = null;
+  private scheduledCountdownSources: AudioBufferSourceNode[] = [];
+
+  private audioReady = false;
+  private audioPreloadPromise: Promise<boolean> | null = null;
+  private audioReadyListeners = new Set<(ready: boolean) => void>();
 
   private lobbyWanted = false;
   private lobbyStarting = false;
@@ -295,7 +314,12 @@ export class SoundEngine {
   }
 
   configureMix(mix: AudioMixSettings): void {
-    this.mix = { ...DEFAULT_MIX, ...mix, musicEnabled: mix.musicEnabled ?? true };
+    this.mix = {
+      ...DEFAULT_MIX,
+      ...mix,
+      musicEnabled: mix.musicEnabled ?? true,
+      audioOffsetMs: clampAudioOffsetMs(mix.audioOffsetMs ?? this.mix.audioOffsetMs ?? 0),
+    };
     this.syncGains();
     if (!this.isMusicAudible()) {
       this.stopLobbyImmediate();
@@ -306,6 +330,69 @@ export class SoundEngine {
 
   getMix(): Readonly<AudioMixSettings> {
     return this.mix;
+  }
+
+  getAudioOffsetMs(): number {
+    return clampAudioOffsetMs(this.mix.audioOffsetMs ?? 0);
+  }
+
+  isAudioReady(): boolean {
+    return this.audioReady;
+  }
+
+  subscribeAudioReady(fn: (ready: boolean) => void): () => void {
+    this.audioReadyListeners.add(fn);
+    return () => {
+      this.audioReadyListeners.delete(fn);
+    };
+  }
+
+  private markAudioReady(): void {
+    if (this.audioReady) return;
+    this.audioReady = true;
+    for (const fn of this.audioReadyListeners) {
+      fn(true);
+    }
+  }
+
+  /**
+   * Fetches and decodes ALL SFX, music, and active voice sprites upfront into
+   * AudioBuffers so countdowns and races have zero lazy-loading latency.
+   */
+  preloadAllAudioReady(): Promise<boolean> {
+    if (this.audioReady) return Promise.resolve(true);
+    if (this.audioPreloadPromise) return this.audioPreloadPromise;
+
+    this.audioPreloadPromise = (async () => {
+      const ctx = this.ensureContext(true);
+      if (!ctx) {
+        this.markAudioReady();
+        return false;
+      }
+      this.sfxPreloading = true;
+      this.musicPreloading = true;
+      this.voicePreloading = true;
+      await Promise.all([
+        this.preloadAllSfx(ctx),
+        this.preloadAllMusic(ctx),
+        this.preloadAllVoices(ctx),
+      ]);
+      this.markAudioReady();
+      return true;
+    })().catch(() => {
+      this.markAudioReady();
+      return false;
+    });
+
+    return this.audioPreloadPromise;
+  }
+
+  getAudioClockSec(): number | null {
+    return this.ctx ? this.ctx.currentTime : null;
+  }
+
+  getOutputLatencySec(): number {
+    return this.ctx ? resolveOutputLatencySec(this.ctx) : 0;
   }
 
   isVoiceDuckingMusic(): boolean {
@@ -363,17 +450,8 @@ export class SoundEngine {
     const ctx = this.ensureContext();
     if (!ctx) return;
 
-    if (!this.sfxPreloading) {
-      this.sfxPreloading = true;
-      void this.preloadAllSfx(ctx);
-    }
-    if (!this.musicPreloading) {
-      this.musicPreloading = true;
-      void this.preloadAllMusic(ctx);
-    }
-    if (!this.voicePreloading) {
-      this.voicePreloading = true;
-      void this.preloadAllVoices(ctx);
+    if (!this.sfxPreloading || !this.musicPreloading || !this.voicePreloading) {
+      void this.preloadAllAudioReady();
     }
     if (!wasUnlocked && this.lobbyWanted) {
       void this.ensureLobbyPlaying();
@@ -399,7 +477,7 @@ export class SoundEngine {
   private getEffectiveMusicVolume(): number {
     if (!this.isMusicAudible()) return 0;
     const base = Math.max(0, Math.min(1, this.mix.musicVolume));
-    return this.voiceDuckActive ? base * 0.2 : base;
+    return this.voiceDuckActive ? base * VOICE_DUCK_GAIN_MULTIPLIER : base;
   }
 
   private syncGains(): void {
@@ -788,6 +866,151 @@ export class SoundEngine {
     }
   }
 
+  private fadeOutAndStopVoice(
+    src: AudioBufferSourceNode | null,
+    nodeGain: GainNode | null
+  ): void {
+    if (!src) return;
+    try {
+      if (this.ctx && nodeGain) {
+        const now = this.ctx.currentTime;
+        const gParam = nodeGain.gain as AudioParam & {
+          cancelScheduledValues?: ((t: number) => void) | undefined;
+          linearRampToValueAtTime?: ((v: number, t: number) => void) | undefined;
+        };
+        gParam.cancelScheduledValues?.(now);
+        gParam.setValueAtTime(Math.max(0.0001, gParam.value ?? 1), now);
+        if (typeof gParam.linearRampToValueAtTime === 'function') {
+          gParam.linearRampToValueAtTime(0.0001, now + VOICE_CANCEL_FADE_SEC);
+        } else {
+          gParam.setTargetAtTime(0.0001, now, VOICE_CANCEL_FADE_SEC / 3);
+        }
+        src.stop(now + VOICE_CANCEL_FADE_SEC + 0.005);
+      } else {
+        src.stop();
+        src.disconnect();
+      }
+    } catch {
+      try {
+        src.stop();
+        src.disconnect();
+      } catch {
+        // Ignore already stopped voice source
+      }
+    }
+  }
+
+  cancelScheduledCountdown(): void {
+    const list = this.scheduledCountdownSources;
+    this.scheduledCountdownSources = [];
+    for (const src of list) {
+      try {
+        src.stop();
+        src.disconnect();
+      } catch {
+        // Ignore already stopped countdown source
+      }
+    }
+  }
+
+  /**
+   * Schedules an entire N..1..GO countdown in ONE AudioContext burst
+   * (zero setTimeout/setInterval jitter). Returns the exact CountdownSchedule
+   * so requestAnimationFrame can drive visuals & race start off ctx.currentTime.
+   */
+  scheduleCountdownAudio(params: {
+    stepCount: number;
+    profile: AudioProfile;
+    leadInSec?: number | undefined;
+  }): { schedule: CountdownSchedule; cancel: () => void } | null {
+    this.cancelScheduledCountdown();
+    this.unlockFromGesture();
+    const ctx = this.ensureContext(true);
+    if (!ctx || !this.sfxGain) return null;
+
+    const schedule = computeCountdownSchedule({
+      ctxCurrentTimeSec: ctx.currentTime,
+      stepCount: params.stepCount,
+      leadInSec: params.leadInSec ?? DEFAULT_COUNTDOWN_LEAD_IN_SEC,
+      outputLatencySec: resolveOutputLatencySec(ctx),
+      userOffsetMs: this.getAudioOffsetMs(),
+    });
+
+    if (params.profile === 'mute' || this.mix.masterMuted) {
+      return { schedule, cancel: () => this.cancelScheduledCountdown() };
+    }
+
+    const rateMap: Record<number, number> = {
+      5: 0.86,
+      4: 0.93,
+      3: 1.0,
+      2: 1.1,
+      1: 1.22,
+    };
+
+    const scheduled: AudioBufferSourceNode[] = [];
+    const entries = this.voiceManifest ?? [];
+
+    for (const step of schedule.steps) {
+      const when = Math.max(ctx.currentTime, step.audioTimeSec);
+
+      // 1. Schedule countdown SFX tick / GO boom directly on AudioContext clock
+      const sfxKey = step.stepNum === 0 ? 'countdown_go' : 'countdown';
+      const sfxBuf = this.sfxBuffers.get(sfxKey);
+      if (sfxBuf && this.sfxGain) {
+        const src = ctx.createBufferSource();
+        src.buffer = sfxBuf;
+        src.playbackRate.value = step.stepNum === 0 ? 1 : rateMap[step.stepNum] ?? 1;
+        const localGain = ctx.createGain();
+        localGain.gain.value = step.stepNum === 0 ? 1.0 : 0.68;
+        src.connect(localGain);
+        localGain.connect(this.sfxGain);
+        src.start(when);
+        scheduled.push(src);
+      }
+
+      // 2. Schedule countdown voice sprite slice directly on AudioContext clock
+      const voiceCat = COUNTDOWN_VOICE_MAP[step.stepNum];
+      if (voiceCat && this.mix.voiceEnabled && this.mix.voiceVolume > 0.01 && this.voiceGain) {
+        const pool = entries.filter(
+          (e) =>
+            e.category === voiceCat &&
+            e.available &&
+            (!e.characterId || e.characterId === this.activeAnnouncerId)
+        );
+        const pick = pool[0] ?? entries.find((e) => e.category === voiceCat && e.available);
+        if (pick) {
+          const voiceBuf = this.voiceBuffers.get(pick.file);
+          if (voiceBuf) {
+            const vSrc = ctx.createBufferSource();
+            vSrc.buffer = voiceBuf;
+            vSrc.connect(this.voiceGain);
+            if (typeof pick.startMs === 'number') {
+              const offsetSec = Math.max(0, pick.startMs / 1000);
+              const durSec = Math.max(0.12, (pick.durationMs ?? 700) / 1000);
+              vSrc.start(when, offsetSec, durSec);
+            } else {
+              vSrc.start(when);
+            }
+            scheduled.push(vSrc);
+          }
+        }
+      }
+    }
+
+    this.scheduledCountdownSources = scheduled;
+    return {
+      schedule,
+      cancel: () => this.cancelScheduledCountdown(),
+    };
+  }
+
+  playCrowdCheer(profile: AudioProfile): void {
+    if (profile === 'mute' || this.mix.masterMuted) return;
+    this.unlockFromGesture();
+    this.playSfxBuffer('crowd_cheer', 1, 0.9);
+  }
+
   playFinish(profile: AudioProfile): void {
     if (profile === 'mute' || this.mix.masterMuted) return;
     this.playSfxBuffer('finish', 1, 0.9);
@@ -838,15 +1061,9 @@ export class SoundEngine {
 
   stopActiveVoice(): void {
     this.voicePlaySeq += 1;
-    try {
-      if (this.currentVoiceSource) {
-        this.currentVoiceSource.stop();
-        this.currentVoiceSource.disconnect();
-      }
-    } catch {
-      // Ignore stopped voice
-    }
+    this.fadeOutAndStopVoice(this.currentVoiceSource, this.currentVoiceNodeGain);
     this.currentVoiceSource = null;
+    this.currentVoiceNodeGain = null;
     this.voiceDuckActive = false;
     this.setVoicePlaying(false);
     this.syncGains();
@@ -1127,15 +1344,10 @@ export class SoundEngine {
       }
     }
 
-    // Cancel any previous playing voice line so strictly one voice line plays at a time
-    try {
-      if (this.currentVoiceSource) {
-        this.currentVoiceSource.stop();
-        this.currentVoiceSource.disconnect();
-      }
-    } catch {
-      // Ignore already stopped voice source
-    }
+    // Cancel any previous playing voice line with a 30ms fade-out so strictly one voice line plays at a time
+    this.fadeOutAndStopVoice(this.currentVoiceSource, this.currentVoiceNodeGain);
+    this.currentVoiceSource = null;
+    this.currentVoiceNodeGain = null;
 
     const decodedDurMs = isSprite
       ? (pick.durationMs ?? 2400)
@@ -1155,9 +1367,13 @@ export class SoundEngine {
     this.syncGains();
 
     const src = ctx.createBufferSource();
+    const voiceEnvGain = ctx.createGain();
+    voiceEnvGain.gain.setValueAtTime(1, ctx.currentTime);
     src.buffer = buf;
-    src.connect(this.voiceGain);
+    src.connect(voiceEnvGain);
+    voiceEnvGain.connect(this.voiceGain);
     this.currentVoiceSource = src;
+    this.currentVoiceNodeGain = voiceEnvGain;
 
     await new Promise<void>((resolve) => {
       let settled = false;
@@ -1166,6 +1382,7 @@ export class SoundEngine {
         settled = true;
         if (this.currentVoiceSource === src) {
           this.currentVoiceSource = null;
+          this.currentVoiceNodeGain = null;
         }
         if (mySeq === this.voicePlaySeq) {
           this.voiceDuckActive = false;
@@ -1179,12 +1396,13 @@ export class SoundEngine {
         globalThis.clearTimeout(timer);
         done();
       };
+      const startWhen = ctx.currentTime;
       if (isSprite && pick.startMs !== undefined) {
         const offsetSec = Math.max(0, pick.startMs / 1000);
         const durSec = Math.max(0.15, (pick.durationMs ?? 2400) / 1000);
-        src.start(0, offsetSec, durSec);
+        src.start(startWhen, offsetSec, durSec);
       } else {
-        src.start(0);
+        src.start(startWhen);
       }
       if (!isCountdownLine) {
         console.info(
@@ -1260,7 +1478,18 @@ export class SoundEngine {
     this.setLobbyMusicWanted(false, 120);
 
     let stingPlayed = false;
+    let scheduledVoiceAtSec: number | null = null;
     if (params.sting && this.isMusicAudible()) {
+      const ctxBefore = this.ctx;
+      const stingBuf = this.musicBuffers.get(params.sting);
+      if (ctxBefore && stingBuf && stingBuf.duration > 0) {
+        const plan = computeResultAudioSchedule({
+          ctxCurrentTimeSec: ctxBefore.currentTime,
+          stingDurationSec: stingBuf.duration,
+          pauseSec: gapMs / 1000,
+        });
+        scheduledVoiceAtSec = plan.voiceAtSec;
+      }
       await this.playMusicJingle(params.sting);
       stingPlayed = true;
     }
@@ -1268,7 +1497,12 @@ export class SoundEngine {
       return { stingPlayed, voiceOutcome: null };
     }
 
-    await waitMs(gapMs);
+    if (scheduledVoiceAtSec !== null && this.ctx && this.ctx.currentTime > 0) {
+      const remainMs = Math.max(0, Math.round((scheduledVoiceAtSec - this.ctx.currentTime) * 1000));
+      await waitMs(Math.max(gapMs, remainMs));
+    } else {
+      await waitMs(gapMs);
+    }
     if (seqToken !== this.resultSeqToken) {
       return { stingPlayed, voiceOutcome: null };
     }

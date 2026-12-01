@@ -47,12 +47,28 @@ export function generateSequence(
   return out;
 }
 
+const VOWELS = new Set(['A', 'E', 'I', 'O', 'U']);
+
 export function getDailySoloSequence(dayKey: string, kind: SoloDailyKind): string[] {
   if (kind === 'random-letters') {
     return generateSequence('shuffled', { seed: `${dayKey}:solo-random-letters`, runs: 1 });
   }
   if (kind === 'reverse') {
     return generateSequence('reverse', { runs: 1 });
+  }
+  if (kind === 'every-other') {
+    return ALPHABET.filter((_, idx) => idx % 2 === 0);
+  }
+  if (kind === 'double-vowels') {
+    const out: string[] = [];
+    for (const ch of ALPHABET) {
+      out.push(ch);
+      if (VOWELS.has(ch)) out.push(ch);
+    }
+    return out;
+  }
+  if (kind === 'speed-ladder') {
+    return [...ALPHABET.slice(0, 13), ...ALPHABET];
   }
   if (kind === 'triple-run') {
     return generateSequence('classic', { runs: 3 });
@@ -71,6 +87,9 @@ export function getDailyDuelRoundSequence(
       seed: `${dayKey}:${matchId}:${roundNumber}`,
       runs: 1,
     });
+  }
+  if (kind === 'relay') {
+    return [...ALPHABET, ...[...ALPHABET].reverse()];
   }
   if (kind === 'double-atoz') {
     return generateSequence('classic', { runs: 2 });

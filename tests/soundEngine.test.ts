@@ -230,7 +230,7 @@ describe('soundEngine WebView audio routing, sequencing, ducking & lobby music',
     );
   });
 
-  it('defaults musicVolume to 0.35 and keeps voice/captions ON, master mute OFF', () => {
+  it('defaults musicVolume to 0.35 and keeps voice/captions ON, master mute OFF, offset 0', () => {
     const engine = new SoundEngine();
     expect(engine.getMix()).toEqual({
       sfxVolume: 0.85,
@@ -240,6 +240,7 @@ describe('soundEngine WebView audio routing, sequencing, ducking & lobby music',
       masterMuted: false,
       voiceEnabled: true,
       captionsEnabled: true,
+      audioOffsetMs: 0,
     });
   });
 
@@ -332,13 +333,13 @@ describe('soundEngine WebView audio routing, sequencing, ducking & lobby music',
     expect(lobbySrc).toBeDefined();
     expect(lobbySrc?.loop).toBe(true);
 
-    // Playing a voice line ducks music to 20% of 0.35 (= 0.07) and restores on end
+    // Playing a voice line ducks music by 60% (to 40% of 0.35 = 0.14) and restores on end
     const lobbyGain = ctx.gains[3]!;
     const playPromise = engine.playVoiceLine('hype_win');
     await flushMicrotasks(6);
     expect(engine.isVoiceDuckingMusic()).toBe(true);
     const duckCalls = lobbyGain.gain.setTargetAtTime.mock.calls.map((c) => Number(c[0]));
-    expect(duckCalls.some((v) => Math.abs(v - 0.35 * 0.2) < 0.005)).toBe(true);
+    expect(duckCalls.some((v) => Math.abs(v - 0.35 * 0.4) < 0.005)).toBe(true);
 
     await playPromise;
     expect(engine.isVoiceDuckingMusic()).toBe(false);

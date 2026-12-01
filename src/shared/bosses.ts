@@ -3,8 +3,7 @@ import { hash32 } from './rng';
 import type { DailyBossSpec } from './types';
 
 /**
- * Easy-to-extend Boss Bot bank for Daily Twist.
- * Add new entries here cleanly — selection rotates by dayKey automatically.
+ * 10 distinct Boss Bots for Daily Twist (one per Twist in the 10-twist catalog).
  */
 export const DAILY_BOSSES: readonly DailyBossSpec[] = [
   {
@@ -70,10 +69,39 @@ export const DAILY_BOSSES: readonly DailyBossSpec[] = [
     playerWinLine: 'Wait did autocorrect sabotage MY keys?!',
     playerLoseLine: 'I ducking corrected your whole run right there.',
   },
+  {
+    id: 'boss-phantom-space',
+    name: 'Phantom Spacebar',
+    title: 'Silent Sprinter',
+    accentColor: '#8B5CF6',
+    introLine: 'No labels, no mercy. I type blindfolded for fun.',
+    playerWinLine: 'Okay, your muscle memory is actually terrifying.',
+    playerLoseLine: 'Lost in the dark! Turn the lights back on next time.',
+  },
+  {
+    id: 'boss-prof-qwerty',
+    name: 'Professor QWERTY',
+    title: 'Tenured Speed Demon',
+    accentColor: '#0EA5E9',
+    introLine: 'Pop quiz: alphabet in reverse, vowels doubled. Begin!',
+    playerWinLine: 'A+ with extra credit. Class dismissed!',
+    playerLoseLine: 'See me after class for remedial finger drills.',
+  },
+  {
+    id: 'boss-turbo-thumbs',
+    name: 'Turbo Thumbs',
+    title: 'Glass-Tap Overlord',
+    accentColor: '#F97316',
+    introLine: 'Built for mobile chaos and desktop precision. Keep up!',
+    playerWinLine: 'Whoa—those thumbs just broke the sound barrier!',
+    playerLoseLine: 'Cracked screen energy beat you cleanly today.',
+  },
 ];
 
 export function pickBossForDay(dayKey: string): DailyBossSpec {
   const dayNumber = getDayNumber(dayKey);
-  const idx = ((dayNumber + (hash32(dayKey) % 2)) % DAILY_BOSSES.length + DAILY_BOSSES.length) % DAILY_BOSSES.length;
+  const idx =
+    (((dayNumber + (hash32(dayKey) % 2)) % DAILY_BOSSES.length) + DAILY_BOSSES.length) %
+    DAILY_BOSSES.length;
   return DAILY_BOSSES[idx] ?? DAILY_BOSSES[0]!;
 }

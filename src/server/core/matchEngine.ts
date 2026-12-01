@@ -42,6 +42,7 @@ import { buildInitialMatchState } from './matchmaking';
 import {
   REDIS_KEYS,
   appendNormalizedRecentTime,
+  appendProfileRecentMatch,
   applyDailyCompletionStreak,
   createRandomId,
   getProfile,
@@ -50,6 +51,7 @@ import {
   markPlayerRacedToday,
   recordDuelDailyBoardEntry,
   recordFlaggedRun,
+  recordProfileModePb,
   saveWinStreakProgress,
   updateRankedRatingAndRecord,
 } from './redisStore';
@@ -552,6 +554,30 @@ async function applyMatchCompletionRewards(
         calc.newWinStreak,
         nowMs
       );
+      const bestRoundMs = match.roundHistory
+        .map((r) => r.players[p.userId]?.validTimeMs ?? null)
+        .filter((t): t is number => t !== null && t > 0)
+        .sort((a, b) => a - b)[0] ?? null;
+      if (bestRoundMs !== null) {
+        await recordProfileModePb({
+          userId: p.userId,
+          key: '1v1:ranked',
+          label: '1v1 Ranked',
+          timeMs: bestRoundMs,
+          dayKey: match.dayKey,
+        });
+      }
+      await appendProfileRecentMatch(p.userId, {
+        id: match.matchId,
+        mode: 'ranked',
+        ruleName: 'Ranked 1v1',
+        result: won ? 'win' : 'loss',
+        timeMs: bestRoundMs,
+        opponent: oppParticipant?.username ?? 'Opponent',
+        eloDelta: calc.delta,
+        dayKey: match.dayKey,
+        atMs: nowMs,
+      });
       await syncUserRankedAndCupFlair(p.userId).catch(() => false);
 
       eloChanges[p.userId] = {

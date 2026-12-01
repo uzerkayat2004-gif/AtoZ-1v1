@@ -18,7 +18,7 @@ import {
   extractOffsetsFromKeyLog,
 } from '../../shared/ghosts';
 import { computePercentileFaster, evaluateSoloAttempt } from '../../shared/scoring';
-import { generateSequence } from '../../shared/sequences';
+import { generateSequence, getDailySoloSequence } from '../../shared/sequences';
 import {
   buildTwistBossGhost,
   didBeatDailyBoss,
@@ -85,6 +85,7 @@ import {
 import {
   REDIS_KEYS,
   appendNormalizedRecentTime,
+  appendProfileRecentMatch,
   applyDailyCompletionStreak,
   consumeRaceToken,
   consumeTwistRaceToken,
@@ -108,6 +109,7 @@ import {
   mergePlayerLetterStats,
   recordFlaggedRun,
   recordGhostRun,
+  recordProfileModePb,
   recordSoloDailyBoardEntry,
   recordTwistDailyFinish,
   triggerSoloRaceCountdown,
@@ -378,17 +380,20 @@ api.post('/race/start', async (c) => {
   let runs = 1;
   let isPractice = false;
   let challengeName = 'Solo Sprint';
+  let soloKind = mode === 'solo-daily' ? daily.solo.kind : undefined;
+  let suddenDeath = false;
+  let blindAfterIndex: number | undefined;
 
   if (mode === 'solo-daily') {
     const soloDone = await redis.get(REDIS_KEYS.soloDone(dayKey, player.userId));
     isPractice = Boolean(soloDone);
-    sequence =
-      daily.solo.sequenceMode === 'shuffled'
-        ? generateSequence('shuffled', { seed: `${dayKey}:solo-community-or-daily`, runs: daily.solo.runs })
-        : generateSequence(daily.solo.sequenceMode, { runs: daily.solo.runs });
+    sequence = getDailySoloSequence(dayKey, daily.solo.kind);
     limitMs = daily.solo.limitMs;
     runs = daily.solo.runs;
     challengeName = daily.solo.name;
+    soloKind = daily.solo.kind;
+    suddenDeath = Boolean(daily.solo.suddenDeath);
+    blindAfterIndex = daily.solo.blindAfterIndex ?? undefined;
   } else {
     sequence = generateSequence('classic', { runs: 1 });
   }
@@ -396,6 +401,9 @@ api.post('/race/start', async (c) => {
   const issued = await issueRaceToken({
     userId: player.userId,
     mode,
+    soloKind,
+    suddenDeath,
+    blindAfterIndex,
     dayKey,
     sequence,
     limitMs,
@@ -425,6 +433,9 @@ api.post('/race/start', async (c) => {
     {
       raceId: issued.token.raceId,
       mode: issued.token.mode,
+      soloKind: issued.token.soloKind,
+      suddenDeath: issued.token.suddenDeath,
+      blindAfterIndex: issued.token.blindAfterIndex,
       dayKey: issued.token.dayKey,
       sequence: issued.token.sequence,
       serverStartAt: null,
@@ -477,7 +488,8 @@ api.post('/solo/finish', async (c) => {
 
   const nowMs = Date.now();
   const keyLog: KeyLogEntry[] = Array.isArray(body.keyLog) ? body.keyLog : [];
-  const allowIncomplete = Boolean(body.timedOut);
+  const soloSuddenDeathFailed = Boolean(token.suddenDeath && keyLog.some((e) => !e[2]));
+  const allowIncomplete = Boolean(body.timedOut || soloSuddenDeathFailed);
 
   const validation = validateKeyLog({
     keyLog,
@@ -493,8 +505,8 @@ api.post('/solo/finish', async (c) => {
   }
 
   const evalRes = evaluateSoloAttempt({
-    completedSequence: validation.completed,
-    validTimeMs: validation.timeMs,
+    completedSequence: !soloSuddenDeathFailed && validation.completed,
+    validTimeMs: soloSuddenDeathFailed ? null : validation.timeMs,
     limitMs: token.limitMs,
   });
 
@@ -668,6 +680,29 @@ api.post('/solo/finish', async (c) => {
         rank !== null ? computePercentileFaster(rank, totalPlayers) : null;
     }
   }
+
+  if (!validation.flaggedUnverified && evalRes.completed && validation.timeMs !== null) {
+    const pbKey =
+      token.mode === 'sprint'
+        ? 'sprint:classic'
+        : `solo:${token.soloKind ?? 'daily'}`;
+    await recordProfileModePb({
+      userId: player.userId,
+      key: pbKey,
+      label: token.mode === 'sprint' ? 'Solo Sprint' : `Solo · ${token.challengeName}`,
+      timeMs: validation.timeMs,
+      dayKey: token.dayKey,
+    });
+  }
+  await appendProfileRecentMatch(player.userId, {
+    id: token.raceId,
+    mode: token.mode === 'sprint' ? 'sprint' : 'solo',
+    ruleName: token.challengeName,
+    result: (token.mode === 'sprint' ? validation.completed : evalRes.passed) ? 'win' : 'loss',
+    timeMs: validation.timeMs,
+    dayKey: token.dayKey,
+    atMs: nowMs,
+  });
 
   const [updatedProfile, shareLocked] = await Promise.all([
     getProfile(player.userId),
@@ -1291,7 +1326,7 @@ api.post('/twist/start', async (c) => {
   const twist = getTwistForDay(dayKey);
   const boss = pickBossForDay(dayKey);
   const bossTargetMs = await getTwistBossTargetForDay(dayKey);
-  const sequence = getTwistSequence(twist.id);
+  const sequence = getTwistSequence(twist.id, dayKey);
   const bossGhost = buildTwistBossGhost({
     dayKey,
     twist,
@@ -1407,6 +1442,26 @@ api.post('/twist/finish', async (c) => {
     deadAtLetter,
     bossBadgeLabel: `${twist.name} vs ${boss.name} (${token.dayKey})`,
     nowMs,
+  });
+
+  if (passed && finalTimeMs !== null) {
+    await recordProfileModePb({
+      userId: player.userId,
+      key: `twist:${twist.id}`,
+      label: `Twist · ${twist.name}`,
+      timeMs: finalTimeMs,
+      dayKey: token.dayKey,
+    });
+  }
+  await appendProfileRecentMatch(player.userId, {
+    id: token.raceId,
+    mode: 'twist',
+    ruleName: twist.name,
+    result: beatBoss ? 'win' : 'loss',
+    timeMs: finalTimeMs,
+    opponent: boss.name,
+    dayKey: token.dayKey,
+    atMs: nowMs,
   });
 
   const updatedProfile = (await getProfile(player.userId, nowMs)) ?? {

@@ -247,6 +247,45 @@ export function SettingsModal({
                 />
               </div>
 
+              <div className="space-y-1 border-t border-line pt-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-ink-2">Audio offset</span>
+                  <div className="flex items-center gap-2">
+                    <span
+                      data-testid="audio-offset-value"
+                      className="font-mono text-[11px] font-bold text-ink"
+                    >
+                      {settings.audioOffsetMs > 0 ? `+${settings.audioOffsetMs}` : settings.audioOffsetMs} ms
+                    </span>
+                    {settings.audioOffsetMs !== 0 && (
+                      <button
+                        type="button"
+                        onClick={() => onUpdateSetting('audioOffsetMs', 0)}
+                        className="cursor-pointer rounded bg-black/5 px-1.5 py-0.5 text-[10px] font-bold text-ink-3 hover:text-ink dark:bg-white/8"
+                      >
+                        Reset
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <input
+                  type="range"
+                  aria-label="Audio offset"
+                  data-testid="audio-offset-slider"
+                  min={-300}
+                  max={300}
+                  step={10}
+                  value={settings.audioOffsetMs}
+                  onChange={(e) => onUpdateSetting('audioOffsetMs', Number(e.target.value))}
+                  className="h-1.5 w-full cursor-pointer accent-[var(--color-accent)]"
+                />
+                <div className="flex justify-between font-mono text-[10px] text-ink-3">
+                  <span>-300 ms</span>
+                  <span>0 ms</span>
+                  <span>+300 ms</span>
+                </div>
+              </div>
+
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                 <button
                   type="button"

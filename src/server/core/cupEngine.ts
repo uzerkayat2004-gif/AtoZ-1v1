@@ -39,6 +39,7 @@ import { awardCupChampionFlair } from './redditHelpers';
 import {
   REDIS_KEYS,
   incrementCupChampionWin,
+  incrementCupPodium,
   markPlayerRacedToday,
 } from './redisStore';
 
@@ -204,6 +205,7 @@ async function applyCupProgression(
 
     if (canReceiveCupChampionRewards(next.champion)) {
       await incrementCupChampionWin(next.champion.userId, nowMs);
+      await incrementCupPodium(next.champion.userId);
       await awardCupChampionFlair({
         userId: next.champion.userId,
         username: next.champion.username,
@@ -214,6 +216,25 @@ async function applyCupProgression(
       console.info(
         `[cup] Bots took the Cup for ${next.dayKey} (${next.champion.username}); no Champion flair/win awarded`
       );
+    }
+
+    // Credit Top-3 podium finishes for runner-up and semifinalists
+    const finalMatch = next.playoffMatches.find((m) => m.roundKind === 'final');
+    const semiMatches = next.playoffMatches.filter((m) => m.roundKind === 'semis');
+    const podiumIds = new Set<string>();
+    if (finalMatch?.p1 && finalMatch.p2 && finalMatch.winnerUserId) {
+      const runnerUp =
+        finalMatch.p1.userId === finalMatch.winnerUserId ? finalMatch.p2 : finalMatch.p1;
+      if (!runnerUp.isBot) podiumIds.add(runnerUp.userId);
+    }
+    for (const sm of semiMatches) {
+      if (sm.p1 && sm.p2 && sm.winnerUserId) {
+        const loser = sm.p1.userId === sm.winnerUserId ? sm.p2 : sm.p1;
+        if (!loser.isBot) podiumIds.add(loser.userId);
+      }
+    }
+    for (const uid of podiumIds) {
+      await incrementCupPodium(uid);
     }
   }
 

@@ -1452,16 +1452,32 @@ export function ResultView({
               <p className="mt-1.5 text-xs italic text-ink-2">“{data.gremlinLine}”</p>
             </div>
 
-            {/* Today's 3 Pranks Summary */}
-            <div className="flex flex-wrap justify-center gap-1.5">
-              {trollSession.pranks.map((p) => (
-                <span
-                  key={p.kind}
-                  className="subtile rounded-full px-2.5 py-0.5 font-mono text-[10px] font-bold text-ink-2"
-                >
-                  {p.label} ({p.triggerLetter})
-                </span>
-              ))}
+            {/* Post-run "You survived" prank recap */}
+            <div className="subtile space-y-1.5 rounded-2xl p-3 text-left" data-testid="troll-survived-recap">
+              <div className="font-mono text-[10px] font-extrabold uppercase tracking-wider text-lime-600 dark:text-lime-300">
+                {data.completed
+                  ? `You survived ${trollSession.pranks.length} pranks`
+                  : `Pranks faced (${(data.pranksSurvived ?? []).length}/${trollSession.pranks.length})`}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {trollSession.pranks.map((p) => {
+                  const survived =
+                    data.completed || (data.pranksSurvived ?? []).includes(p.label);
+                  return (
+                    <span
+                      key={p.kind}
+                      className={`rounded-full px-2.5 py-0.5 font-mono text-[10px] font-bold ${
+                        survived
+                          ? 'bg-lime-500/15 text-lime-700 dark:text-lime-300'
+                          : 'bg-black/5 text-ink-3 dark:bg-white/8'
+                      }`}
+                    >
+                      {survived ? '✓ ' : ''}
+                      {p.label} ({p.triggerLetter})
+                    </span>
+                  );
+                })}
+              </div>
             </div>
 
             <div className="grid grid-cols-2 gap-2 text-left">

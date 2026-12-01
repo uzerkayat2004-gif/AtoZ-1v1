@@ -154,14 +154,38 @@ export type VoiceCategory =
   | 'gremlin_freeze'
   | 'gremlin_shuffle'
   | 'gremlin_upside_down'
+  | 'gremlin_ghost_key'
+  | 'gremlin_mirror'
+  | 'gremlin_blackout_blink'
+  | 'gremlin_key_swap'
+  | 'gremlin_double_tap'
+  | 'gremlin_invisible'
+  | 'gremlin_decoy'
+  | 'gremlin_fake_finish'
+  | 'gremlin_shake'
+  | 'gremlin_tiny_text'
+  | 'gremlin_color_lie'
+  | 'gremlin_slow_motion'
   | 'gremlin_win'
   | 'gremlin_lose'
+  | 'cup_ceremony_winner'
+  | 'cup_ceremony_close'
   | 'welcome_first_visit'
   | 'explain_solo_beat_the_clock'
+  | 'explain_solo_classic_sprint'
+  | 'explain_solo_every_other'
+  | 'explain_solo_double_vowels'
+  | 'explain_solo_no_mistakes'
+  | 'explain_solo_blind_after_5'
+  | 'explain_solo_speed_ladder'
   | 'explain_solo_random_letters'
   | 'explain_solo_reverse'
   | 'explain_solo_triple_run'
   | 'explain_duel_random_letters'
+  | 'explain_duel_mirror'
+  | 'explain_duel_sudden_death'
+  | 'explain_duel_handicap'
+  | 'explain_duel_first_to_3'
   | 'explain_duel_double_atoz'
   | 'explain_duel_reverse'
   | 'explain_duel_win_streak'
@@ -172,6 +196,10 @@ export type VoiceCategory =
   | 'explain_twist_vowel_free'
   | 'explain_twist_blackout'
   | 'explain_twist_mirror'
+  | 'explain_twist_double_vowels'
+  | 'explain_twist_blind_5'
+  | 'explain_twist_shuffled_sprint'
+  | 'explain_twist_half_reverse'
   | 'explain_troll_daily'
   | 'explain_cup_daily';
 
@@ -179,6 +207,18 @@ export function resolveSoloExplainerCategory(kind: SoloDailyKind): VoiceCategory
   switch (kind) {
     case 'beat-the-clock':
       return 'explain_solo_beat_the_clock';
+    case 'classic-sprint':
+      return 'explain_solo_classic_sprint';
+    case 'every-other':
+      return 'explain_solo_every_other';
+    case 'double-vowels':
+      return 'explain_solo_double_vowels';
+    case 'no-mistakes':
+      return 'explain_solo_no_mistakes';
+    case 'blind-after-5':
+      return 'explain_solo_blind_after_5';
+    case 'speed-ladder':
+      return 'explain_solo_speed_ladder';
     case 'random-letters':
       return 'explain_solo_random_letters';
     case 'reverse':
@@ -192,8 +232,17 @@ export function resolveDuelExplainerCategory(kind: DuelDailyKind | 'ranked'): Vo
   switch (kind) {
     case 'random-letters':
       return 'explain_duel_random_letters';
+    case 'mirror-duel':
+      return 'explain_duel_mirror';
+    case 'sudden-death':
+      return 'explain_duel_sudden_death';
+    case 'handicap':
+      return 'explain_duel_handicap';
+    case 'relay':
     case 'double-atoz':
       return 'explain_duel_double_atoz';
+    case 'first-to-3':
+      return 'explain_duel_first_to_3';
     case 'reverse':
       return 'explain_duel_reverse';
     case 'win-streak':
@@ -217,5 +266,13 @@ export function resolveTwistExplainerCategory(twistId: TwistId): VoiceCategory {
       return 'explain_twist_blackout';
     case 'mirror':
       return 'explain_twist_mirror';
+    case 'double-vowels':
+      return 'explain_twist_double_vowels';
+    case 'blind-5':
+      return 'explain_twist_blind_5';
+    case 'shuffled-sprint':
+      return 'explain_twist_shuffled_sprint';
+    case 'half-reverse':
+      return 'explain_twist_half_reverse';
   }
 }

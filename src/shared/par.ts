@@ -14,6 +14,10 @@ export const PAR_MS = {
   'sudden-death': 12_000,
   blackout: 28_000,
   mirror: 30_000,
+  'double-vowels': 14_000,
+  'blind-5': 26_000,
+  'shuffled-sprint': 16_000,
+  'half-reverse': 15_000,
 } as const;
 
 export function getModeParMs(params: {

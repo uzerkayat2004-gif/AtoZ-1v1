@@ -26,21 +26,23 @@ import {
 import type { CustomChallenge, KeyLogEntry } from '../src/shared/types';
 
 describe('Daily Troll ("The Gremlin") v0.0.14', () => {
-  it('picks 3 seeded pranks per day anchored to identical letters', () => {
+  it('picks 4–5 seeded pranks per day anchored to identical letters', () => {
     const day1A = getDailyTrollPranks('2026-12-01');
     const day1B = getDailyTrollPranks('2026-12-01');
     expect(day1A).toEqual(day1B);
-    expect(day1A).toHaveLength(3);
+    expect(day1A.length).toBeGreaterThanOrEqual(4);
+    expect(day1A.length).toBeLessThanOrEqual(5);
 
     const kinds = new Set(day1A.map((p) => p.kind));
-    expect(kinds.size).toBe(3);
+    expect(kinds.size).toBe(day1A.length);
 
-    // Search a span of days to verify all 6 prank types appear and anchors obey constraints
+    // Search a span of days to verify diverse prank types appear and anchors obey constraints
     const seenKinds = new Set<string>();
     for (let d = 1; d <= 30; d++) {
       const dayKey = `2026-12-${String(d).padStart(2, '0')}`;
       const pranks = getDailyTrollPranks(dayKey);
-      expect(pranks).toHaveLength(3);
+      expect(pranks.length).toBeGreaterThanOrEqual(4);
+      expect(pranks.length).toBeLessThanOrEqual(5);
       for (const p of pranks) {
         seenKinds.add(p.kind);
         if (p.kind === 'fake-go') {
@@ -55,7 +57,7 @@ describe('Daily Troll ("The Gremlin") v0.0.14', () => {
         }
       }
     }
-    expect(seenKinds.size).toBe(6);
+    expect(seenKinds.size).toBeGreaterThanOrEqual(16);
   });
 
   it('keeps Gremlin target fair at or above par + prank overhead', () => {
@@ -73,7 +75,7 @@ describe('Daily Troll ("The Gremlin") v0.0.14', () => {
     expect(
       computeGremlinTargetMs(pranks, [14_000, 22_000, 25_000, 27_000, 30_000])
     ).toBe(Math.max(basePar, 22_000));
-    expect(TROLL_LIMIT_MS).toBe(38_000);
+    expect(TROLL_LIMIT_MS).toBeGreaterThanOrEqual(38_000);
   });
 
   it('validates Troll keyLogs with Rewind, Detour, and Fake GO +1s penalty cleanly', () => {

@@ -49,40 +49,39 @@ describe('Seeded sequences and daily calendar math', () => {
     expect(r1).not.toEqual(r2);
   });
 
-  it('cycles solo & 1v1 daily challenges every 4 days and Beat the Clock every 12 days', () => {
-    const baseMs = Date.UTC(2026, 10, 30); // find a day where dayNumber % 4 === 0
+  it('cycles 10 solo daily rules, 6 1v1 formats, and rotates Beat the Clock targets', () => {
+    const baseMs = Date.UTC(2026, 10, 30);
     const baseKey = getUtcDayKey(baseMs, null);
     const baseNum = getDayNumber(baseKey);
-    const offsetToZero = (4 - (baseNum % 4)) % 4;
+    const offsetToZeroSolo = (10 - (baseNum % 10)) % 10;
+    const offsetToZeroDuel = (6 - (baseNum % 6)) % 6;
 
-    const day0Key = getUtcDayKey(baseMs + offsetToZero * 86_400_000, null);
-    const day1Key = getUtcDayKey(baseMs + (offsetToZero + 1) * 86_400_000, null);
-    const day2Key = getUtcDayKey(baseMs + (offsetToZero + 2) * 86_400_000, null);
-    const day3Key = getUtcDayKey(baseMs + (offsetToZero + 3) * 86_400_000, null);
-    const day4Key = getUtcDayKey(baseMs + (offsetToZero + 4) * 86_400_000, null);
-    const day8Key = getUtcDayKey(baseMs + (offsetToZero + 8) * 86_400_000, null);
+    const soloKinds = Array.from({ length: 10 }, (_, idx) =>
+      getSoloChallengeForDay(getUtcDayKey(baseMs + (offsetToZeroSolo + idx) * 86_400_000, null))
+    );
+    expect(soloKinds[0]!.kind).toBe('beat-the-clock');
+    expect(soloKinds[1]!.kind).toBe('classic-sprint');
+    expect(soloKinds[2]!.kind).toBe('reverse');
+    expect(soloKinds[9]!.kind).toBe('triple-run');
+    expect(soloKinds[9]!.letterCount).toBe(78);
+    expect(new Set(soloKinds.map((s) => s.kind)).size).toBe(10);
 
-    expect(getSoloChallengeForDay(day0Key).kind).toBe('beat-the-clock');
-    expect(getDuelChallengeForDay(day0Key).kind).toBe('random-letters');
+    const duelKinds = Array.from({ length: 6 }, (_, idx) =>
+      getDuelChallengeForDay(getUtcDayKey(baseMs + (offsetToZeroDuel + idx) * 86_400_000, null))
+    );
+    expect(duelKinds[0]!.kind).toBe('random-letters');
+    expect(duelKinds[1]!.kind).toBe('mirror-duel');
+    expect(duelKinds[5]!.kind).toBe('first-to-3');
+    expect(duelKinds[5]!.seriesFormat).toBe(5);
+    expect(new Set(duelKinds.map((d) => d.kind)).size).toBe(6);
 
-    expect(getSoloChallengeForDay(day1Key).kind).toBe('random-letters');
-    expect(getDuelChallengeForDay(day1Key).kind).toBe('double-atoz');
-    expect(getDuelChallengeForDay(day1Key).roundLimitMs).toBe(60000);
-
-    expect(getSoloChallengeForDay(day2Key).kind).toBe('reverse');
-    expect(getDuelChallengeForDay(day2Key).kind).toBe('reverse');
-
-    expect(getSoloChallengeForDay(day3Key).kind).toBe('triple-run');
-    expect(getSoloChallengeForDay(day3Key).letterCount).toBe(78);
-    expect(getDuelChallengeForDay(day3Key).kind).toBe('win-streak');
-    expect(getDuelChallengeForDay(day3Key).streakTarget).toBe(3);
-
-    // Beat the Clock rotates targets [12000, 10000, 9000] every 4 days
-    const targets = [
-      getSoloChallengeForDay(day0Key).limitMs,
-      getSoloChallengeForDay(day4Key).limitMs,
-      getSoloChallengeForDay(day8Key).limitMs,
-    ];
+    // Beat the Clock rotates targets [12000, 10000, 9000] across consecutive 10-day cycles
+    const targets = [0, 10, 20].map(
+      (delta) =>
+        getSoloChallengeForDay(
+          getUtcDayKey(baseMs + (offsetToZeroSolo + delta) * 86_400_000, null)
+        ).limitMs
+    );
     expect(new Set(targets)).toEqual(new Set([12000, 10000, 9000]));
   });
 

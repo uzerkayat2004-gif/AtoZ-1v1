@@ -28,21 +28,27 @@ import {
 import {
   computeGremlinTargetMs,
   getDailyTrollPranks,
+  getTrollWeekdayDifficulty,
   isTrollKeyboardDay,
   TROLL_LIMIT_MS,
 } from '../../shared/troll';
+import { getUtcDayKey } from '../../shared/calendar';
 import { getDailyAnnouncerForDay, type ExplainerChallengeKind } from '../../shared/voices';
 import type {
   BoardTabId,
   DuelDailyStatus,
+  EloHistoryPoint,
   FlaggedRunRecord,
   GhostRun,
   LeaderboardResponse,
   LeaderboardRow,
+  ModePbEntry,
   PlayerProfile,
   QueueType,
   RankedStanding,
   RankingScope,
+  RecentMatchEntry,
+  SoloDailyKind,
   SoloStatus,
   TrollPrankSpec,
   TrollStatus,
@@ -187,6 +193,60 @@ function parseLetterStats(raw: string | undefined): Record<string, { totalMs: nu
   }
 }
 
+function parseEloHistory(raw: string | undefined): EloHistoryPoint[] {
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (x): x is EloHistoryPoint =>
+          Boolean(x) &&
+          typeof x === 'object' &&
+          typeof (x as EloHistoryPoint).dayKey === 'string' &&
+          typeof (x as EloHistoryPoint).elo === 'number'
+      )
+      .slice(-14);
+  } catch {
+    return [];
+  }
+}
+
+function parseModePbs(raw: string | undefined): Record<string, ModePbEntry> {
+  if (!raw) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return {};
+    const out: Record<string, ModePbEntry> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (v && typeof v === 'object') {
+        const rec = v as Partial<ModePbEntry>;
+        if (typeof rec.timeMs === 'number' && rec.timeMs > 0 && typeof rec.label === 'string') {
+          out[k] = {
+            timeMs: rec.timeMs,
+            label: rec.label,
+            setAtDayKey: typeof rec.setAtDayKey === 'string' ? rec.setAtDayKey : '',
+          };
+        }
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function parseRecentMatches(raw: string | undefined): RecentMatchEntry[] {
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return (parsed as RecentMatchEntry[]).slice(0, 10);
+  } catch {
+    return [];
+  }
+}
+
 export async function syncUserGeoSortedSets(
   userId: string,
   rating: number,
@@ -254,6 +314,18 @@ export async function getProfile(
     rankedWins: parseIntOrDefault(raw['rankedWins'], 0),
     rankedLosses: parseIntOrDefault(raw['rankedLosses'], 0),
     rankedWinStreak: parseIntOrDefault(raw['rankedWinStreak'], 0),
+    bestWinStreak: parseIntOrDefault(
+      raw['bestWinStreak'],
+      parseIntOrDefault(raw['rankedWinStreak'], 0)
+    ),
+    eloDeltaToday:
+      raw['eloDeltaDayKey'] === getUtcDayKey(nowMs)
+        ? parseIntOrDefault(raw['eloDeltaToday'], 0)
+        : 0,
+    eloDeltaDayKey: raw['eloDeltaDayKey'] ? raw['eloDeltaDayKey'] : undefined,
+    eloHistory: parseEloHistory(raw['eloHistory']),
+    modePbs: parseModePbs(raw['modePbs']),
+    recentMatches: parseRecentMatches(raw['recentMatches']),
     lastRankedAt,
     sprintPbMs: Number.isFinite(sprintParsed) && sprintParsed > 0 ? sprintParsed : null,
     pbOffsetsMs: parsePbOffsets(raw['pbOffsetsMs']),
@@ -262,6 +334,7 @@ export async function getProfile(
     bestStreak: parseIntOrDefault(raw['bestStreak'], 0),
     lastStreakDay: raw['lastStreakDay'] ? raw['lastStreakDay'] : null,
     cupWins: parseIntOrDefault(raw['cupWins'], 0),
+    cupPodiums: parseIntOrDefault(raw['cupPodiums'], 0),
     challengeMakerCount: effectiveChallengeMakerCount,
     twistStreak: parseIntOrDefault(raw['twistStreak'], 0),
     bestTwistStreak: parseIntOrDefault(raw['bestTwistStreak'], 0),
@@ -509,12 +582,26 @@ export async function updateRankedRatingAndRecord(
   const clamped = Math.max(0, Math.round(newRating));
   const rankedWins = profile.rankedWins + (won ? 1 : 0);
   const rankedLosses = profile.rankedLosses + (won ? 0 : 1);
+  const bestWinStreak = Math.max(profile.bestWinStreak ?? 0, newWinStreak);
+  const todayKey = getUtcDayKey(nowMs);
+  const delta = clamped - profile.rating;
+  const eloDeltaToday =
+    profile.eloDeltaDayKey === todayKey ? (profile.eloDeltaToday ?? 0) + delta : delta;
+  const prevHistory = profile.eloHistory ?? [];
+  const nextHistory: EloHistoryPoint[] = [
+    ...prevHistory.filter((pt) => pt.dayKey !== todayKey),
+    { dayKey: todayKey, elo: clamped },
+  ].slice(-14);
 
   await redis.hSet(REDIS_KEYS.profile(userId), {
     rating: String(clamped),
     rankedWins: String(rankedWins),
     rankedLosses: String(rankedLosses),
     rankedWinStreak: String(newWinStreak),
+    bestWinStreak: String(bestWinStreak),
+    eloDeltaToday: String(eloDeltaToday),
+    eloDeltaDayKey: todayKey,
+    eloHistory: JSON.stringify(nextHistory),
     lastRankedAt: String(nowMs),
     lastDecayAt: String(nowMs),
   });
@@ -526,8 +613,55 @@ export async function updateRankedRatingAndRecord(
     rankedWins,
     rankedLosses,
     rankedWinStreak: newWinStreak,
+    bestWinStreak,
+    eloDeltaToday,
+    eloDeltaDayKey: todayKey,
+    eloHistory: nextHistory,
     lastRankedAt: nowMs,
   };
+}
+
+export async function recordProfileModePb(params: {
+  userId: string;
+  key: string;
+  label: string;
+  timeMs: number;
+  dayKey: string;
+}): Promise<void> {
+  if (!Number.isFinite(params.timeMs) || params.timeMs <= 0) return;
+  const profile = await getProfile(params.userId);
+  if (!profile) return;
+  const map = { ...(profile.modePbs ?? {}) };
+  const existing = map[params.key];
+  if (!existing || params.timeMs < existing.timeMs) {
+    map[params.key] = {
+      timeMs: Math.round(params.timeMs),
+      label: params.label,
+      setAtDayKey: params.dayKey,
+    };
+    await redis.hSet(REDIS_KEYS.profile(params.userId), {
+      modePbs: JSON.stringify(map),
+    });
+  }
+}
+
+export async function appendProfileRecentMatch(
+  userId: string,
+  entry: RecentMatchEntry
+): Promise<void> {
+  const profile = await getProfile(userId);
+  if (!profile) return;
+  const next = [entry, ...(profile.recentMatches ?? [])].slice(0, 10);
+  await redis.hSet(REDIS_KEYS.profile(userId), {
+    recentMatches: JSON.stringify(next),
+  });
+}
+
+export async function incrementCupPodium(userId: string): Promise<void> {
+  if (!userId || userId.startsWith('bot-')) return;
+  const exists = await redis.hGet(REDIS_KEYS.profile(userId), 'username');
+  if (!exists) return;
+  await redis.hIncrBy(REDIS_KEYS.profile(userId), 'cupPodiums', 1);
 }
 
 export async function applyRankedDecaySweep(nowMs: number = Date.now()): Promise<number> {
@@ -1422,6 +1556,9 @@ export type StoredRaceToken = {
   raceId: string;
   userId: string;
   mode: 'solo-daily' | 'sprint';
+  soloKind?: SoloDailyKind | undefined;
+  suddenDeath?: boolean | undefined;
+  blindAfterIndex?: number | undefined;
   dayKey: string;
   sequence: string[];
   serverStartAt: number | null;
@@ -1435,6 +1572,9 @@ export type StoredRaceToken = {
 export async function issueRaceToken(params: {
   userId: string;
   mode: 'solo-daily' | 'sprint';
+  soloKind?: SoloDailyKind | undefined;
+  suddenDeath?: boolean | undefined;
+  blindAfterIndex?: number | undefined;
   dayKey: string;
   sequence: string[];
   limitMs: number | null;
@@ -1458,6 +1598,9 @@ export async function issueRaceToken(params: {
     raceId,
     userId: params.userId,
     mode: params.mode,
+    ...(params.soloKind ? { soloKind: params.soloKind } : {}),
+    ...(params.suddenDeath ? { suddenDeath: true } : {}),
+    ...(params.blindAfterIndex !== undefined ? { blindAfterIndex: params.blindAfterIndex } : {}),
     dayKey: params.dayKey,
     sequence: params.sequence,
     serverStartAt: null,
@@ -1929,12 +2072,12 @@ export type StoredTrollToken = {
 export async function getTrollGremlinTargetForDay(dayKey: string): Promise<number> {
   const pranks = getDailyTrollPranks(dayKey);
   const raw = await redis.get(REDIS_KEYS.trollTimes(dayKey));
-  if (!raw) return computeGremlinTargetMs(pranks, []);
+  if (!raw) return computeGremlinTargetMs(pranks, [], dayKey);
   try {
     const parsed = JSON.parse(raw) as number[];
-    return computeGremlinTargetMs(pranks, Array.isArray(parsed) ? parsed : []);
+    return computeGremlinTargetMs(pranks, Array.isArray(parsed) ? parsed : [], dayKey);
   } catch {
-    return computeGremlinTargetMs(pranks, []);
+    return computeGremlinTargetMs(pranks, [], dayKey);
   }
 }
 
@@ -1944,6 +2087,7 @@ export async function getTrollStatus(
 ): Promise<TrollStatus> {
   const pranks = getDailyTrollPranks(dayKey);
   const isKeyboardDay = isTrollKeyboardDay(dayKey);
+  const difficulty = getTrollWeekdayDifficulty(dayKey);
   const [totalPlayers, beatenRaw, gremlinTargetMs, doneRaw, rankZero, profile] = await Promise.all([
     redis.zCard(REDIS_KEYS.lbTroll(dayKey)),
     redis.get(REDIS_KEYS.trollBeaten(dayKey)),
@@ -1970,6 +2114,7 @@ export async function getTrollStatus(
   return {
     dayKey,
     isKeyboardDay,
+    difficultyLabel: difficulty.label,
     limitMs: TROLL_LIMIT_MS,
     gremlinTargetMs,
     pranks,

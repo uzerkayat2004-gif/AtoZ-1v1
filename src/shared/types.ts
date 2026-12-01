@@ -14,12 +14,23 @@ export type ChallengeMode =
 
 export type SoloDailyKind =
   | 'beat-the-clock'
-  | 'random-letters'
+  | 'classic-sprint'
   | 'reverse'
+  | 'every-other'
+  | 'double-vowels'
+  | 'no-mistakes'
+  | 'blind-after-5'
+  | 'random-letters'
+  | 'speed-ladder'
   | 'triple-run';
 
 export type DuelDailyKind =
   | 'random-letters'
+  | 'mirror-duel'
+  | 'sudden-death'
+  | 'handicap'
+  | 'relay'
+  | 'first-to-3'
   | 'double-atoz'
   | 'reverse'
   | 'win-streak';
@@ -72,6 +83,7 @@ export type GameSettings = {
   masterMuted: boolean;
   voiceEnabled: boolean;
   captionsEnabled: boolean;
+  audioOffsetMs: number;
 };
 
 /**
@@ -81,7 +93,7 @@ export type GameSettings = {
 export type KeyLogEntry = readonly [number, number, boolean];
 
 export type SoloChallengeSpec = {
-  index: 0 | 1 | 2 | 3;
+  index: number;
   kind: SoloDailyKind;
   name: string;
   description: string;
@@ -89,10 +101,12 @@ export type SoloChallengeSpec = {
   runs: number;
   letterCount: number;
   limitMs: number;
+  suddenDeath?: boolean | undefined;
+  blindAfterIndex?: number | null | undefined;
 };
 
 export type DuelChallengeSpec = {
-  index: 0 | 1 | 2 | 3;
+  index: number;
   kind: DuelDailyKind;
   name: string;
   description: string;
@@ -102,6 +116,9 @@ export type DuelChallengeSpec = {
   letterCount: number;
   roundLimitMs: number;
   streakTarget?: number | undefined;
+  mirrored?: boolean | undefined;
+  suddenDeath?: boolean | undefined;
+  handicapEnabled?: boolean | undefined;
 };
 
 export type DailyMetadata = {
@@ -118,6 +135,29 @@ export type DailyMetadata = {
   duel: DuelChallengeSpec;
 };
 
+export type EloHistoryPoint = {
+  dayKey: string;
+  elo: number;
+};
+
+export type ModePbEntry = {
+  label: string;
+  timeMs: number;
+  setAtDayKey: string;
+};
+
+export type RecentMatchEntry = {
+  id: string;
+  mode: string;
+  ruleName?: string | undefined;
+  result: 'win' | 'loss' | 'done';
+  timeMs: number | null;
+  opponent?: string | undefined;
+  eloDelta?: number | undefined;
+  dayKey: string;
+  atMs: number;
+};
+
 export type PlayerProfile = {
   userId: string;
   username: string;
@@ -129,6 +169,12 @@ export type PlayerProfile = {
   rankedWins: number;
   rankedLosses: number;
   rankedWinStreak: number;
+  bestWinStreak?: number | undefined;
+  eloDeltaToday?: number | undefined;
+  eloDeltaDayKey?: string | undefined;
+  eloHistory?: EloHistoryPoint[] | undefined;
+  modePbs?: Record<string, ModePbEntry> | undefined;
+  recentMatches?: RecentMatchEntry[] | undefined;
   lastRankedAt: number;
   sprintPbMs: number | null;
   pbOffsetsMs: number[] | null;
@@ -137,6 +183,7 @@ export type PlayerProfile = {
   bestStreak: number;
   lastStreakDay: string | null;
   cupWins?: number | undefined;
+  cupPodiums?: number | undefined;
   challengeMakerCount?: number | undefined;
   twistStreak?: number | undefined;
   bestTwistStreak?: number | undefined;
@@ -455,7 +502,11 @@ export type TwistId =
   | 'sudden-death'
   | 'vowel-free'
   | 'blackout'
-  | 'mirror';
+  | 'mirror'
+  | 'double-vowels'
+  | 'blind-5'
+  | 'shuffled-sprint'
+  | 'half-reverse';
 
 export type TwistSpec = {
   id: TwistId;
@@ -465,6 +516,7 @@ export type TwistSpec = {
   clickOnly: boolean;
   suddenDeath: boolean;
   blackoutAfterMs: number | null;
+  blindAfterIndex?: number | null | undefined;
   mirrored: boolean;
   defaultBossMs: number;
   letterCount: number;
@@ -545,7 +597,19 @@ export type TrollPrankKind =
   | 'detour'
   | 'freeze'
   | 'shuffle'
-  | 'upside-down';
+  | 'upside-down'
+  | 'ghost-key'
+  | 'mirror'
+  | 'blackout-blink'
+  | 'key-swap'
+  | 'double-tap'
+  | 'invisible-letter'
+  | 'decoy'
+  | 'fake-finish'
+  | 'shake'
+  | 'tiny-text'
+  | 'color-lie'
+  | 'slow-motion';
 
 export type TrollVoiceCategory =
   | 'gremlin_intro'
@@ -555,6 +619,18 @@ export type TrollVoiceCategory =
   | 'gremlin_freeze'
   | 'gremlin_shuffle'
   | 'gremlin_upside_down'
+  | 'gremlin_ghost_key'
+  | 'gremlin_mirror'
+  | 'gremlin_blackout_blink'
+  | 'gremlin_key_swap'
+  | 'gremlin_double_tap'
+  | 'gremlin_invisible'
+  | 'gremlin_decoy'
+  | 'gremlin_fake_finish'
+  | 'gremlin_shake'
+  | 'gremlin_tiny_text'
+  | 'gremlin_color_lie'
+  | 'gremlin_slow_motion'
   | 'gremlin_win'
   | 'gremlin_lose';
 
@@ -563,6 +639,8 @@ export type TrollPrankSpec = {
   triggerIndex: number;
   triggerLetter: string;
   detourLetter?: string | undefined;
+  swapWithLetter?: string | undefined;
+  decoyLetter?: string | undefined;
   label: string;
   taunt: string;
   voiceCategory: TrollVoiceCategory;
@@ -571,6 +649,7 @@ export type TrollPrankSpec = {
 export type TrollStatus = {
   dayKey: string;
   isKeyboardDay: boolean;
+  difficultyLabel?: string | undefined;
   limitMs: number;
   gremlinTargetMs: number;
   pranks: TrollPrankSpec[];
@@ -590,6 +669,7 @@ export type TrollStartResponse = {
   postNumber: number;
   sequence: string[];
   isKeyboardDay: boolean;
+  difficultyLabel?: string | undefined;
   limitMs: number;
   gremlinTargetMs: number;
   gremlinGhost: GhostRun;
@@ -628,6 +708,7 @@ export type TrollFinishResponse = {
   bestTrollStreak: number;
   beatenByCount: number;
   gremlinLine: string;
+  pranksSurvived?: string[] | undefined;
   profile: PlayerProfile;
 };
 
@@ -787,6 +868,9 @@ export type RaceStartResponse = {
   runs: number;
   isPractice: boolean;
   challengeName: string;
+  soloKind?: SoloDailyKind | undefined;
+  suddenDeath?: boolean | undefined;
+  blindAfterIndex?: number | null | undefined;
   postNumber: number;
   ghosts: GhostRun[];
   pbOffsetsMs: number[] | null;
