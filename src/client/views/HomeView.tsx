@@ -83,10 +83,7 @@ type HomeViewProps = {
   onStartTrollDaily: () => void;
   onStartRanked: () => void;
   onOpenFriendDuel: () => void;
-  onOpenCustomChallengeModal: () => void;
   onOpenMyChallenges: () => void;
-  onJoinChallengeByCode: (code: string) => Promise<void> | void;
-  joiningCodeLoading?: boolean | undefined;
   onStartSprint: () => void;
   onStartBotDojo: (bot: BotPreset, seq: SequenceMode, fmt: SeriesFormat) => void;
   onRequireLogin: () => void;
@@ -128,16 +125,11 @@ export function HomeView({
   onStartTrollDaily,
   onStartRanked,
   onOpenFriendDuel,
-  onOpenCustomChallengeModal,
   onOpenMyChallenges,
-  onJoinChallengeByCode,
-  joiningCodeLoading = false,
   onStartSprint,
   onStartBotDojo,
   onRequireLogin,
 }: HomeViewProps) {
-  const [joinCodeInput, setJoinCodeInput] = useState('');
-  const [joinCodeError, setJoinCodeError] = useState<string | null>(null);
   const [modesSub, setModesSub] = useState<'grid' | 'dojo'>('grid');
   const [dojoSeq, setDojoSeq] = useState<SequenceMode>('classic');
   const [dojoFmt, setDojoFmt] = useState<SeriesFormat>(3);
@@ -1115,27 +1107,15 @@ export function HomeView({
         {/* TAB 2: 1v1 VS STAGE */}
         {activeTab === '1v1' && (
           <div className="m-auto flex w-full max-w-4xl flex-col items-center space-y-4 py-2 text-center sm:space-y-5 sm:py-4">
-            <div className="flex flex-wrap items-center justify-center gap-2">
-              <button
-                type="button"
-                onClick={() => switchTab('modes')}
-                className="subtile inline-flex cursor-pointer items-center gap-2 rounded-full px-3.5 py-1.5 text-xs font-bold text-ink transition hover:border-accent"
-              >
-                <Swords className="h-3.5 w-3.5 text-accent" />
-                <span>Ranked 1v1 · Best of 3</span>
-                <span className="text-accent">Modes →</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={onOpenMyChallenges}
-                className="subtile inline-flex cursor-pointer items-center gap-1.5 rounded-full border-accent/40 px-3.5 py-1.5 text-xs font-extrabold text-accent transition hover:border-accent"
-                data-testid="1v1-top-my-challenges-btn"
-              >
-                <Trophy className="h-3.5 w-3.5" />
-                <span>My Challenges →</span>
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => switchTab('modes')}
+              className="subtile inline-flex cursor-pointer items-center gap-2 rounded-full px-3.5 py-1.5 text-xs font-bold text-ink transition hover:border-accent"
+            >
+              <Swords className="h-3.5 w-3.5 text-accent" />
+              <span>Ranked 1v1 · Best of 3</span>
+              <span className="text-accent">Modes →</span>
+            </button>
 
             <div className="glass-bezel w-full">
               <div className="glass-chamber dot-matrix grid grid-cols-1 items-center gap-4 p-4 sm:grid-cols-[1fr_auto_1fr] sm:gap-6 sm:p-7">
@@ -1213,82 +1193,21 @@ export function HomeView({
               </button>
             </div>
 
-            <div className="w-full max-w-md space-y-2.5">
-              <button
-                type="button"
-                onClick={loggedIn ? onOpenCustomChallengeModal : onRequireLogin}
-                className="card flex w-full cursor-pointer items-center justify-between gap-3 rounded-2xl px-4 py-3 text-left transition hover:border-accent"
-                data-testid="challenge-anyone-btn"
-              >
-                <div className="min-w-0">
-                  <div className="text-sm font-extrabold text-ink">Challenge anyone</div>
-                  <div className="text-xs text-ink-2">
-                    Pick a rule, set the time to beat, and post to the subreddit (3/day)
-                  </div>
-                </div>
-                <ArrowRight className="h-4 w-4 shrink-0 text-accent" />
-              </button>
-
+            <div className="w-full max-w-md">
               <button
                 type="button"
                 onClick={onOpenMyChallenges}
-                className="card flex w-full cursor-pointer items-center justify-between gap-3 rounded-2xl px-4 py-3 text-left transition hover:border-accent"
-                data-testid="open-my-challenges-btn"
+                className="card flex w-full cursor-pointer items-center justify-between gap-3 rounded-2xl px-4 py-3.5 text-left transition hover:border-accent"
+                data-testid="open-challenges-hub-btn"
               >
                 <div className="min-w-0">
-                  <div className="text-sm font-extrabold text-ink">My Challenges</div>
+                  <div className="text-sm font-extrabold text-ink">Challenges</div>
                   <div className="text-xs text-ink-2">
-                    View your Active, Joined, and Finished challenges
+                    Create, join and track custom challenges · 3 per day
                   </div>
                 </div>
                 <ArrowRight className="h-4 w-4 shrink-0 text-accent" />
               </button>
-
-              {/* Join with 6-character challenge code */}
-              <form
-                className="card space-y-2 rounded-2xl p-3.5 text-left"
-                data-testid="join-challenge-code-form"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const cleaned = joinCodeInput.toUpperCase().replace(/[^A-Z0-9]/g, '');
-                  if (cleaned.length !== 6) {
-                    setJoinCodeError('Enter a 6-character challenge code (e.g. K7QX2M).');
-                    return;
-                  }
-                  setJoinCodeError(null);
-                  void onJoinChallengeByCode(cleaned);
-                }}
-              >
-                <div className="text-xs font-extrabold text-ink">Join with code</div>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    inputMode="text"
-                    autoCapitalize="characters"
-                    maxLength={8}
-                    value={joinCodeInput}
-                    onChange={(e) => {
-                      setJoinCodeInput(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6));
-                      if (joinCodeError) setJoinCodeError(null);
-                    }}
-                    placeholder="K7QX2M"
-                    aria-label="Challenge join code"
-                    data-testid="join-challenge-code-input"
-                    className="min-w-0 flex-1 rounded-xl border border-line bg-[var(--color-surface)] px-3 py-2 font-mono text-sm font-extrabold tracking-widest text-ink uppercase outline-none focus:border-accent"
-                  />
-                  <button
-                    type="submit"
-                    disabled={joiningCodeLoading}
-                    className="btn btn-primary btn-sm shrink-0 px-4"
-                    data-testid="join-challenge-code-btn"
-                  >
-                    {joiningCodeLoading ? 'Opening...' : 'Join'}
-                  </button>
-                </div>
-                {joinCodeError && (
-                  <div className="text-[11px] font-semibold text-danger">{joinCodeError}</div>
-                )}
-              </form>
             </div>
           </div>
         )}
@@ -1350,39 +1269,20 @@ export function HomeView({
 
                   <button
                     type="button"
-                    onClick={loggedIn ? onOpenCustomChallengeModal : onRequireLogin}
+                    onClick={onOpenMyChallenges}
                     className="card group flex cursor-pointer flex-col items-start justify-between gap-5 rounded-2xl p-5 text-left transition hover:-translate-y-0.5 hover:border-accent"
+                    data-testid="modes-challenges-card"
                   >
                     <span className="subtile flex h-10 w-10 items-center justify-center rounded-xl text-purple-500">
                       <Swords className="h-5 w-5" />
                     </span>
                     <div className="w-full">
                       <div className="flex items-center justify-between">
-                        <span className="text-base font-extrabold text-ink">Challenge anyone</span>
+                        <span className="text-base font-extrabold text-ink">Challenges</span>
                         <ArrowRight className="h-4 w-4 text-ink-2 transition group-hover:translate-x-1" />
                       </div>
                       <p className="mt-1 text-xs font-medium text-ink-2">
-                        Custom rules, player limit &amp; approval · 3 posts/day
-                      </p>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={onOpenMyChallenges}
-                    className="card group flex cursor-pointer flex-col items-start justify-between gap-5 rounded-2xl p-5 text-left transition hover:-translate-y-0.5 hover:border-accent"
-                    data-testid="modes-my-challenges-btn"
-                  >
-                    <span className="subtile flex h-10 w-10 items-center justify-center rounded-xl text-accent">
-                      <Trophy className="h-5 w-5" />
-                    </span>
-                    <div className="w-full">
-                      <div className="flex items-center justify-between">
-                        <span className="text-base font-extrabold text-ink">My Challenges</span>
-                        <ArrowRight className="h-4 w-4 text-ink-2 transition group-hover:translate-x-1" />
-                      </div>
-                      <p className="mt-1 text-xs font-medium text-ink-2">
-                        Active, Joined, and Finished custom challenges &amp; standings
+                        Create, join and track custom challenges · 3 per day
                       </p>
                     </div>
                   </button>
@@ -1559,12 +1459,12 @@ export function HomeView({
                 type="button"
                 onClick={onOpenMyChallenges}
                 className="card flex w-full cursor-pointer items-center justify-between gap-3 rounded-2xl px-4 py-3.5 text-left transition hover:border-accent"
-                data-testid="career-my-challenges-btn"
+                data-testid="career-challenges-card"
               >
                 <div className="min-w-0 space-y-0.5">
-                  <div className="text-sm font-extrabold text-ink">My Challenges</div>
+                  <div className="text-sm font-extrabold text-ink">Challenges</div>
                   <div className="text-xs font-medium text-ink-2">
-                    View Active, Joined, and Finished custom challenges &amp; standings
+                    Create, join and track custom challenges · 3 per day
                   </div>
                 </div>
                 <span className="shrink-0 font-mono text-xs font-extrabold text-accent">Open →</span>

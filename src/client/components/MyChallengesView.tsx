@@ -2,7 +2,9 @@ import { useCallback, useEffect, useState } from 'react';
 import { showToast } from '@devvit/web/client';
 import {
   ArrowLeft,
+  Check,
   Clock,
+  Copy,
   Crown,
   ExternalLink,
   Ghost,
@@ -18,16 +20,28 @@ import {
   Users,
   XCircle,
 } from 'lucide-react';
+import { CUSTOM_CHALLENGE_DAILY_LIMIT } from '../../shared/customChallenge';
 import { buildCustomChallengeSharePayload } from '../../shared/shareLinks';
 import type { MyChallengesResponse, MyChallengeSummary } from '../../shared/types';
 import { apiClient } from '../engine/apiClient';
+import { copyTextToClipboard } from '../engine/shareCard';
 import { formatMs } from '../engine/typingEngine';
+import {
+  CreateChallengeForm,
+  type CreateCustomChallengeSubmitParams,
+} from './CreateCustomChallengeModal';
 import { TopAudioControls } from './TopAudioControls';
 
 type MyChallengesTab = 'active' | 'joined' | 'finished';
+type HubStep = 'list' | 'create';
 
 type MyChallengesViewProps = {
   loggedIn?: boolean | undefined;
+  remainingQuota: number;
+  creating: boolean;
+  createError: string | null;
+  joiningCodeLoading?: boolean | undefined;
+  refreshSeq?: number | undefined;
   subredditName?: string | null | undefined;
   todayPostUrl?: string | null | undefined;
   musicEnabled?: boolean | undefined;
@@ -35,7 +49,8 @@ type MyChallengesViewProps = {
   soundMuted?: boolean | undefined;
   onToggleSound?: (() => void) | undefined;
   onOpenChallenge: (challengeId: string) => void;
-  onCreateNew: () => void;
+  onJoinByCode: (code: string) => Promise<void> | void;
+  onCreateChallenge: (params: CreateCustomChallengeSubmitParams) => Promise<boolean> | void;
   onRequireLogin?: (() => void) | undefined;
   onBack: () => void;
 };
@@ -52,12 +67,12 @@ function formatShortDate(ms: number): string {
   }
 }
 
-async function shareChallengeSummary(
+function buildItemSharePayload(
   item: MyChallengeSummary,
   subredditName: string | null | undefined,
   todayPostUrl: string | null | undefined
-): Promise<void> {
-  const payload = buildCustomChallengeSharePayload({
+) {
+  return buildCustomChallengeSharePayload({
     title: item.title,
     ruleLabel: item.ruleLabel,
     hostUsername: item.hostUsername,
@@ -69,6 +84,14 @@ async function shareChallengeSummary(
     mainPostUrl: todayPostUrl,
     subredditName,
   });
+}
+
+async function shareChallengeSummary(
+  item: MyChallengeSummary,
+  subredditName: string | null | undefined,
+  todayPostUrl: string | null | undefined
+): Promise<void> {
+  const payload = buildItemSharePayload(item, subredditName, todayPostUrl);
 
   if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
     try {
@@ -83,21 +106,22 @@ async function shareChallengeSummary(
     }
   }
 
-  try {
-    await navigator.clipboard.writeText(payload.copyLink);
-    showToast({
-      appearance: 'success',
-      text: payload.isPostPermalink
-        ? 'Challenge Reddit link copied!'
-        : `Copied invite + join code ${item.joinCode}!`,
-    });
-  } catch {
-    showToast(payload.copyLink);
-  }
+  await copyTextToClipboard(payload.fullShareText);
+  showToast({
+    appearance: 'success',
+    text: payload.isPostPermalink
+      ? 'Challenge Reddit link copied!'
+      : `Copied invite + join code ${item.joinCode}!`,
+  });
 }
 
 export function MyChallengesView({
   loggedIn = true,
+  remainingQuota,
+  creating,
+  createError,
+  joiningCodeLoading = false,
+  refreshSeq = 0,
   subredditName,
   todayPostUrl,
   musicEnabled = false,
@@ -105,16 +129,21 @@ export function MyChallengesView({
   soundMuted = false,
   onToggleSound,
   onOpenChallenge,
-  onCreateNew,
+  onJoinByCode,
+  onCreateChallenge,
   onRequireLogin,
   onBack,
 }: MyChallengesViewProps) {
+  const [step, setStep] = useState<HubStep>('list');
   const [tab, setTab] = useState<MyChallengesTab>('active');
   const [data, setData] = useState<MyChallengesResponse | null>(null);
   const [loading, setLoading] = useState(loggedIn);
   const [error, setError] = useState<string | null>(null);
   const [closingId, setClosingId] = useState<string | null>(null);
   const [openingId, setOpeningId] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [joinCodeInput, setJoinCodeInput] = useState('');
+  const [joinCodeError, setJoinCodeError] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
     if (!loggedIn) {
@@ -140,12 +169,48 @@ export function MyChallengesView({
     void (async () => {
       await Promise.resolve();
       if (!active) return;
+      if (refreshSeq > 0) {
+        setStep('list');
+        setTab('active');
+      }
       await loadData();
     })();
     return () => {
       active = false;
     };
-  }, [loadData]);
+  }, [loadData, refreshSeq]);
+
+  const handleOpenCreateStep = () => {
+    if (!loggedIn) {
+      onRequireLogin?.();
+      return;
+    }
+    setStep('create');
+  };
+
+  const handleCreateSubmit = async (params: CreateCustomChallengeSubmitParams) => {
+    const openedImmediately = await onCreateChallenge(params);
+    if (openedImmediately) {
+      setStep('list');
+      setTab('active');
+      await loadData();
+    }
+  };
+
+  const handleCopyChallengeLink = async (item: MyChallengeSummary) => {
+    const payload = buildItemSharePayload(item, subredditName, todayPostUrl);
+    await copyTextToClipboard(payload.copyLink);
+    setCopiedId(item.challengeId);
+    showToast({
+      appearance: 'success',
+      text: payload.isPostPermalink
+        ? 'Challenge Reddit link copied!'
+        : `Copied invite + join code ${item.joinCode}!`,
+    });
+    window.setTimeout(() => {
+      setCopiedId((prev) => (prev === item.challengeId ? null : prev));
+    }, 1800);
+  };
 
   const handleCloseChallenge = async (challengeId: string) => {
     setClosingId(challengeId);
@@ -171,9 +236,67 @@ export function MyChallengesView({
   const currentItems =
     tab === 'active' ? activeList : tab === 'joined' ? joinedList : finishedList;
 
+  // Step 2: Inline Create Challenge view INSIDE the same Challenges hub page
+  if (step === 'create') {
+    return (
+      <div
+        className="mx-auto w-full max-w-2xl space-y-4 overflow-x-hidden px-3 py-3 pb-10 sm:px-5 sm:py-5"
+        data-testid="challenges-hub-create-step"
+      >
+        {/* Same Hub Top Bar with Back Arrow to List */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setStep('list')}
+            className="btn btn-ghost btn-sm"
+            data-testid="hub-create-back-btn"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            Back to Challenges
+          </button>
+
+          {onToggleMusic && onToggleSound && (
+            <TopAudioControls
+              musicEnabled={musicEnabled}
+              onToggleMusic={onToggleMusic}
+              soundMuted={soundMuted}
+              onToggleSound={onToggleSound}
+              compact
+            />
+          )}
+        </div>
+
+        {/* Same Hub Header Style */}
+        <div className="space-y-1">
+          <div className="inline-flex items-center gap-1.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-accent">
+            <Swords className="h-3.5 w-3.5" />
+            Challenges
+          </div>
+          <h1 className="text-xl font-extrabold tracking-tight text-ink sm:text-2xl">
+            Create Challenge
+          </h1>
+          <div
+            className="font-mono text-xs font-bold text-ink-2"
+            data-testid="custom-quota-label"
+          >
+            {remainingQuota} of {CUSTOM_CHALLENGE_DAILY_LIMIT} challenges left today
+          </div>
+        </div>
+
+        <CreateChallengeForm
+          remainingQuota={remainingQuota}
+          creating={creating}
+          error={createError}
+          onCreateAndPlay={(params) => void handleCreateSubmit(params)}
+        />
+      </div>
+    );
+  }
+
+  // Step 1: Challenges Hub List (Active / Joined / Finished + Join with code + + New)
   return (
     <div
-      className="mx-auto w-full max-w-2xl space-y-4 overflow-x-hidden px-3 py-3 sm:px-5 sm:py-5"
+      className="mx-auto w-full max-w-2xl space-y-4 overflow-x-hidden px-3 py-3 pb-10 sm:px-5 sm:py-5"
       data-testid="my-challenges-view"
     >
       {/* Top Bar */}
@@ -209,7 +332,7 @@ export function MyChallengesView({
           </button>
           <button
             type="button"
-            onClick={onCreateNew}
+            onClick={handleOpenCreateStep}
             className="btn btn-primary btn-sm"
             data-testid="my-challenges-create-btn"
           >
@@ -219,19 +342,78 @@ export function MyChallengesView({
         </div>
       </div>
 
-      {/* Header */}
+      {/* Header + Daily Quota */}
       <div className="space-y-1">
         <div className="inline-flex items-center gap-1.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-accent">
           <Swords className="h-3.5 w-3.5" />
-          My Challenges
+          Challenges Hub
         </div>
-        <h1 className="text-xl font-extrabold tracking-tight text-ink sm:text-2xl">
-          Custom Challenges
-        </h1>
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h1 className="text-xl font-extrabold tracking-tight text-ink sm:text-2xl">
+            Challenges
+          </h1>
+          <span
+            className="rounded-full bg-black/6 px-2.5 py-0.5 font-mono text-[11px] font-bold text-ink-2 dark:bg-white/10"
+            data-testid="hub-quota-label"
+          >
+            {remainingQuota} of {CUSTOM_CHALLENGE_DAILY_LIMIT} challenges left today
+          </span>
+        </div>
         <p className="text-xs text-ink-2">
-          Track challenges you created, ones you joined, and final standings from the last 30 days.
+          Create, join and track custom challenges · 3 per day.
         </p>
       </div>
+
+      {/* Join with 6-letter code right inside the Challenges hub */}
+      <form
+        className="card space-y-2 rounded-2xl p-3.5 text-left"
+        data-testid="join-challenge-code-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const cleaned = joinCodeInput.toUpperCase().replace(/[^A-Z0-9]/g, '');
+          if (cleaned.length !== 6) {
+            setJoinCodeError('Enter a 6-character challenge code (e.g. K7QX2M).');
+            return;
+          }
+          setJoinCodeError(null);
+          void onJoinByCode(cleaned);
+        }}
+      >
+        <div className="text-xs font-extrabold text-ink">Join with code</div>
+        <div className="flex items-center gap-2">
+          <input
+            type="text"
+            inputMode="text"
+            autoCapitalize="characters"
+            maxLength={8}
+            value={joinCodeInput}
+            onChange={(e) => {
+              setJoinCodeInput(
+                e.target.value
+                  .toUpperCase()
+                  .replace(/[^A-Z0-9]/g, '')
+                  .slice(0, 6)
+              );
+              if (joinCodeError) setJoinCodeError(null);
+            }}
+            placeholder="K7QX2M"
+            aria-label="Challenge join code"
+            data-testid="join-challenge-code-input"
+            className="min-w-0 flex-1 rounded-xl border border-line bg-[var(--color-surface)] px-3 py-2 font-mono text-sm font-extrabold tracking-widest text-ink uppercase outline-none focus:border-accent"
+          />
+          <button
+            type="submit"
+            disabled={joiningCodeLoading}
+            className="btn btn-primary btn-sm shrink-0 px-4"
+            data-testid="join-challenge-code-btn"
+          >
+            {joiningCodeLoading ? 'Opening...' : 'Join'}
+          </button>
+        </div>
+        {joinCodeError && (
+          <div className="text-[11px] font-semibold text-danger">{joinCodeError}</div>
+        )}
+      </form>
 
       {/* Tabs */}
       <div className="grid grid-cols-3 gap-1.5 rounded-2xl border border-line bg-black/4 p-1 dark:bg-white/5">
@@ -330,15 +512,20 @@ export function MyChallengesView({
               {tab === 'active'
                 ? 'Create a custom challenge with any rule and share the Reddit link or join code.'
                 : tab === 'joined'
-                  ? 'Join a challenge from a Reddit post or enter a 6-letter join code on the 1v1 tab.'
+                  ? 'Join a challenge from a Reddit post or enter a 6-letter code above.'
                   : 'Ended or closed challenges stay here with final standings for 30 days.'}
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-2">
             {tab === 'active' && (
-              <button type="button" onClick={onCreateNew} className="btn btn-primary btn-sm">
+              <button
+                type="button"
+                onClick={handleOpenCreateStep}
+                className="btn btn-primary btn-sm"
+                data-testid="hub-empty-create-btn"
+              >
                 <Plus className="h-3.5 w-3.5" />
-                Challenge Anyone
+                Create challenge
               </button>
             )}
             {tab !== 'finished' && finishedList.length > 0 && (
@@ -489,7 +676,7 @@ export function MyChallengesView({
                     type="button"
                     disabled={openingId === item.challengeId}
                     onClick={() => handleOpen(item.challengeId)}
-                    className="btn btn-primary btn-sm flex-1 sm:flex-none"
+                    className="btn btn-primary btn-sm"
                     data-testid={`my-challenge-open-${item.challengeId}`}
                   >
                     <ExternalLink className="h-3.5 w-3.5" />
@@ -500,8 +687,22 @@ export function MyChallengesView({
                     <>
                       <button
                         type="button"
+                        onClick={() => void handleCopyChallengeLink(item)}
+                        className="btn btn-secondary btn-sm"
+                        data-testid={`my-challenge-copy-link-${item.challengeId}`}
+                      >
+                        {copiedId === item.challengeId ? (
+                          <Check className="h-3.5 w-3.5 text-win" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                        {copiedId === item.challengeId ? 'Copied' : 'Copy Link'}
+                      </button>
+
+                      <button
+                        type="button"
                         onClick={() => void shareChallengeSummary(item, subredditName, todayPostUrl)}
-                        className="btn btn-secondary btn-sm flex-1 sm:flex-none"
+                        className="btn btn-secondary btn-sm"
                         data-testid={`my-challenge-share-${item.challengeId}`}
                       >
                         <Share2 className="h-3.5 w-3.5" />

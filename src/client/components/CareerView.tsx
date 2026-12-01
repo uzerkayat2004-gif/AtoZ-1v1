@@ -444,22 +444,22 @@ export function CareerView({
         </div>
       </div>
 
-      {/* 1b. Always-visible My Challenges entry right below the Career header */}
+      {/* 1b. Always-visible Challenges hub card right below the Career header */}
       {onOpenMyChallenges && (
         <button
           type="button"
           onClick={onOpenMyChallenges}
           className="card flex w-full cursor-pointer items-center justify-between gap-3 rounded-2xl border-accent/35 px-4 py-3.5 text-left transition hover:border-accent"
-          data-testid="career-my-challenges-btn"
+          data-testid="career-challenges-card"
         >
           <div className="flex min-w-0 items-center gap-3">
             <span className="subtile flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-accent">
               <Trophy className="h-4 w-4" />
             </span>
             <div className="min-w-0 space-y-0.5">
-              <div className="text-sm font-extrabold text-ink">My Challenges</div>
+              <div className="text-sm font-extrabold text-ink">Challenges</div>
               <div className="text-xs font-medium text-ink-2">
-                View Active, Joined, and Finished custom challenges &amp; standings
+                Create, join and track custom challenges · 3 per day
               </div>
             </div>
           </div>

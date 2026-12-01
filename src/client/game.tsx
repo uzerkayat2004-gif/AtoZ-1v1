@@ -41,10 +41,7 @@ import type {
 import { AmbientAlphabetBg } from './components/AmbientAlphabetBg';
 import { BoardsView } from './components/BoardsView';
 import { CountryPickerModal } from './components/CountryPickerModal';
-import {
-  CreateCustomChallengeModal,
-  type CreateCustomChallengeSubmitParams,
-} from './components/CreateCustomChallengeModal';
+import { type CreateCustomChallengeSubmitParams } from './components/CreateCustomChallengeModal';
 import { CupCeremonyModal } from './components/CupCeremonyModal';
 import { CustomChallengeViewPanel } from './components/CustomChallengeView';
 import { MyChallengesView } from './components/MyChallengesView';
@@ -209,12 +206,12 @@ export function App() {
   const [sharedRoomCode, setSharedRoomCode] = useState<string | undefined>(
     initialLaunchIntent?.inviteRoomCode ?? initialUrlTokens.roomCode
   );
-  const [customModalOpen, setCustomModalOpen] = useState(false);
   const [customQuota, setCustomQuota] = useState(3);
   const [customCreating, setCustomCreating] = useState(false);
   const [customCreateError, setCustomCreateError] = useState<string | null>(null);
   const [joiningCodeLoading, setJoiningCodeLoading] = useState(false);
   const [challengeBackTarget, setChallengeBackTarget] = useState<'home' | 'my-challenges'>('home');
+  const [hubRefreshSeq, setHubRefreshSeq] = useState(0);
   const [offlineFriendOffer, setOfflineFriendOffer] = useState<OfflineFriendOffer | null>(null);
   const [ghostLoading, setGhostLoading] = useState(false);
   const [resultSeq, setResultSeq] = useState(0);
@@ -706,12 +703,12 @@ export function App() {
     ) => {
       if (data.isHostSetup && data.passed) {
         setCustomQuota(data.view.remainingDailyQuota);
+        setHubRefreshSeq((n) => n + 1);
         showToast({
           appearance: 'success',
-          text: 'Time locked! Now publish or share your challenge.',
+          text: 'Challenge live! Copy Link, Share, or manage it in Active.',
         });
-        setChallengeBackTarget('home');
-        setScreen({ kind: 'custom-challenge', view: data.view });
+        setScreen({ kind: 'my-challenges' });
         return;
       }
       setResultSeq((s) => s + 1);
@@ -727,20 +724,22 @@ export function App() {
     []
   );
 
-  const openCustomChallengeCreator = useCallback(() => {
+  const openChallengesHub = useCallback(() => {
     setCustomCreateError(null);
-    setCustomModalOpen(true);
-    void apiClient
-      .getCustomQuota()
-      .then((res) => setCustomQuota(res.remainingDailyQuota))
-      .catch(() => undefined);
-  }, []);
+    setScreen({ kind: 'my-challenges' });
+    if (init?.profile) {
+      void apiClient
+        .getCustomQuota()
+        .then((res) => setCustomQuota(res.remainingDailyQuota))
+        .catch(() => undefined);
+    }
+  }, [init?.profile]);
 
   const handleJoinChallengeByCode = useCallback(async (code: string) => {
     setJoiningCodeLoading(true);
     try {
       const res = await apiClient.getCustomChallengeByCode(code);
-      setChallengeBackTarget('home');
+      setChallengeBackTarget('my-challenges');
       setScreen({ kind: 'custom-challenge', view: res.view });
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'No challenge found for that code.');
@@ -760,27 +759,29 @@ export function App() {
   }, []);
 
   const handleCreateCustomChallenge = useCallback(
-    async (params: CreateCustomChallengeSubmitParams) => {
+    async (params: CreateCustomChallengeSubmitParams): Promise<boolean> => {
       setCustomCreating(true);
       setCustomCreateError(null);
       try {
         const res = await apiClient.createCustomChallenge(params);
         setCustomQuota(res.view.remainingDailyQuota);
-        setCustomModalOpen(false);
         if (res.view.challenge.status === 'awaiting-host') {
           await launchCustomChallengeRun(res.challengeId, true);
-        } else {
-          setScreen({ kind: 'custom-challenge', view: res.view });
-          showToast({
-            appearance: 'success',
-            text:
-              res.view.challenge.mode === 'live'
-                ? 'Live Challenge created! Invite players into the lobby.'
-                : 'Challenge opened using your personal best ghost!',
-          });
+          return false;
         }
+        setHubRefreshSeq((n) => n + 1);
+        setScreen({ kind: 'my-challenges' });
+        showToast({
+          appearance: 'success',
+          text:
+            res.view.challenge.mode === 'live'
+              ? 'Live Challenge created! Copy Link or Share from Active.'
+              : 'Challenge created using your personal best ghost!',
+        });
+        return true;
       } catch (err) {
         setCustomCreateError(err instanceof Error ? err.message : 'Unable to create challenge.');
+        return false;
       } finally {
         setCustomCreating(false);
       }
@@ -1271,10 +1272,7 @@ export function App() {
               setSharedRoomCode(undefined);
               setFriendOpen(true);
             }}
-            onOpenCustomChallengeModal={openCustomChallengeCreator}
-            onOpenMyChallenges={() => setScreen({ kind: 'my-challenges' })}
-            onJoinChallengeByCode={handleJoinChallengeByCode}
-            joiningCodeLoading={joiningCodeLoading}
+            onOpenMyChallenges={openChallengesHub}
             onStartSprint={() => void launchSoloRace('sprint')}
             onStartBotDojo={handleStartBotDojo}
             onRequireLogin={handleRequireLogin}
@@ -1284,6 +1282,11 @@ export function App() {
         {screen.kind === 'my-challenges' && (
           <MyChallengesView
             loggedIn={Boolean(init.profile)}
+            remainingQuota={customQuota}
+            creating={customCreating}
+            createError={customCreateError}
+            joiningCodeLoading={joiningCodeLoading}
+            refreshSeq={hubRefreshSeq}
             subredditName={init.subredditName}
             todayPostUrl={init.todayPostUrl}
             musicEnabled={settings.musicEnabled}
@@ -1291,9 +1294,8 @@ export function App() {
             soundMuted={settings.masterMuted}
             onToggleSound={toggleSound}
             onOpenChallenge={(challengeId) => void handleOpenChallengeFromMyList(challengeId)}
-            onCreateNew={() =>
-              init.profile ? openCustomChallengeCreator() : handleRequireLogin()
-            }
+            onJoinByCode={handleJoinChallengeByCode}
+            onCreateChallenge={handleCreateCustomChallenge}
             onRequireLogin={handleRequireLogin}
             onBack={() => {
               setScreen({ kind: 'home' });
@@ -1504,15 +1506,6 @@ export function App() {
               setFriendOpen(false);
               setSharedRoomCode(undefined);
             }}
-          />
-
-          <CreateCustomChallengeModal
-            open={customModalOpen}
-            remainingQuota={customQuota}
-            creating={customCreating}
-            error={customCreateError}
-            onCreateAndPlay={(params) => void handleCreateCustomChallenge(params)}
-            onClose={() => setCustomModalOpen(false)}
           />
 
           {offlineFriendOffer && (

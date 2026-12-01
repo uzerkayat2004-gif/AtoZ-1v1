@@ -8,13 +8,24 @@ const mockState = {
   username: 'uzkay2525' as string | undefined,
   subredditPosts: [] as Array<{
     id: string;
+    title?: string;
+    authorId?: string;
+    authorName?: string;
     subredditName?: string;
+    createdAt?: Date;
     getPostData?: () => Promise<Record<string, unknown> | undefined>;
   }>,
   userPosts: [] as Array<{
     id: string;
+    title?: string;
+    authorId?: string;
+    authorName?: string;
     subredditName?: string;
+    createdAt?: Date;
     getPostData?: () => Promise<Record<string, unknown> | undefined>;
+  }>,
+  userComments: [] as Array<{
+    body?: string;
   }>,
 };
 
@@ -31,6 +42,10 @@ const getNewPostsMock = vi.fn(() => ({
 
 const getPostsByUserMock = vi.fn(() => ({
   all: async () => mockState.userPosts,
+}));
+
+const getCommentsByUserMock = vi.fn(() => ({
+  all: async () => mockState.userComments,
 }));
 
 vi.mock('@devvit/web/server', () => ({
@@ -58,6 +73,8 @@ vi.mock('@devvit/web/server', () => ({
     getCurrentUser: vi.fn(async () => undefined),
     getNewPosts: getNewPostsMock,
     getPostsByUser: getPostsByUserMock,
+    getCommentsByUser: getCommentsByUserMock,
+    getPostData: vi.fn(async () => undefined),
   },
   redis: {
     get: vi.fn(async (k: string) => kvStore.get(k) ?? null),
@@ -130,6 +147,7 @@ describe('My Challenges legacy backfill & /custom/my endpoint (v0.0.19)', () => 
     mockState.username = 'uzkay2525';
     mockState.subredditPosts = [];
     mockState.userPosts = [];
+    mockState.userComments = [];
   });
 
   it('backfills pre-v0.0.18 active and finished challenges into custom:made and custom:joined once without deleting data', async () => {
@@ -388,5 +406,91 @@ describe('My Challenges legacy backfill & /custom/my endpoint (v0.0.19)', () => 
     };
     expect(populatedJson.active).toHaveLength(1);
     expect(populatedJson.active[0]?.challengeId).toBe('cc_from_user_post');
+  });
+
+  it('reconstructs expired pre-v0.0.18 challenge posts into Finished and recovers cc_* links from comments without deleting data', async () => {
+    const { getMyChallenges } = await import('../src/server/core/customChallengeStore');
+    const { REDIS_KEYS } = await import('../src/server/core/redisStore');
+
+    const nowMs = Date.UTC(2026, 11, 1, 18, 0, 0);
+
+    // 1. Old Reddit challenge post whose custom:challenge:* Redis key already expired under v0.0.14-v0.0.17 short TTL
+    mockState.subredditPosts = [
+      {
+        id: 't3_exp999',
+        title: 'u/uzkay2525 challenges you: Reverse Z→A',
+        authorId: 't2_host',
+        authorName: 'uzkay2525',
+        subredditName: 'atoz_1v1_dev',
+        createdAt: new Date(nowMs - 72 * 3600_000),
+      },
+    ];
+
+    // 2. Link-only challenge still in Redis whose ID was pasted in a user comment (and stored with bare hostUserId 'host' instead of 't2_host')
+    const commentChallenge = {
+      id: 'cc_comment_found_1',
+      postId: null,
+      postUrl: null,
+      dayKey: '2026-12-01',
+      hostUserId: 'host', // bare userId without t2_ prefix
+      hostUsername: 'uzkay2525',
+      hostSnoovatarUrl: null,
+      hostCountryCode: 'IN',
+      mode: 'ghost',
+      ruleId: 'skip',
+      canonicalRuleId: 'custom:skip',
+      explainerClipId: 'explain_custom_skip',
+      ruleLabel: 'Skip 1',
+      ruleDescription: 'Every other letter.',
+      sequence: 'ACEGIKMOQSUWY'.split(''),
+      limitMs: 25000,
+      clickOnly: false,
+      suddenDeath: false,
+      blackoutImmediate: false,
+      mirrored: false,
+      playerLimit: 10,
+      durationMs: 24 * 3600_000,
+      approveJoiners: false,
+      createdAt: nowMs - 1800_000,
+      expiresAt: nowMs + 22 * 3600_000,
+      status: 'open',
+      hostTimeMs: 6400,
+      hostGhost: null,
+      hostLastActiveAt: nowMs - 1800_000,
+      participants: {
+        host: {
+          userId: 'host',
+          username: 'uzkay2525',
+          snoovatarUrl: null,
+          countryCode: 'IN',
+          status: 'approved',
+          requestedAt: nowMs - 1800_000,
+        },
+      },
+      entries: [],
+    };
+    kvStore.set(REDIS_KEYS.customChallenge(commentChallenge.id), JSON.stringify(commentChallenge));
+    mockState.userComments = [
+      { body: 'Try my run! challenge=cc_comment_found_1' },
+    ];
+
+    const res = await getMyChallenges('t2_host', nowMs, {
+      subredditName: 'atoz_1v1_dev',
+      username: 'uzkay2525',
+    });
+
+    // Active recovers the comment-linked challenge even with bare userId format
+    expect(res.active).toHaveLength(1);
+    expect(res.active[0]?.challengeId).toBe('cc_comment_found_1');
+    expect(res.active[0]?.ruleLabel).toBe('Skip 1');
+
+    // Finished recovers the expired pre-v0.0.18 Reddit challenge post
+    expect(res.finished).toHaveLength(1);
+    expect(res.finished[0]?.postId).toBe('t3_exp999');
+    expect(res.finished[0]?.postUrl).toBe('https://www.reddit.com/r/atoz_1v1_dev/comments/exp999/');
+    expect(res.finished[0]?.ruleLabel).toBe('Z–A');
+
+    // Zero deletions
+    expect(delMock).not.toHaveBeenCalled();
   });
 });

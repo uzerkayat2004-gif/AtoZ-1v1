@@ -11,7 +11,6 @@ import {
   X,
 } from 'lucide-react';
 import {
-  CUSTOM_CHALLENGE_DAILY_LIMIT,
   CUSTOM_CHALLENGE_LIMIT_SUGGESTIONS,
   CUSTOM_CHALLENGE_RULES,
   validateCustomPlayerLimit,
@@ -47,23 +46,28 @@ export type CreateCustomChallengeSubmitParams = {
   taunts?: FriendTauntConfig | undefined;
 };
 
-type CreateCustomChallengeModalProps = {
-  open: boolean;
+export type CreateChallengeFormProps = {
   remainingQuota: number;
   creating: boolean;
   error: string | null;
   onCreateAndPlay: (params: CreateCustomChallengeSubmitParams) => void;
+};
+
+type CreateCustomChallengeModalProps = CreateChallengeFormProps & {
+  open: boolean;
   onClose: () => void;
 };
 
-export function CreateCustomChallengeModal({
-  open,
+/**
+ * Inline challenge creation form rendered directly inside the Challenges hub (v0.0.20).
+ * Scrolls naturally with the hub page on desktop and phone with zero modal clipping.
+ */
+export function CreateChallengeForm({
   remainingQuota,
   creating,
   error,
   onCreateAndPlay,
-  onClose,
-}: CreateCustomChallengeModalProps) {
+}: CreateChallengeFormProps) {
   const [mode, setMode] = useState<CustomChallengeMode>('ghost');
   const [ruleId, setRuleId] = useState<CustomChallengeRuleId>('classic');
   const [playerLimitInput, setPlayerLimitInput] = useState('10');
@@ -81,7 +85,6 @@ export function CreateCustomChallengeModal({
   const [pbLoading, setPbLoading] = useState(false);
 
   useEffect(() => {
-    if (!open) return;
     let active = true;
     void (async () => {
       await Promise.resolve();
@@ -99,9 +102,7 @@ export function CreateCustomChallengeModal({
     return () => {
       active = false;
     };
-  }, [open]);
-
-  if (!open) return null;
+  }, []);
 
   const selectedRule =
     CUSTOM_CHALLENGE_RULES.find((r) => r.id === ruleId) ?? CUSTOM_CHALLENGE_RULES[0]!;
@@ -136,42 +137,7 @@ export function CreateCustomChallengeModal({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-2 sm:p-3 backdrop-blur-xs"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Challenge Anyone"
-    >
-      <div
-        className="glass-bezel max-h-[94dvh] w-full max-w-lg overflow-y-auto overflow-x-hidden"
-        data-testid="challenge-anyone-modal"
-      >
-        <div className="glass-chamber space-y-3 p-3.5 sm:p-5">
-          {/* Header */}
-          <div className="space-y-1">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex min-w-0 items-center gap-2">
-                <Swords className="h-4 w-4 shrink-0 text-accent" />
-                <h2 className="truncate text-base font-extrabold text-ink sm:text-lg">
-                  Challenge Anyone
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={onClose}
-                className="btn btn-ghost btn-sm shrink-0 px-1.5"
-                aria-label="Close"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div
-              className="font-mono text-[11px] font-bold text-ink-2"
-              data-testid="custom-quota-label"
-            >
-              {remainingQuota} of {CUSTOM_CHALLENGE_DAILY_LIMIT} challenges left today
-            </div>
-          </div>
+    <div className="card space-y-4 rounded-2xl p-4 sm:p-5" data-testid="hub-create-challenge-form">
 
           {/* 1. MODE ROW AT TOP: Ghost or Live */}
           <div className="space-y-1.5" data-testid="custom-mode-selector">
@@ -520,6 +486,42 @@ export function CreateCustomChallengeModal({
               )}
             </div>
           )}
+    </div>
+  );
+}
+
+export function CreateCustomChallengeModal({
+  open,
+  onClose,
+  ...formProps
+}: CreateCustomChallengeModalProps) {
+  if (!open) return null;
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-2 sm:p-3 backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Create Challenge"
+    >
+      <div className="glass-bezel max-h-[94dvh] w-full max-w-lg overflow-y-auto overflow-x-hidden">
+        <div className="glass-chamber space-y-3 p-3.5 sm:p-5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <Swords className="h-4 w-4 shrink-0 text-accent" />
+              <h2 className="truncate text-base font-extrabold text-ink sm:text-lg">
+                New Challenge
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="btn btn-ghost btn-sm shrink-0 px-1.5"
+              aria-label="Close"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <CreateChallengeForm {...formProps} />
         </div>
       </div>
     </div>

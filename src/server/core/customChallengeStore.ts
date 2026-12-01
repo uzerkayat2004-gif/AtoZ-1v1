@@ -2,6 +2,7 @@ import { context, reddit, redis } from '@devvit/web/server';
 import {
   CUSTOM_CHALLENGE_DAILY_LIMIT,
   CUSTOM_CHALLENGE_LIVE_HOST_TIMEOUT_MS,
+  CUSTOM_CHALLENGE_RULES,
   buildCustomChallengeView,
   getCustomChallengeJoinedCount,
   getCustomChallengeRule,
@@ -837,34 +838,185 @@ export async function recordCustomChallengerFinish(params: {
   return challenge;
 }
 
-async function extractChallengeIdFromPost(post: {
-  id: string;
-  getPostData?: (() => Promise<Record<string, unknown> | undefined>) | undefined;
-}): Promise<string | null> {
-  const barePostId = post.id.replace(/^t3_/, '');
-  const mapped =
-    (await redis.get(REDIS_KEYS.postCustomChallenge(post.id))) ??
-    (barePostId !== post.id ? await redis.get(REDIS_KEYS.postCustomChallenge(barePostId)) : null);
-  if (mapped) return mapped;
+const CHALLENGE_POST_TITLE_RE = /^u\/([A-Za-z0-9_-]+)\s+challenges\s+you:\s+(.+)$/i;
+const CHALLENGE_ID_IN_TEXT_RE = /\bcc_[a-z0-9_]{6,40}\b/gi;
 
-  if (typeof post.getPostData === 'function') {
-    try {
-      const pd = await post.getPostData();
-      if (pd && typeof pd['customChallengeId'] === 'string' && pd['customChallengeId'].trim()) {
-        return pd['customChallengeId'].trim();
+function normalizeUserId(raw: string | null | undefined): string {
+  return (raw ?? '').trim().replace(/^t2_/i, '').toLowerCase();
+}
+
+type PostLike = {
+  id: string;
+  title?: string | undefined;
+  authorId?: string | undefined;
+  authorName?: string | undefined;
+  subredditName?: string | undefined;
+  createdAt?: Date | number | undefined;
+  getPostData?: (() => Promise<Record<string, unknown> | undefined>) | undefined;
+};
+
+function parseRuleFromTitle(ruleText: string): CustomChallengeRuleId {
+  const cleaned = ruleText.trim().toLowerCase();
+  for (const r of CUSTOM_CHALLENGE_RULES) {
+    if (
+      cleaned === r.label.toLowerCase() ||
+      cleaned.includes(r.label.toLowerCase()) ||
+      cleaned.includes(r.id.toLowerCase())
+    ) {
+      return r.id;
+    }
+  }
+  if (cleaned.includes('reverse')) return 'reverse';
+  if (cleaned.includes('skip')) return 'skip';
+  if (cleaned.includes('vowel')) return 'vowel-free';
+  if (cleaned.includes('blackout')) return 'blackout';
+  if (cleaned.includes('mirror')) return 'mirror';
+  if (cleaned.includes('sudden')) return 'sudden-death';
+  return 'classic';
+}
+
+function getPostCreatedMs(post: PostLike, fallbackMs: number): number {
+  if (post.createdAt instanceof Date) {
+    const ms = post.createdAt.getTime();
+    if (Number.isFinite(ms) && ms > 0) return ms;
+  } else if (typeof post.createdAt === 'number' && Number.isFinite(post.createdAt) && post.createdAt > 0) {
+    return post.createdAt;
+  }
+  return fallbackMs;
+}
+
+async function extractChallengeIdFromPost(post: PostLike): Promise<string | null> {
+  const barePostId = post.id.replace(/^t3_/, '');
+  const t3PostId = `t3_${barePostId}`;
+  const candidateKeys = Array.from(
+    new Set([
+      REDIS_KEYS.postCustomChallenge(post.id),
+      REDIS_KEYS.postCustomChallenge(barePostId),
+      REDIS_KEYS.postCustomChallenge(t3PostId),
+    ])
+  );
+
+  for (const key of candidateKeys) {
+    const mapped = await redis.get(key);
+    if (mapped && mapped.trim()) return mapped.trim();
+  }
+
+  // Only invoke Devvit postData RPC if title looks like a challenge post or title is unavailable (mocks)
+  const titleLooksLikeChallenge =
+    !post.title ||
+    CHALLENGE_POST_TITLE_RE.test(post.title) ||
+    post.title.toLowerCase().includes('challenge');
+
+  if (titleLooksLikeChallenge) {
+    if (typeof post.getPostData === 'function') {
+      try {
+        const pd = await post.getPostData();
+        if (pd && typeof pd['customChallengeId'] === 'string' && pd['customChallengeId'].trim()) {
+          return pd['customChallengeId'].trim();
+        }
+      } catch {
+        // Ignore postData lookup failures on non-app posts
       }
-    } catch {
-      // Ignore postData lookup failures on non-app posts
+    }
+    if (typeof reddit.getPostData === 'function') {
+      try {
+        const pd = await reddit.getPostData(t3PostId as `t3_${string}`);
+        if (pd && typeof pd['customChallengeId'] === 'string' && pd['customChallengeId'].trim()) {
+          return pd['customChallengeId'].trim();
+        }
+      } catch {
+        // Ignore postData lookup failures on non-app posts
+      }
     }
   }
   return null;
 }
 
+function buildArchivedChallengeFromPost(params: {
+  challengeId: string;
+  post: PostLike;
+  subredditName: string;
+  requestingUserId: string;
+  requestingUsername: string;
+  nowMs: number;
+}): CustomChallenge | null {
+  const titleMatch = params.post.title?.match(CHALLENGE_POST_TITLE_RE);
+  const hostUsername =
+    params.post.authorName?.trim() || titleMatch?.[1]?.trim() || '';
+  if (!hostUsername) return null;
+
+  const isRequestingUser =
+    Boolean(params.requestingUsername) &&
+    hostUsername.toLowerCase() === params.requestingUsername.toLowerCase();
+  const hostUserId =
+    params.post.authorId?.trim() ||
+    (isRequestingUser && params.requestingUserId ? params.requestingUserId : '');
+  if (!hostUserId) return null;
+
+  const ruleId = parseRuleFromTitle(titleMatch?.[2] ?? '');
+  const rule = getCustomChallengeRule(ruleId);
+  const createdAt = getPostCreatedMs(params.post, params.nowMs - 86_400_000);
+  const barePostId = params.post.id.replace(/^t3_/, '');
+  const t3PostId = `t3_${barePostId}`;
+  const closedAt = Math.min(params.nowMs, createdAt + 86_400_000);
+  const dayKey = new Date(createdAt).toISOString().slice(0, 10);
+
+  return {
+    id: params.challengeId,
+    joinCode: generateChallengeJoinCode(params.challengeId),
+    postId: t3PostId,
+    postUrl: buildRedditPostPermalink(params.subredditName, t3PostId),
+    dayKey,
+    hostUserId,
+    hostUsername,
+    hostSnoovatarUrl: null,
+    hostCountryCode: 'US',
+    mode: 'ghost',
+    ruleId: rule.id,
+    canonicalRuleId: rule.canonicalRuleId,
+    explainerClipId: rule.explainerClipId,
+    ruleLabel: rule.label,
+    ruleDescription: rule.description,
+    sequence: getCustomChallengeSequence(rule.id),
+    limitMs: rule.limitMs,
+    clickOnly: rule.clickOnly,
+    suddenDeath: rule.suddenDeath,
+    blackoutImmediate: rule.blackoutImmediate,
+    mirrored: rule.mirrored,
+    playerLimit: null,
+    durationMs: 24 * 3_600_000,
+    approveJoiners: false,
+    createdAt,
+    expiresAt: closedAt,
+    closedAt,
+    quotaCounted: true,
+    status: 'closed',
+    hostTimeMs: null,
+    hostGhost: null,
+    hostLastActiveAt: createdAt,
+    participants: {
+      [hostUserId]: {
+        userId: hostUserId,
+        username: hostUsername,
+        snoovatarUrl: null,
+        countryCode: 'US',
+        status: 'approved',
+        requestedAt: createdAt,
+      },
+    },
+    entries: [],
+    liveInviteRoomByUser: {},
+  };
+}
+
 /**
- * One-time non-destructive backfill that rebuilds `custom:made:{userId}` and
- * `custom:joined:{userId}` from existing pre-v0.0.18 `custom:challenge:{id}` records
- * discovered via `custom:all`, subreddit posts (`post:{postId}:customChallengeId` & postData),
- * and user posts. Never deletes any challenge or user data.
+ * One-time non-destructive backfill (v2) that rebuilds `custom:made:{userId}` and
+ * `custom:joined:{userId}` from:
+ *  1. `custom:all` global index
+ *  2. Recent subreddit posts (`post:{id}:customChallengeId`, `postData`, and challenge post titles)
+ *  3. Requesting user's posts (`sort: 'new', timeframe: 'all'`) and comments (`cc_*` references)
+ * Reconstructs archived Finished records for past Reddit challenge posts whose short v0.0.14–v0.0.17
+ * Redis TTL already expired. Never deletes any challenge or user data.
  */
 export async function backfillLegacyCustomChallenges(options?: {
   subredditName?: string | undefined;
@@ -873,7 +1025,7 @@ export async function backfillLegacyCustomChallenges(options?: {
   seedChallengeIds?: readonly string[] | undefined;
   force?: boolean | undefined;
   nowMs?: number | undefined;
-}): Promise<{ scanned: number; indexed: number; alreadyRan: boolean }> {
+}): Promise<{ scanned: number; indexed: number; reconstructed: number; alreadyRan: boolean }> {
   const nowMs = options?.nowMs ?? Date.now();
   const force = Boolean(options?.force);
   const sub = options?.subredditName?.trim() || context.subredditName?.trim() || '';
@@ -887,10 +1039,10 @@ export async function backfillLegacyCustomChallenges(options?: {
   ]);
 
   if (!force && Boolean(globalDone) && (!userId || Boolean(userDone)) && seedIds.length === 0) {
-    return { scanned: 0, indexed: 0, alreadyRan: true };
+    return { scanned: 0, indexed: 0, reconstructed: 0, alreadyRan: true };
   }
 
-  const candidatePostByChallengeId = new Map<string, string | null>();
+  const candidatePostByChallengeId = new Map<string, PostLike | null>();
   for (const id of seedIds) {
     if (id && id.trim()) candidatePostByChallengeId.set(id.trim(), null);
   }
@@ -907,20 +1059,17 @@ export async function backfillLegacyCustomChallenges(options?: {
     // Non-fatal
   }
 
+  const discoveredPostsById = new Map<string, PostLike>();
   let globalScanSucceeded = Boolean(globalDone);
   let userScanSucceeded = Boolean(userDone);
 
-  // 2. Scan recent subreddit posts to discover pre-v0.0.18 challenge posts
+  // 2. Scan recent subreddit posts
   if ((!globalDone || force) && sub) {
     try {
-      const listing = reddit.getNewPosts?.({ subredditName: sub, limit: 100 });
+      const listing = reddit.getNewPosts?.({ subredditName: sub, limit: 100, pageSize: 100 });
       const posts = listing ? await listing.all() : [];
       for (const post of posts) {
-        if (!post?.id) continue;
-        const challengeId = await extractChallengeIdFromPost(post);
-        if (challengeId) {
-          candidatePostByChallengeId.set(challengeId, post.id);
-        }
+        if (post?.id) discoveredPostsById.set(post.id, post as PostLike);
       }
       globalScanSucceeded = true;
     } catch {
@@ -928,10 +1077,16 @@ export async function backfillLegacyCustomChallenges(options?: {
     }
   }
 
-  // 3. Scan the requesting user's recent posts (covers cases where subreddit has >100 posts)
+  // 3. Scan the requesting user's posts (sort: new, timeframe: all) and recent comments
   if (userId && username && (!userDone || force)) {
     try {
-      const listing = reddit.getPostsByUser?.({ username, limit: 100 });
+      const listing = reddit.getPostsByUser?.({
+        username,
+        sort: 'new',
+        timeframe: 'all',
+        limit: 100,
+        pageSize: 100,
+      });
       const posts = listing ? await listing.all() : [];
       for (const post of posts) {
         if (!post?.id) continue;
@@ -943,30 +1098,105 @@ export async function backfillLegacyCustomChallenges(options?: {
         ) {
           continue;
         }
-        const challengeId = await extractChallengeIdFromPost(post);
-        if (challengeId) {
-          candidatePostByChallengeId.set(challengeId, post.id);
-        }
+        discoveredPostsById.set(post.id, post as PostLike);
       }
       userScanSucceeded = true;
     } catch {
       // Leave userScanSucceeded false so a later call can retry safely
     }
+
+    // Also scan recent comments by the user for any cc_... IDs shared in comments
+    try {
+      const commentListing = reddit.getCommentsByUser?.({
+        username,
+        sort: 'new',
+        timeframe: 'all',
+        limit: 100,
+        pageSize: 100,
+      });
+      const comments = commentListing ? await commentListing.all() : [];
+      for (const cm of comments) {
+        const body = typeof cm?.body === 'string' ? cm.body : '';
+        if (!body) continue;
+        const matches = body.match(CHALLENGE_ID_IN_TEXT_RE);
+        if (matches) {
+          for (const cid of matches) {
+            if (!candidatePostByChallengeId.has(cid)) {
+              candidatePostByChallengeId.set(cid, null);
+            }
+          }
+        }
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  // Inspect discovered posts in parallel batches of 10 to stay fast and avoid timeouts
+  const postList = Array.from(discoveredPostsById.values());
+  const BATCH_SIZE = 10;
+  for (let i = 0; i < postList.length; i += BATCH_SIZE) {
+    const batch = postList.slice(i, i + BATCH_SIZE);
+    const extracted = await Promise.all(
+      batch.map(async (post) => ({
+        post,
+        challengeId: await extractChallengeIdFromPost(post),
+      }))
+    );
+    for (const { post, challengeId } of extracted) {
+      if (challengeId) {
+        candidatePostByChallengeId.set(challengeId, post);
+      } else if (post.title && CHALLENGE_POST_TITLE_RE.test(post.title)) {
+        // Legacy challenge post whose Redis post mapping expired — derive deterministic archive ID
+        const barePostId = post.id.replace(/^t3_/, '');
+        const archiveId = `cc_post_${barePostId}`;
+        if (!candidatePostByChallengeId.has(archiveId)) {
+          candidatePostByChallengeId.set(archiveId, post);
+        }
+      }
+    }
   }
 
   let indexed = 0;
-  for (const [challengeId, discoveredPostId] of candidatePostByChallengeId.entries()) {
-    const challenge = await getCustomChallenge(challengeId);
+  let reconstructed = 0;
+  for (const [challengeId, discoveredPost] of candidatePostByChallengeId.entries()) {
+    let challenge = await getCustomChallenge(challengeId);
+
+    // If the Redis record already expired under v0.0.14–v0.0.17 short TTL, reconstruct an archived Finished entry
+    if (!challenge && discoveredPost && sub) {
+      const archived = buildArchivedChallengeFromPost({
+        challengeId,
+        post: discoveredPost,
+        subredditName: sub,
+        requestingUserId: userId,
+        requestingUsername: username,
+        nowMs,
+      });
+      if (archived) {
+        challenge = archived;
+        await saveCustomChallenge(challenge, nowMs);
+        const barePostId = discoveredPost.id.replace(/^t3_/, '');
+        const exp = new Date(nowMs + FINISHED_CHALLENGE_TTL_SEC * 1000);
+        await Promise.all([
+          redis.set(REDIS_KEYS.postCustomChallenge(discoveredPost.id), challenge.id, { expiration: exp }),
+          redis.set(REDIS_KEYS.postCustomChallenge(barePostId), challenge.id, { expiration: exp }),
+        ]).catch(() => undefined);
+        reconstructed++;
+        indexed++;
+        continue;
+      }
+    }
+
     if (!challenge) continue;
 
     // Non-destructively backfill missing postId/postUrl/joinCode mappings if discovered
     let needsMetadataSave = false;
-    if (discoveredPostId && !challenge.postId) {
-      challenge.postId = discoveredPostId;
+    if (discoveredPost?.id && !challenge.postId) {
+      challenge.postId = discoveredPost.id;
       needsMetadataSave = true;
     }
-    if (discoveredPostId && !challenge.postUrl && sub) {
-      challenge.postUrl = buildRedditPostPermalink(sub, discoveredPostId);
+    if (discoveredPost?.id && !challenge.postUrl && sub) {
+      challenge.postUrl = buildRedditPostPermalink(sub, discoveredPost.id);
       needsMetadataSave = true;
     }
 
@@ -974,7 +1204,6 @@ export async function backfillLegacyCustomChallenges(options?: {
       await saveCustomChallenge(challenge, nowMs);
     } else {
       await indexChallengeForParticipants(challenge);
-      // Ensure joinCode lookup exists for pre-v0.0.18 challenges without mutating the record
       const code = challenge.joinCode || generateChallengeJoinCode(challenge.id);
       const codeKey = REDIS_KEYS.customJoinCode(code);
       const existingCodeTarget = await redis.get(codeKey);
@@ -985,6 +1214,20 @@ export async function backfillLegacyCustomChallenges(options?: {
           .catch(() => undefined);
       }
     }
+
+    // Also ensure requesting user's made index includes challenges matching their username even if userId format differed
+    if (
+      userId &&
+      username &&
+      challenge.hostUsername.toLowerCase() === username.toLowerCase() &&
+      challenge.hostUserId !== userId
+    ) {
+      const score = Number.isFinite(challenge.createdAt) ? challenge.createdAt : nowMs;
+      await redis
+        .zAdd(REDIS_KEYS.userChallengesMade(userId), { member: challenge.id, score })
+        .catch(() => undefined);
+    }
+
     indexed++;
   }
 
@@ -999,9 +1242,19 @@ export async function backfillLegacyCustomChallenges(options?: {
     await Promise.all(markerOps);
   }
 
+  console.log('[customChallenge:backfill]', {
+    sub,
+    userId: userId || null,
+    postsDiscovered: postList.length,
+    candidates: candidatePostByChallengeId.size,
+    indexed,
+    reconstructed,
+  });
+
   return {
     scanned: candidatePostByChallengeId.size,
     indexed,
+    reconstructed,
     alreadyRan: false,
   };
 }
@@ -1024,14 +1277,19 @@ export async function getMyChallenges(
 
   const madeKey = REDIS_KEYS.userChallengesMade(userId);
   const joinedKey = REDIS_KEYS.userChallengesJoined(userId);
+  const bareUserId = userId.replace(/^t2_/i, '');
+  const altMadeKey = bareUserId !== userId ? REDIS_KEYS.userChallengesMade(bareUserId) : null;
+  const altJoinedKey = bareUserId !== userId ? REDIS_KEYS.userChallengesJoined(bareUserId) : null;
 
-  const [madeRows, joinedRows] = await Promise.all([
+  const [madeRows, joinedRows, altMadeRows, altJoinedRows] = await Promise.all([
     redis.zRange(madeKey, 0, 99, { by: 'rank', reverse: true }),
     redis.zRange(joinedKey, 0, 99, { by: 'rank', reverse: true }),
+    altMadeKey ? redis.zRange(altMadeKey, 0, 99, { by: 'rank', reverse: true }) : Promise.resolve([]),
+    altJoinedKey ? redis.zRange(altJoinedKey, 0, 99, { by: 'rank', reverse: true }) : Promise.resolve([]),
   ]);
 
-  const madeSet = new Set(madeRows.map((r) => r.member));
-  const joinedSet = new Set(joinedRows.map((r) => r.member));
+  const madeSet = new Set([...madeRows, ...altMadeRows].map((r) => r.member));
+  const joinedSet = new Set([...joinedRows, ...altJoinedRows].map((r) => r.member));
   const allIds = Array.from(new Set([...madeSet, ...joinedSet]));
 
   const active: MyChallengeSummary[] = [];
@@ -1039,6 +1297,8 @@ export async function getMyChallenges(
   const finished: MyChallengeSummary[] = [];
   const staleMadeIds: string[] = [];
   const staleJoinedIds: string[] = [];
+  const viewerNormId = normalizeUserId(userId);
+  const viewerNameLower = options?.username?.trim().toLowerCase() ?? '';
 
   for (const id of allIds) {
     const challenge = await getCustomChallenge(id);
@@ -1048,28 +1308,47 @@ export async function getMyChallenges(
       continue;
     }
 
-    if (challenge.status === 'awaiting-host') {
+    if (challenge.status === 'awaiting-host' && challenge.hostTimeMs === null && challenge.entries.length === 0) {
       continue;
     }
 
     await applyLiveHostAbsenceFallbackIfNeeded(challenge, nowMs);
 
+    const isHost =
+      challenge.hostUserId === userId ||
+      normalizeUserId(challenge.hostUserId) === viewerNormId ||
+      (Boolean(viewerNameLower) && challenge.hostUsername.toLowerCase() === viewerNameLower);
+
     const view = buildCustomChallengeView({
       challenge,
-      viewerUserId: userId,
+      viewerUserId: isHost ? challenge.hostUserId : userId,
       remainingDailyQuota: CUSTOM_CHALLENGE_DAILY_LIMIT,
       nowMs,
     });
 
-    const isHost = challenge.hostUserId === userId;
-    const participant = challenge.participants[userId];
-    if (!isHost && participant?.status !== 'approved') {
+    const participant =
+      challenge.participants[userId] ??
+      Object.values(challenge.participants).find(
+        (p) =>
+          normalizeUserId(p.userId) === viewerNormId ||
+          (Boolean(viewerNameLower) && p.username.toLowerCase() === viewerNameLower)
+      );
+    const hasEntry = challenge.entries.some(
+      (e) =>
+        normalizeUserId(e.userId) === viewerNormId ||
+        (Boolean(viewerNameLower) && e.username.toLowerCase() === viewerNameLower)
+    );
+    if (!isHost && participant?.status !== 'approved' && !hasEntry) {
       continue;
     }
 
     const completedEntries = view.standings.filter((e) => e.completed && e.bestTimeMs !== null);
     const leader = completedEntries[0] ?? null;
-    const myIdx = completedEntries.findIndex((e) => e.userId === userId);
+    const myIdx = completedEntries.findIndex(
+      (e) =>
+        normalizeUserId(e.userId) === viewerNormId ||
+        (Boolean(viewerNameLower) && e.username.toLowerCase() === viewerNameLower)
+    );
     const myEntry = myIdx >= 0 ? completedEntries[myIdx] : null;
     const isFinished = view.isExpired || challenge.status === 'closed';
 
