@@ -104,7 +104,8 @@ describe('Timezone formatting and UTC reset', () => {
     expect(DAILY_RESET_UTC_HOUR).toBe(0);
 
     const sampleMs = Date.UTC(2026, 10, 30, 15, 0, 0); // 15:00 UTC
-    const formatted = formatLocalAndUtcTime(sampleMs);
+    const formatted = formatLocalAndUtcTime(sampleMs, 'Asia/Kolkata');
+    expect(formatLocalAndUtcTime(sampleMs, 'UTC')).toBe('15:00 UTC');
     expect(formatted).toContain('(15:00 UTC)');
     // Includes timezone token before the UTC parenthesis
     expect(formatted).toMatch(/\S+\s+\(15:00 UTC\)$/);
@@ -112,7 +113,7 @@ describe('Timezone formatting and UTC reset', () => {
     const nextReset = getNextUtcResetMs(sampleMs);
     expect(nextReset).toBe(Date.UTC(2026, 11, 1, 0, 0, 0));
 
-    const countdown = formatUtcResetCountdown(sampleMs);
+    const countdown = formatUtcResetCountdown(sampleMs, true, 'Asia/Kolkata');
     expect(countdown).toContain('Resets in 9h 0m');
     expect(countdown).toContain('(00:00 UTC)');
   });

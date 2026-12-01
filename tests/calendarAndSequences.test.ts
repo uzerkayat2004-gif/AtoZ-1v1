@@ -90,8 +90,9 @@ describe('Seeded sequences and daily calendar math', () => {
   it('formats live UTC reset countdown with local timezone and UTC reference', () => {
     const start = Date.UTC(2026, 10, 30, 0, 0, 0);
     expect(formatUtcResetCountdown(start, false)).toBe('Resets in 24h 0m');
-    expect(formatUtcResetCountdown(start)).toContain('Resets in 24h 0m');
-    expect(formatUtcResetCountdown(start)).toContain('(00:00 UTC)');
+    expect(formatUtcResetCountdown(start, true, 'Asia/Kolkata')).toContain('Resets in 24h 0m');
+    expect(formatUtcResetCountdown(start, true, 'Asia/Kolkata')).toContain('(00:00 UTC)');
+    expect(formatUtcResetCountdown(start, true, 'UTC')).toBe('Resets in 24h 0m · 00:00 UTC');
     expect(formatUtcResetCountdown(Date.UTC(2026, 10, 30, 18, 45, 0), false)).toBe(
       'Resets in 5h 15m'
     );
