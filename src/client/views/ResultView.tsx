@@ -24,10 +24,12 @@ import { LIVE_MATCH_CONFIG, MATCH_EMOTES, getMatchRealtimeChannel } from '../../
 import { formatPlacementLabel, getTierInfo, isPlaced } from '../../shared/elo';
 import { analyzeKeyLogHeatmap } from '../../shared/ghosts';
 import { ALPHABET } from '../../shared/sequences';
+import { pickRandomRespectTaunt } from '../../shared/taunts';
 import type {
   AudioProfile,
   CupFinishMatchResponse,
   CustomChallengeView,
+  FriendTauntConfig,
   GhostRun,
   KeyLogEntry,
   MatchEmote,
@@ -47,6 +49,7 @@ import type {
   CustomChallengeStartPayload,
 } from './ArenaView';
 import { AvatarBadge } from '../components/AvatarBadge';
+import { ResultImageActions } from '../components/ResultImageActions';
 import { ShareCardModal } from '../components/ShareCardModal';
 import { SuggestChallengeModal } from '../components/SuggestChallengeModal';
 import { TierBadge } from '../components/TierBadge';
@@ -147,6 +150,7 @@ export type FriendGhostResultPayload = {
   won: boolean | null;
   accuracyPct: number;
   completed: boolean;
+  taunts?: FriendTauntConfig | undefined;
 };
 
 export type AnyResultPayload =
@@ -372,8 +376,46 @@ export function ResultView({
       });
     } else if (result.kind === 'custom-challenge') {
       const won = result.data.isHostSetup ? result.data.passed : result.data.beatHost;
+      const sting = audioProfile === 'mute' ? null : won ? 'win' : 'lose';
+      const taunts = result.customSession.taunts ?? result.data.view.challenge.taunts;
+      if (!result.data.isHostSetup && !won && taunts?.winId) {
+        let cancelled = false;
+        void (async () => {
+          if (sting) await soundEngine.playMusicJingle(sting);
+          await new Promise((r) => setTimeout(r, 300));
+          if (!cancelled) {
+            await soundEngine.playFriendTauntById(
+              taunts.winId!,
+              result.customSession.hostUsername,
+              taunts.customNote
+            );
+          }
+        })();
+        return () => {
+          cancelled = true;
+          soundEngine.cancelResultSequence();
+        };
+      }
+      if (!result.data.isHostSetup && won && taunts) {
+        let cancelled = false;
+        const respect = pickRandomRespectTaunt(result.customSession.challengeId);
+        void (async () => {
+          if (sting) await soundEngine.playMusicJingle(sting);
+          await new Promise((r) => setTimeout(r, 300));
+          if (!cancelled) {
+            await soundEngine.playFriendTauntById(
+              respect.id,
+              result.customSession.hostUsername
+            );
+          }
+        })();
+        return () => {
+          cancelled = true;
+          soundEngine.cancelResultSequence();
+        };
+      }
       void soundEngine.playResultAudioSequence({
-        sting: audioProfile === 'mute' ? null : won ? 'win' : 'lose',
+        sting,
         voice: won
           ? { wonDuel: true }
           : result.data.deadAtLetter
@@ -384,8 +426,42 @@ export function ResultView({
       });
     } else if (result.kind === 'friend-ghost') {
       const won = result.mode === 'record' ? result.completed : Boolean(result.won);
+      const sting = audioProfile === 'mute' ? null : won ? 'win' : 'lose';
+      if (result.mode === 'race' && !won && result.taunts?.winId) {
+        let cancelled = false;
+        void (async () => {
+          if (sting) await soundEngine.playMusicJingle(sting);
+          await new Promise((r) => setTimeout(r, 300));
+          if (!cancelled) {
+            await soundEngine.playFriendTauntById(
+              result.taunts!.winId!,
+              result.friendName,
+              result.taunts!.customNote
+            );
+          }
+        })();
+        return () => {
+          cancelled = true;
+          soundEngine.cancelResultSequence();
+        };
+      }
+      if (result.mode === 'race' && won && result.taunts) {
+        let cancelled = false;
+        const respect = pickRandomRespectTaunt(result.code);
+        void (async () => {
+          if (sting) await soundEngine.playMusicJingle(sting);
+          await new Promise((r) => setTimeout(r, 300));
+          if (!cancelled) {
+            await soundEngine.playFriendTauntById(respect.id, result.friendName);
+          }
+        })();
+        return () => {
+          cancelled = true;
+          soundEngine.cancelResultSequence();
+        };
+      }
       void soundEngine.playResultAudioSequence({
-        sting: audioProfile === 'mute' ? null : won ? 'win' : 'lose',
+        sting,
         voice: won ? { wonDuel: true } : { lostToHuman: true },
         gapMs: 300,
         resumeLobbyAfter: true,
@@ -400,12 +476,36 @@ export function ResultView({
       const myScore = match.scores?.[selfP.userId] ?? 0;
       const oppScore = match.scores?.[oppP.userId] ?? 0;
       const closeMatchLoss = !won && oppScore - myScore === 1 && myScore > 0;
+      const sting = audioProfile === 'mute' ? null : won ? 'win' : 'lose';
+
+      if (match.mode === 'friend' && match.taunts && !won && match.taunts.winId) {
+        let cancelled = false;
+        void (async () => {
+          if (sting) await soundEngine.playMusicJingle(sting);
+          await new Promise((r) => setTimeout(r, 300));
+          if (!cancelled) {
+            await soundEngine.playFriendTauntById(
+              match.taunts!.winId!,
+              oppP.username,
+              match.taunts!.customNote
+            );
+          }
+        })();
+        return () => {
+          cancelled = true;
+          soundEngine.cancelResultSequence();
+        };
+      }
 
       void soundEngine.playResultAudioSequence({
-        sting: audioProfile === 'mute' ? null : won ? 'win' : 'lose',
+        sting,
         voice: {
           promotedTier: eloChange?.promoted ? eloChange.tierAfter : undefined,
           demoted: eloChange?.demoted,
+          wonTug: won && Boolean(match.tugOfWar),
+          lostTug: !won && Boolean(match.tugOfWar),
+          wonSteal: won && Boolean(match.stealOnMistake),
+          lostSteal: !won && Boolean(match.stealOnMistake),
           wonDuel: won,
           closeLoss: closeMatchLoss,
           lostToBot: !won && !closeMatchLoss && oppP.isBot,
@@ -713,14 +813,14 @@ export function ResultView({
       );
     };
 
-    const handleCopyCard = async () => {
+    const buildSoloRichCardParams = (): ShareCardParams => {
       const avgMap: Record<string, number> = {};
       if (soloAnalysis) {
         for (const [k, st] of Object.entries(soloAnalysis.aggregatedByLetter)) {
           if (st.count > 0) avgMap[k] = Math.round(st.totalMs / st.count);
         }
       }
-      await runShareCardAction({
+      return {
         variant: 'solo',
         username: data.profile?.username ?? viewer?.username ?? 'You',
         snoovatarUrl: data.profile?.snoovatarUrl ?? viewer?.snoovatarUrl ?? null,
@@ -738,7 +838,29 @@ export function ResultView({
         postNumber,
         subredditName,
         theme,
-      });
+      };
+    };
+
+    const soloImageSpec = {
+      resultKey: `solo:${dayKey}:${challengeName}:${data.timeMs ?? data.reachedIndex}`,
+      badge: challengeName,
+      headline: data.timeMs !== null ? formatMs(data.timeMs) : `${data.reachedIndex}/${data.totalLetters}`,
+      subheadline: data.rank ? `#${data.rank} of ${data.totalPlayers} today` : `${data.accuracyPct}% accuracy`,
+      stats: [
+        { label: 'Time', value: data.timeMs !== null ? formatMs(data.timeMs) : 'DNF' },
+        { label: 'Accuracy', value: `${data.accuracyPct}%` },
+        ...(data.rank ? [{ label: 'Rank', value: `#${data.rank}` }] : []),
+        ...(data.streak > 0 ? [{ label: 'Streak', value: `${data.streak}d` }] : []),
+      ],
+      shareText: `AtoZ Day ${postNumber} · ${challengeName}${
+        data.timeMs !== null ? ` ${formatMs(data.timeMs)}` : ''
+      }${data.rank ? ` · #${data.rank}` : ''}`,
+      subredditName,
+      richCardParams: buildSoloRichCardParams(),
+    };
+
+    const handleCopyCard = async () => {
+      await runShareCardAction(buildSoloRichCardParams());
     };
 
     return (
@@ -879,8 +1001,9 @@ export function ResultView({
                 className="btn btn-secondary w-full"
               >
                 <ImageIcon className="h-4 w-4" />
-                {copyingCard ? 'Preparing card...' : 'Share Card'}
+                {copyingCard ? 'Preparing card...' : 'Preview Result Card (1080×1350)'}
               </button>
+              <ResultImageActions spec={soloImageSpec} />
             </div>
 
             {isDailySolo && (
@@ -945,6 +1068,7 @@ export function ResultView({
           previewUrl={sharePreviewUrl}
           statusMessage={cardCopyMsg}
           copying={copyingCard}
+          imageSpec={soloImageSpec}
           onCopyAgain={() => void handleCopyCard()}
           onClose={() => setShareModalOpen(false)}
         />
@@ -1008,35 +1132,56 @@ export function ResultView({
     const myScore = cm.scores[viewer.userId] ?? 0;
     const oppScore = opp ? (cm.scores[opp.userId] ?? 0) : 0;
 
+    const buildCupRichCardParams = (): ShareCardParams => ({
+      variant: response.isChampion ? 'cup' : 'match',
+      username: viewer.username,
+      snoovatarUrl: viewer.snoovatarUrl,
+      countryCode: viewer.countryCode,
+      challengeName: response.isChampion
+        ? 'Daily Cup Champion'
+        : `${cm.roundLabel} · Daily Cup`,
+      timeMs: bestSplitMs > 0 ? bestSplitMs : null,
+      accuracyPct: avgAccuracyPct,
+      streak: viewer.streak,
+      cupWinsCount: response.isChampion ? (viewer.cupWins ?? 0) + 1 : viewer.cupWins,
+      won: response.seriesWon ?? true,
+      selfScore: myScore,
+      oppScore,
+      opponent:
+        !response.isChampion && opp
+          ? {
+              username: opp.username,
+              snoovatarUrl: opp.snoovatarUrl,
+              countryCode: opp.countryCode,
+              isBot: opp.isBot,
+            }
+          : undefined,
+      postNumber,
+      subredditName,
+      theme,
+    });
+
+    const cupImageSpec = {
+      resultKey: `cup:${response.cup.dayKey}:${cm.matchId}:${myScore}-${oppScore}:${bestSplitMs}`,
+      badge: response.isChampion ? '🏆 Daily Cup Champion' : `${cm.roundLabel} · Daily Cup`,
+      headline: bestSplitMs > 0 ? formatMs(bestSplitMs) : `${myScore}–${oppScore}`,
+      subheadline: response.isChampion
+        ? `Champion · ${myScore}–${oppScore}`
+        : `${myScore}–${oppScore}${opp ? ` vs ${opp.username}` : ''}`,
+      stats: [
+        { label: 'Best Split', value: bestSplitMs > 0 ? formatMs(bestSplitMs) : '--' },
+        { label: 'Accuracy', value: `${avgAccuracyPct}%` },
+        { label: 'Score', value: `${myScore}–${oppScore}` },
+      ],
+      shareText: `AtoZ Day ${postNumber} · ${
+        response.isChampion ? '🏆 Daily Cup Champion' : `${cm.roundLabel} · Daily Cup`
+      }${bestSplitMs > 0 ? ` (${formatMs(bestSplitMs)})` : ''}`,
+      subredditName,
+      richCardParams: buildCupRichCardParams(),
+    };
+
     const handleShareCupCard = async () => {
-      await runShareCardAction({
-        variant: response.isChampion ? 'cup' : 'match',
-        username: viewer.username,
-        snoovatarUrl: viewer.snoovatarUrl,
-        countryCode: viewer.countryCode,
-        challengeName: response.isChampion
-          ? 'Daily Cup Champion'
-          : `${cm.roundLabel} · Daily Cup`,
-        timeMs: bestSplitMs > 0 ? bestSplitMs : null,
-        accuracyPct: avgAccuracyPct,
-        streak: viewer.streak,
-        cupWinsCount: response.isChampion ? (viewer.cupWins ?? 0) + 1 : viewer.cupWins,
-        won: response.seriesWon ?? true,
-        selfScore: myScore,
-        oppScore,
-        opponent:
-          !response.isChampion && opp
-            ? {
-                username: opp.username,
-                snoovatarUrl: opp.snoovatarUrl,
-                countryCode: opp.countryCode,
-                isBot: opp.isBot,
-              }
-            : undefined,
-        postNumber,
-        subredditName,
-        theme,
-      });
+      await runShareCardAction(buildCupRichCardParams());
     };
 
     return (
@@ -1134,12 +1279,13 @@ export function ResultView({
                 type="button"
                 disabled={copyingCard}
                 onClick={() => void handleShareCupCard()}
-                className="btn btn-primary w-full"
+                className="btn btn-secondary w-full"
               >
                 <ImageIcon className="h-4 w-4" />
-                {response.isChampion ? 'Share Champion Card (1080×1920)' : 'Share Card'}
+                {response.isChampion ? 'Preview Champion Card (1080×1350)' : 'Preview Card (1080×1350)'}
               </button>
-              <button type="button" onClick={onBackHome} className="btn btn-secondary w-full">
+              <ResultImageActions spec={cupImageSpec} />
+              <button type="button" onClick={onBackHome} className="btn btn-primary w-full">
                 <Trophy className="h-4 w-4" />
                 Back to Cup Bracket
               </button>
@@ -1172,6 +1318,7 @@ export function ResultView({
           previewUrl={sharePreviewUrl}
           statusMessage={cardCopyMsg}
           copying={copyingCard}
+          imageSpec={cupImageSpec}
           onCopyAgain={() => void handleShareCupCard()}
           onClose={() => setShareModalOpen(false)}
         />
@@ -1185,24 +1332,55 @@ export function ResultView({
     const challengeLabel = `${data.twist.name} Twist`;
     const activeProfile = viewer ?? data.profile;
 
+    const buildTwistRichCardParams = (): ShareCardParams => ({
+      variant: 'twist',
+      username: activeProfile.username,
+      snoovatarUrl: activeProfile.snoovatarUrl,
+      countryCode: activeProfile.countryCode,
+      challengeName: challengeLabel,
+      timeMs: data.timeMs,
+      accuracyPct: data.accuracyPct,
+      rankToday: data.rank,
+      totalPlayers: data.totalPlayers,
+      streak: data.twistStreak,
+      bossName: data.boss.name,
+      beatBoss: data.beatBoss,
+      postNumber,
+      subredditName,
+      theme,
+    });
+
+    const twistImageSpec = {
+      resultKey: `twist:${dayKey}:${data.twist.id}:${data.timeMs ?? data.reachedIndex}`,
+      badge: `🌀 ${challengeLabel}`,
+      headline: data.deadAtLetter
+        ? `DEAD at ${data.deadAtLetter}`
+        : data.completed && data.timeMs !== null
+          ? formatMs(data.timeMs)
+          : 'TIME UP',
+      subheadline: data.beatBoss
+        ? `Beat ${data.boss.name}`
+        : data.rank !== null
+          ? `#${data.rank} of ${data.totalPlayers} today`
+          : `${data.accuracyPct}% accuracy`,
+      stats: [
+        {
+          label: 'Time',
+          value: data.completed && data.timeMs !== null ? formatMs(data.timeMs) : 'DNF',
+        },
+        { label: 'Accuracy', value: `${data.accuracyPct}%` },
+        ...(data.rank !== null ? [{ label: 'Rank', value: `#${data.rank}` }] : []),
+        { label: 'Boss', value: data.beatBoss ? 'Defeated' : data.boss.name },
+      ],
+      shareText: `AtoZ Day ${postNumber} · ${challengeLabel}${
+        data.completed && data.timeMs !== null ? ` ${formatMs(data.timeMs)}` : ''
+      }${data.beatBoss ? ` · Beat ${data.boss.name}` : ''}`,
+      subredditName,
+      richCardParams: buildTwistRichCardParams(),
+    };
+
     const handleShareTwistCard = async () => {
-      await runShareCardAction({
-        variant: 'twist',
-        username: activeProfile.username,
-        snoovatarUrl: activeProfile.snoovatarUrl,
-        countryCode: activeProfile.countryCode,
-        challengeName: challengeLabel,
-        timeMs: data.timeMs,
-        accuracyPct: data.accuracyPct,
-        rankToday: data.rank,
-        totalPlayers: data.totalPlayers,
-        streak: data.twistStreak,
-        bossName: data.boss.name,
-        beatBoss: data.beatBoss,
-        postNumber,
-        subredditName,
-        theme,
-      });
+      await runShareCardAction(buildTwistRichCardParams());
     };
 
     return (
@@ -1335,8 +1513,9 @@ export function ResultView({
                 className="btn btn-secondary w-full"
               >
                 <ImageIcon className="h-4 w-4" />
-                {copyingCard ? 'Preparing card...' : 'Share Card (1080×1920)'}
+                {copyingCard ? 'Preparing card...' : 'Preview Card (1080×1350)'}
               </button>
+              <ResultImageActions spec={twistImageSpec} />
 
               <button type="button" onClick={onPlayAgain} className="btn btn-primary w-full">
                 <RotateCcw className="h-4 w-4" />
@@ -1388,6 +1567,7 @@ export function ResultView({
           previewUrl={sharePreviewUrl}
           statusMessage={cardCopyMsg}
           copying={copyingCard}
+          imageSpec={twistImageSpec}
           onCopyAgain={() => void handleShareTwistCard()}
           onClose={() => setShareModalOpen(false)}
         />
@@ -1396,8 +1576,46 @@ export function ResultView({
   }
 
   if (result.kind === 'troll') {
-    const { data, trollSession, dayKey, postNumber, viewer } = result;
+    const { data, trollSession, dayKey, postNumber, viewer, subredditName } = result;
     const activeProfile = viewer ?? data.profile;
+    const trollImageSpec = {
+      resultKey: `troll:${dayKey}:${data.timeMs ?? data.reachedIndex}:${data.beatGremlin ? 1 : 0}`,
+      badge: '👹 Daily Troll · The Gremlin',
+      headline: data.completed && data.timeMs !== null ? formatMs(data.timeMs) : 'TIME UP',
+      subheadline: data.beatGremlin
+        ? `Gremlin Slayer · Survived ${trollSession.pranks.length} pranks`
+        : `Target ${formatMs(data.gremlinTargetMs)} · ${data.accuracyPct}% accuracy`,
+      stats: [
+        {
+          label: 'Time',
+          value: data.completed && data.timeMs !== null ? formatMs(data.timeMs) : 'DNF',
+        },
+        { label: 'Accuracy', value: `${data.accuracyPct}%` },
+        ...(data.rank !== null ? [{ label: 'Rank', value: `#${data.rank}` }] : []),
+        { label: 'Gremlin', value: data.beatGremlin ? 'Slain' : 'Won' },
+      ],
+      shareText: `AtoZ Day ${postNumber} · Daily Troll${
+        data.completed && data.timeMs !== null ? ` ${formatMs(data.timeMs)}` : ''
+      }${data.beatGremlin ? ' · GREMLIN SLAYER 👹' : ''}`,
+      subredditName,
+      richCardParams: {
+        variant: 'twist' as const,
+        username: activeProfile.username,
+        snoovatarUrl: activeProfile.snoovatarUrl,
+        countryCode: activeProfile.countryCode,
+        challengeName: 'Daily Troll · The Gremlin',
+        timeMs: data.timeMs,
+        accuracyPct: data.accuracyPct,
+        rankToday: data.rank,
+        totalPlayers: data.totalPlayers,
+        streak: data.trollStreak,
+        bossName: 'The Gremlin',
+        beatBoss: data.beatGremlin,
+        postNumber,
+        subredditName,
+        theme,
+      },
+    };
 
     return (
       <div className="mx-auto flex min-h-dvh w-full max-w-md items-center justify-center p-3 sm:p-5">
@@ -1537,6 +1755,8 @@ export function ResultView({
                 )}
               </button>
 
+              <ResultImageActions spec={trollImageSpec} />
+
               <button type="button" onClick={onPlayAgain} className="btn btn-primary w-full">
                 <RotateCcw className="h-4 w-4" />
                 Play Troll Again
@@ -1581,6 +1801,34 @@ export function ResultView({
   if (result.kind === 'custom-challenge') {
     const { data, customSession } = result;
     const hostTime = data.view.challenge.hostTimeMs;
+    const customImageSpec = {
+      resultKey: `custom-result:${customSession.challengeId}:${data.timeMs ?? 'dnf'}:${data.beatHost ? 1 : 0}`,
+      badge: `⚔️ ${customSession.ruleLabel} · Custom Challenge`,
+      headline: data.deadAtLetter
+        ? `DEAD at ${data.deadAtLetter}`
+        : data.completed && data.timeMs !== null
+          ? formatMs(data.timeMs)
+          : 'TIME UP',
+      subheadline: data.isHostSetup
+        ? data.passed
+          ? `Host time locked by u/${customSession.hostUsername}`
+          : 'Attempt incomplete'
+        : data.beatHost
+          ? `Beat u/${customSession.hostUsername}`
+          : `Target: ${hostTime !== null ? formatMs(hostTime) : '—'}`,
+      stats: [
+        {
+          label: 'Run',
+          value: data.completed && data.timeMs !== null ? formatMs(data.timeMs) : 'DNF',
+        },
+        ...(hostTime !== null ? [{ label: 'Target', value: formatMs(hostTime) }] : []),
+        { label: 'Mode', value: customSession.mode === 'live' ? 'Live' : 'Ghost' },
+      ],
+      shareText: `AtoZ 1v1 · ${customSession.ruleLabel} Custom Challenge${
+        data.completed && data.timeMs !== null ? ` · ${formatMs(data.timeMs)}` : ''
+      }`,
+      postUrl: data.view.challenge.postUrl,
+    };
     return (
       <div className="mx-auto flex min-h-dvh w-full max-w-md items-center justify-center p-3 sm:p-5">
         <div className="glass-bezel w-full">
@@ -1614,6 +1862,7 @@ export function ResultView({
             </div>
 
             <div className="flex flex-col gap-2">
+              <ResultImageActions spec={customImageSpec} />
               {onOpenCustomChallenge && (
                 <button
                   type="button"
@@ -1642,6 +1891,30 @@ export function ResultView({
   }
 
   if (result.kind === 'friend-ghost') {
+    const friendGhostImageSpec = {
+      resultKey: `friend-ghost:${result.code}:${result.mode}:${result.timeMs ?? 'dnf'}`,
+      badge: result.mode === 'record' ? '🤝 Friend Ghost Saved' : `🤝 Ghost 1v1 vs ${result.friendName}`,
+      headline: result.completed && result.timeMs !== null ? formatMs(result.timeMs) : 'TIME UP',
+      subheadline:
+        result.mode === 'record'
+          ? `Room ${result.code}`
+          : result.won
+            ? `Beat u/${result.friendName}`
+            : `vs u/${result.friendName}`,
+      stats: [
+        {
+          label: 'Your Time',
+          value: result.completed && result.timeMs !== null ? formatMs(result.timeMs) : 'DNF',
+        },
+        { label: 'Accuracy', value: `${result.accuracyPct}%` },
+        ...(result.friendGhost
+          ? [{ label: 'Ghost', value: formatMs(result.friendGhost.totalMs) }]
+          : []),
+      ],
+      shareText: `AtoZ 1v1 · Friend Ghost Room ${result.code}${
+        result.completed && result.timeMs !== null ? ` · ${formatMs(result.timeMs)}` : ''
+      }`,
+    };
     return (
       <div className="mx-auto flex min-h-dvh w-full max-w-md items-center justify-center p-3 sm:p-5">
         <div className="glass-bezel w-full">
@@ -1669,6 +1942,7 @@ export function ResultView({
             </div>
 
             <div className="flex flex-col gap-2">
+              <ResultImageActions spec={friendGhostImageSpec} />
               <button type="button" onClick={onPlayAgain} className="btn btn-primary w-full">
                 <RotateCcw className="h-4 w-4" />
                 Race Ghost Again
@@ -1725,7 +1999,7 @@ export function ResultView({
     );
   };
 
-  const handleCopyMatchCard = async () => {
+  const buildMatchRichCardParams = (): ShareCardParams => {
     const bestSelfMs = match.roundHistory
       .map((r) => r.players[selfPlayer.userId]?.validTimeMs)
       .filter((v): v is number => typeof v === 'number')
@@ -1738,7 +2012,7 @@ export function ResultView({
       }
     }
 
-    await runShareCardAction({
+    return {
       variant: 'match',
       username: selfPlayer.username,
       snoovatarUrl: selfPlayer.snoovatarUrl,
@@ -1771,7 +2045,36 @@ export function ResultView({
       postNumber,
       subredditName: result.subredditName,
       theme,
-    });
+    };
+  };
+
+  const matchRichCardParams = buildMatchRichCardParams();
+  const matchImageSpec = {
+    resultKey: `match:${match.dayKey}:${match.matchId}:${selfScore}-${oppScore}`,
+    badge: matchRichCardParams.challengeName,
+    headline: won ? `VICTORY ${selfScore}–${oppScore}` : `FINAL ${selfScore}–${oppScore}`,
+    subheadline: `vs u/${oppPlayer.username}${
+      matchRichCardParams.timeMs ? ` · Best ${formatMs(matchRichCardParams.timeMs)}` : ''
+    }`,
+    stats: [
+      { label: 'Score', value: `${selfScore}–${oppScore}` },
+      ...(matchRichCardParams.timeMs
+        ? [{ label: 'Best Split', value: formatMs(matchRichCardParams.timeMs) }]
+        : []),
+      ...(match.mode === 'ranked' && eloChange
+        ? [{ label: 'Elo', value: `${eloChange.after} (${eloChange.delta >= 0 ? '+' : ''}${eloChange.delta})` }]
+        : []),
+      ...(dailyMeta?.rank ? [{ label: 'Rank', value: `#${dailyMeta.rank}` }] : []),
+    ],
+    shareText: `AtoZ Day ${postNumber} · ${matchRichCardParams.challengeName} ${selfScore}–${oppScore} vs u/${oppPlayer.username}${
+      matchRichCardParams.timeMs ? ` (${formatMs(matchRichCardParams.timeMs)})` : ''
+    }`,
+    subredditName: result.subredditName,
+    richCardParams: matchRichCardParams,
+  };
+
+  const handleCopyMatchCard = async () => {
+    await runShareCardAction(matchRichCardParams);
   };
 
   const handleSendResultEmote = async (emote: MatchEmote) => {
@@ -2092,8 +2395,9 @@ export function ResultView({
               className="btn btn-secondary w-full"
             >
               <ImageIcon className="h-4 w-4" />
-              {copyingCard ? 'Preparing card...' : 'Share Card'}
+              {copyingCard ? 'Preparing card...' : 'Preview Result Card (1080×1350)'}
             </button>
+            <ResultImageActions spec={matchImageSpec} />
           </div>
 
           {isDailyMatch && <TomorrowChallengePromptCard onOpen={() => setSuggestOpen(true)} />}
@@ -2171,6 +2475,7 @@ export function ResultView({
         previewUrl={sharePreviewUrl}
         statusMessage={cardCopyMsg}
         copying={copyingCard}
+        imageSpec={matchImageSpec}
         onCopyAgain={() => void handleCopyMatchCard()}
         onClose={() => setShareModalOpen(false)}
       />

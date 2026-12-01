@@ -9,6 +9,6 @@
 
     "rootDir": "../src/shared"
   },
-  "include": ["../src/shared/**/*"],
+  "include": ["../src/shared/**/*.ts", "../src/shared/**/*.json"],
   "exclude": []
 }

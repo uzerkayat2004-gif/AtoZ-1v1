@@ -28,6 +28,7 @@ import { copyShareCardOrText, renderShareCardBlob, type ShareCardParams } from '
 import { formatMs } from '../engine/typingEngine';
 import { AvatarCircle } from './AvatarBadge';
 import { CountryFlag } from './CountryFlag';
+import { ResultImageActions } from './ResultImageActions';
 import { ShareCardModal } from './ShareCardModal';
 import { TierBadge } from './TierBadge';
 
@@ -701,26 +702,51 @@ export function CareerView({
       </div>
 
       {/* Share Card CTA */}
-      <div className="card flex flex-wrap items-center justify-between gap-3 rounded-3xl p-4 sm:p-5">
-        <div className="flex items-center gap-2.5">
-          <Shield className="h-5 w-5 text-accent" />
-          <div>
-            <h2 className="text-sm font-extrabold text-ink sm:text-base">Story Share Card</h2>
-            <p className="text-xs text-ink-2">
-              Generates a 9:16 card preview and copies it as PNG to your clipboard.
-            </p>
+      <div className="card space-y-3 rounded-3xl p-4 sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <Shield className="h-5 w-5 text-accent" />
+            <div>
+              <h2 className="text-sm font-extrabold text-ink sm:text-base">
+                Career Card (1080×1350)
+              </h2>
+              <p className="text-xs text-ink-2">
+                Share, save, or copy your personal 1080×1350 stats PNG card.
+              </p>
+            </div>
           </div>
+
+          <button
+            type="button"
+            disabled={copyingCard}
+            onClick={() => void handleShareCard()}
+            className="btn btn-primary btn-sm"
+          >
+            {copiedMsg ? <Check className="h-4 w-4" /> : <Share2 className="h-4 w-4" />}
+            {copyingCard ? 'Preparing...' : 'Preview Card'}
+          </button>
         </div>
 
-        <button
-          type="button"
-          disabled={copyingCard}
-          onClick={() => void handleShareCard()}
-          className="btn btn-primary"
-        >
-          {copiedMsg ? <Check className="h-4 w-4" /> : <Share2 className="h-4 w-4" />}
-          {copyingCard ? 'Creating card...' : 'Share Card'}
-        </button>
+        <ResultImageActions
+          spec={{
+            resultKey: `career:${profile.userId}:${postNumber}:${profile.rating}:${profile.streak}`,
+            badge: 'Career Stats',
+            headline: soloStatus.officialTimeMs
+              ? formatMs(soloStatus.officialTimeMs)
+              : profile.sprintPbMs
+                ? formatMs(profile.sprintPbMs)
+                : `${profile.rating} Elo`,
+            subheadline: `u/${profile.username} · ${tierInfo.label}`,
+            stats: [
+              { label: 'Rating', value: `${profile.rating} Elo` },
+              { label: 'Streak', value: `${profile.streak}d` },
+            ],
+            footerNote: `Day ${postNumber}`,
+            shareText: `u/${profile.username} on AtoZ 1v1 · ${profile.rating} Elo (${tierInfo.label}) · ${profile.streak}d streak`,
+            subredditName,
+            richCardParams: buildCardParams(),
+          }}
+        />
       </div>
 
       <ShareCardModal
@@ -728,6 +754,18 @@ export function CareerView({
         previewUrl={previewUrl}
         statusMessage={copiedMsg}
         copying={copyingCard}
+        imageSpec={{
+          resultKey: `career:${profile.userId}:${postNumber}:${profile.rating}:${profile.streak}`,
+          badge: 'Career Stats',
+          headline: soloStatus.officialTimeMs
+            ? formatMs(soloStatus.officialTimeMs)
+            : `${profile.rating} Elo`,
+          subheadline: `u/${profile.username} · ${tierInfo.label}`,
+          stats: [{ label: 'Rating', value: `${profile.rating} Elo` }],
+          shareText: `u/${profile.username} on AtoZ 1v1 · ${profile.rating} Elo`,
+          subredditName,
+          richCardParams: buildCardParams(),
+        }}
         onCopyAgain={() => void handleShareCard()}
         onClose={() => setModalOpen(false)}
       />

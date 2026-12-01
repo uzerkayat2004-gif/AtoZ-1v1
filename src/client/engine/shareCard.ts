@@ -1,3 +1,4 @@
+import { resolveFriendlyTimeZoneName } from '../../shared/calendar';
 import { formatPlacementLabel, getTierInfo, isPlaced } from '../../shared/elo';
 import { ALPHABET } from '../../shared/sequences';
 import { getFlagRawSvg } from '../components/flagUtils';
@@ -30,6 +31,8 @@ export type ShareCardParams = {
   slowestKey?: { letter: string; ms: number } | undefined;
   postNumber: number;
   subredditName?: string | null | undefined;
+  postUrl?: string | null | undefined;
+  timestampMs?: number | undefined;
   theme: 'light' | 'dark';
   // 1v1 specific fields
   won?: boolean | undefined;
@@ -216,11 +219,25 @@ function pickCardTagline(params: ShareCardParams): string {
   return "Bet you can't beat this.";
 }
 
+export function formatLocalCardDate(timestampMs: number = Date.now()): string {
+  try {
+    const datePart = new Intl.DateTimeFormat('en-US', {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    }).format(new Date(timestampMs));
+    const tz = resolveFriendlyTimeZoneName(timestampMs);
+    return `${datePart} · ${tz}`;
+  } catch {
+    return new Date(timestampMs).toISOString().slice(0, 10);
+  }
+}
+
 export async function renderShareCardBlob(params: ShareCardParams): Promise<Blob> {
   const width = 1080;
-  const height = 1920;
-  const safe = 64;
-  const innerW = width - safe * 2; // 952px
+  const height = 1350;
+  const safe = 44;
+  const innerW = width - safe * 2; // 992px
   const cx = width / 2;
 
   try {
@@ -267,19 +284,19 @@ export async function renderShareCardBlob(params: ShareCardParams): Promise<Blob
 
   // Subtle floating alphabet tiles in the backdrop
   const bgTiles = [
-    { ch: 'A', x: 130, y: 310, s: 82, rot: -0.22 },
-    { ch: 'Q', x: 940, y: 270, s: 74, rot: 0.18 },
-    { ch: 'K', x: 120, y: 920, s: 68, rot: 0.14 },
-    { ch: 'Z', x: 950, y: 1120, s: 88, rot: -0.16 },
-    { ch: 'M', x: 150, y: 1580, s: 78, rot: -0.12 },
-    { ch: 'X', x: 930, y: 1640, s: 72, rot: 0.21 },
+    { ch: 'A', x: 118, y: 240, s: 72, rot: -0.22 },
+    { ch: 'Q', x: 960, y: 210, s: 68, rot: 0.18 },
+    { ch: 'K', x: 112, y: 740, s: 64, rot: 0.14 },
+    { ch: 'Z', x: 966, y: 840, s: 78, rot: -0.16 },
+    { ch: 'M', x: 130, y: 1160, s: 68, rot: -0.12 },
+    { ch: 'X', x: 944, y: 1190, s: 64, rot: 0.21 },
   ];
   for (const t of bgTiles) {
     ctx.save();
     ctx.translate(t.x, t.y);
     ctx.rotate(t.rot);
     ctx.globalAlpha = dark ? 0.08 : 0.11;
-    drawRoundedRect(ctx, -t.s / 2, -t.s / 2, t.s, t.s, 18);
+    drawRoundedRect(ctx, -t.s / 2, -t.s / 2, t.s, t.s, 16);
     ctx.fillStyle = accent;
     ctx.fill();
     ctx.fillStyle = ink;
@@ -292,32 +309,32 @@ export async function renderShareCardBlob(params: ShareCardParams): Promise<Blob
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
 
-  // Main Safe-Area Card Container (keeps all UI inside 64px margins cleanly)
-  drawRoundedRect(ctx, safe, safe, innerW, height - safe * 2, 42);
+  // Main Safe-Area Card Container
+  drawRoundedRect(ctx, safe, safe, innerW, height - safe * 2, 36);
   ctx.fillStyle = cardBg;
   ctx.fill();
   ctx.strokeStyle = borderCol;
   ctx.lineWidth = 3;
   ctx.stroke();
 
-  const innerPad = 56;
+  const innerPad = 46;
   const contentX = safe + innerPad;
-  const contentW = innerW - innerPad * 2; // 840px
+  const contentW = innerW - innerPad * 2; // 900px
 
-  // 1. Header: AtoZ Logo + "Day {N}"
-  drawMiniLogoBadge(ctx, contentX, safe + 44, accent, accentInk, false);
+  // 1. Header: AtoZ Logo + Local Timezone Date Pill
+  drawMiniLogoBadge(ctx, contentX, safe + 34, accent, accentInk, false);
   ctx.fillStyle = ink;
-  ctx.font = '800 34px "Outfit", system-ui, sans-serif';
-  ctx.fillText('AtoZ 1v1', contentX + 104, safe + 78);
+  ctx.font = '800 32px "Outfit", system-ui, sans-serif';
+  ctx.fillText('AtoZ 1v1', contentX + 102, safe + 68);
 
-  const dayText = `Day ${params.postNumber}`;
-  ctx.font = '800 24px "Geist Mono", monospace';
-  const dayW = ctx.measureText(dayText).width + 44;
-  drawRoundedRect(ctx, contentX + contentW - dayW, safe + 46, dayW, 46, 23);
+  const dayText = `Day ${params.postNumber} · ${formatLocalCardDate(params.timestampMs)}`;
+  ctx.font = '800 20px "Geist Mono", monospace';
+  const dayW = ctx.measureText(dayText).width + 36;
+  drawRoundedRect(ctx, contentX + contentW - dayW, safe + 36, dayW, 42, 21);
   ctx.fillStyle = subBg;
   ctx.fill();
   ctx.fillStyle = accent;
-  ctx.fillText(dayText, contentX + contentW - dayW + 22, safe + 77);
+  ctx.fillText(dayText, contentX + contentW - dayW + 18, safe + 64);
 
   // Load images cleanly in parallel
   const [selfAvatarImg, selfFlagImg, oppAvatarImg, oppFlagImg] = await Promise.all([
@@ -330,18 +347,18 @@ export async function renderShareCardBlob(params: ShareCardParams): Promise<Blob
   ]);
 
   const isMatchVariant = params.variant === 'match' && Boolean(params.opponent);
-  let yCursor = safe + 168;
+  let yCursor = safe + 114;
 
   // 2. Identity Hero (Solo vs 1v1 VS)
   if (isMatchVariant && params.opponent) {
-    const leftCx = contentX + 170;
-    const rightCx = contentX + contentW - 170;
-    const avatarY = yCursor + 94;
+    const leftCx = contentX + 175;
+    const rightCx = contentX + contentW - 175;
+    const avatarY = yCursor + 72;
 
     if (params.won) {
-      drawCrown(ctx, leftCx, yCursor + 12, 46, goldCol);
+      drawCrown(ctx, leftCx, yCursor + 6, 40, goldCol);
     } else if (params.won === false) {
-      drawCrown(ctx, rightCx, yCursor + 12, 46, goldCol);
+      drawCrown(ctx, rightCx, yCursor + 6, 40, goldCol);
     }
 
     drawAvatarCircle(
@@ -349,7 +366,7 @@ export async function renderShareCardBlob(params: ShareCardParams): Promise<Blob
       selfAvatarImg,
       leftCx,
       avatarY,
-      142,
+      116,
       params.won ? goldCol : accent,
       false
     );
@@ -358,39 +375,37 @@ export async function renderShareCardBlob(params: ShareCardParams): Promise<Blob
       oppAvatarImg,
       rightCx,
       avatarY,
-      142,
+      116,
       params.won === false ? goldCol : borderCol,
       Boolean(params.opponent.isBot)
     );
 
-    // Center VS + Score
     ctx.fillStyle = accent;
-    ctx.font = '800 34px "Geist Mono", monospace';
+    ctx.font = '800 30px "Geist Mono", monospace';
     ctx.textAlign = 'center';
-    ctx.fillText('VS', cx, avatarY - 12);
+    ctx.fillText('VS', cx, avatarY - 10);
 
     if (params.selfScore !== undefined && params.oppScore !== undefined) {
       const scoreLabel = `${params.selfScore} - ${params.oppScore}`;
-      ctx.font = '800 44px "Geist Mono", monospace';
-      const sw = ctx.measureText(scoreLabel).width + 44;
-      drawRoundedRect(ctx, cx - sw / 2, avatarY + 10, sw, 64, 20);
+      ctx.font = '800 38px "Geist Mono", monospace';
+      const sw = ctx.measureText(scoreLabel).width + 40;
+      drawRoundedRect(ctx, cx - sw / 2, avatarY + 8, sw, 56, 18);
       ctx.fillStyle = subBg;
       ctx.fill();
       ctx.fillStyle = params.won ? winCol : dangerCol;
-      ctx.fillText(scoreLabel, cx, avatarY + 56);
+      ctx.fillText(scoreLabel, cx, avatarY + 48);
     }
 
-    // Usernames & flags under avatars
-    const labelY = avatarY + 114;
+    const labelY = avatarY + 92;
     const drawNameWithFlag = (name: string, centerX: number, flagImg: HTMLImageElement | null) => {
       const handle = `u/${name}`;
-      ctx.font = '800 28px "Outfit", system-ui, sans-serif';
+      ctx.font = '800 25px "Outfit", system-ui, sans-serif';
       const tw = ctx.measureText(handle).width;
-      const fw = flagImg ? 32 : 0;
-      const gap = flagImg ? 10 : 0;
+      const fw = flagImg ? 28 : 0;
+      const gap = flagImg ? 8 : 0;
       const startX = centerX - (fw + gap + tw) / 2;
       if (flagImg) {
-        ctx.drawImage(flagImg, startX, labelY - 21, 32, 24);
+        ctx.drawImage(flagImg, startX, labelY - 19, 28, 21);
       }
       ctx.textAlign = 'left';
       ctx.fillStyle = ink;
@@ -399,47 +414,47 @@ export async function renderShareCardBlob(params: ShareCardParams): Promise<Blob
 
     drawNameWithFlag(params.username, leftCx, selfFlagImg);
     drawNameWithFlag(params.opponent.username, rightCx, oppFlagImg);
-    yCursor = labelY + 64;
+    yCursor = labelY + 48;
   } else {
-    const avatarY = yCursor + 84;
+    const avatarY = yCursor + 66;
     if (params.variant === 'cup') {
-      drawCrown(ctx, cx, yCursor - 2, 54, goldCol);
+      drawCrown(ctx, cx, yCursor - 4, 46, goldCol);
     }
     drawAvatarCircle(
       ctx,
       selfAvatarImg,
       cx,
       avatarY,
-      164,
+      128,
       params.variant === 'cup' ? goldCol : accent,
       false
     );
 
     const handle = `u/${params.username}`;
-    ctx.font = '800 38px "Outfit", system-ui, sans-serif';
+    ctx.font = '800 34px "Outfit", system-ui, sans-serif';
     const tw = ctx.measureText(handle).width;
-    const fw = selfFlagImg ? 44 : 0;
-    const gap = selfFlagImg ? 14 : 0;
-    const nameY = avatarY + 128;
+    const fw = selfFlagImg ? 38 : 0;
+    const gap = selfFlagImg ? 12 : 0;
+    const nameY = avatarY + 102;
     const startX = cx - (fw + gap + tw) / 2;
     if (selfFlagImg) {
-      ctx.drawImage(selfFlagImg, startX, nameY - 28, 44, 33);
+      ctx.drawImage(selfFlagImg, startX, nameY - 25, 38, 28);
     }
     ctx.fillStyle = ink;
     ctx.textAlign = 'left';
     ctx.fillText(handle, startX + fw + gap, nameY);
-    yCursor = nameY + 62;
+    yCursor = nameY + 48;
   }
 
   // 3. Challenge Name
   ctx.textAlign = 'center';
   ctx.fillStyle = accent;
-  ctx.font = '800 30px "Geist Mono", monospace';
+  ctx.font = '800 26px "Geist Mono", monospace';
   ctx.fillText(params.challengeName.toUpperCase(), cx, yCursor);
-  yCursor += 44;
+  yCursor += 30;
 
   // 4. HUGE Time Hero
-  drawRoundedRect(ctx, contentX, yCursor, contentW, 244, 32);
+  drawRoundedRect(ctx, contentX, yCursor, contentW, 198, 28);
   ctx.fillStyle = subBg;
   ctx.fill();
 
@@ -453,23 +468,24 @@ export async function renderShareCardBlob(params: ShareCardParams): Promise<Blob
         : 'COMPLETE';
 
   ctx.fillStyle = ink;
-  ctx.font = `800 ${heroValue.length > 8 ? 88 : 118}px "Geist Mono", monospace`;
-  ctx.fillText(heroValue, cx, yCursor + 150);
+  ctx.font = `800 ${heroValue.length > 8 ? 78 : 102}px "Geist Mono", monospace`;
+  ctx.fillText(heroValue, cx, yCursor + 122);
 
-  // Rank Badge OR Cup Champion OR Ranked 1v1 Elo Delta directly anchored below Hero
-  let badgeShown = false;
   if (params.variant === 'cup') {
-    badgeShown = true;
     const cupLabel = 'DAILY CUP CHAMPION';
-    ctx.font = '800 28px "Geist Mono", monospace';
-    const rw = ctx.measureText(cupLabel).width + 54;
-    drawRoundedRect(ctx, cx - rw / 2, yCursor + 178, rw, 48, 24);
+    ctx.font = '800 24px "Geist Mono", monospace';
+    const rw = ctx.measureText(cupLabel).width + 44;
+    drawRoundedRect(ctx, cx - rw / 2, yCursor + 140, rw, 42, 21);
     ctx.fillStyle = goldCol;
     ctx.fill();
     ctx.fillStyle = '#1C130C';
-    ctx.fillText(cupLabel, cx, yCursor + 211);
-  } else if (isMatchVariant && params.isRanked && params.eloDelta !== undefined && params.eloAfter !== undefined) {
-    badgeShown = true;
+    ctx.fillText(cupLabel, cx, yCursor + 168);
+  } else if (
+    isMatchVariant &&
+    params.isRanked &&
+    params.eloDelta !== undefined &&
+    params.eloAfter !== undefined
+  ) {
     const matchesPlayed = params.rankedMatchesPlayed ?? 5;
     const tierStr = isPlaced(matchesPlayed)
       ? getTierInfo(params.eloAfter).label
@@ -477,26 +493,21 @@ export async function renderShareCardBlob(params: ShareCardParams): Promise<Blob
     const signStr = params.eloDelta >= 0 ? `+${params.eloDelta}` : String(params.eloDelta);
     const eloLine = `${signStr} Elo · ${tierStr} (${params.eloAfter})`;
     ctx.fillStyle = params.eloDelta >= 0 ? winCol : dangerCol;
-    ctx.font = '800 30px "Geist Mono", monospace';
-    ctx.fillText(eloLine, cx, yCursor + 206);
+    ctx.font = '800 26px "Geist Mono", monospace';
+    ctx.fillText(eloLine, cx, yCursor + 168);
   } else if (params.rankToday !== null && params.rankToday !== undefined) {
-    badgeShown = true;
     const rankStr = `#${params.rankToday} TODAY`;
-    ctx.font = '800 28px "Geist Mono", monospace';
-    const rw = ctx.measureText(rankStr).width + 52;
-    drawRoundedRect(ctx, cx - rw / 2, yCursor + 178, rw, 46, 23);
+    ctx.font = '800 24px "Geist Mono", monospace';
+    const rw = ctx.measureText(rankStr).width + 44;
+    drawRoundedRect(ctx, cx - rw / 2, yCursor + 140, rw, 42, 21);
     ctx.fillStyle = params.rankToday === 1 ? goldCol : accent;
     ctx.fill();
     ctx.fillStyle = params.rankToday === 1 ? '#1C130C' : accentInk;
-    ctx.fillText(rankStr, cx, yCursor + 210);
+    ctx.fillText(rankStr, cx, yCursor + 168);
   }
+  yCursor += 224;
 
-  if (!badgeShown && params.totalPlayers && params.rankToday === undefined) {
-    // Keep vertical rhythm clean without rendering placeholders
-  }
-  yCursor += 284;
-
-  // 5. Row of up to 3 dynamic stat chips (hide any chip without a value — NEVER render "—")
+  // 5. Row of up to 3 dynamic stat chips
   const chips: Array<{ label: string; value: string }> = [];
   if (params.cupWinsCount !== undefined && params.cupWinsCount > 0) {
     chips.push({ label: 'CUP WINS', value: `🏆 ${params.cupWinsCount}` });
@@ -518,27 +529,27 @@ export async function renderShareCardBlob(params: ShareCardParams): Promise<Blob
   }
 
   if (chips.length > 0) {
-    const gap = 20;
+    const gap = 16;
     const chipW = (contentW - gap * (chips.length - 1)) / chips.length;
     chips.forEach((chip, i) => {
       const bx = contentX + i * (chipW + gap);
-      drawRoundedRect(ctx, bx, yCursor, chipW, 118, 24);
+      drawRoundedRect(ctx, bx, yCursor, chipW, 96, 20);
       ctx.fillStyle = subBg;
       ctx.fill();
 
       ctx.textAlign = 'center';
       ctx.fillStyle = inkMuted;
-      ctx.font = '700 18px "Geist Mono", monospace';
-      ctx.fillText(chip.label, bx + chipW / 2, yCursor + 42);
+      ctx.font = '700 16px "Geist Mono", monospace';
+      ctx.fillText(chip.label, bx + chipW / 2, yCursor + 34);
 
       ctx.fillStyle = ink;
-      ctx.font = '800 36px "Geist Mono", monospace';
-      ctx.fillText(chip.value, bx + chipW / 2, yCursor + 88);
+      ctx.font = '800 32px "Geist Mono", monospace';
+      ctx.fillText(chip.value, bx + chipW / 2, yCursor + 74);
     });
-    yCursor += 156;
+    yCursor += 118;
   }
 
-  // 6. Mini A-Z Heatmap Strip with Slowest Key Highlighted
+  // 6. Mini A-Z Heatmap Strip (when available)
   const letterValues = ALPHABET.map((l) => params.letterAvgMs?.[l] ?? null);
   const validAvgs = letterValues.filter((v): v is number => v !== null && v > 0);
   let resolvedSlowest = params.slowestKey;
@@ -556,41 +567,41 @@ export async function renderShareCardBlob(params: ShareCardParams): Promise<Blob
   }
 
   if (validAvgs.length > 0 || resolvedSlowest) {
-    drawRoundedRect(ctx, contentX, yCursor, contentW, 250, 28);
+    drawRoundedRect(ctx, contentX, yCursor, contentW, 206, 24);
     ctx.fillStyle = subBg;
     ctx.fill();
 
     ctx.textAlign = 'left';
     ctx.fillStyle = inkMuted;
-    ctx.font = '700 18px "Geist Mono", monospace';
-    ctx.fillText('A–Z KEY HEATMAP', contentX + 28, yCursor + 40);
+    ctx.font = '700 16px "Geist Mono", monospace';
+    ctx.fillText('A–Z KEY HEATMAP', contentX + 24, yCursor + 34);
 
     if (resolvedSlowest) {
       ctx.textAlign = 'right';
       ctx.fillStyle = dangerCol;
-      ctx.font = '800 20px "Geist Mono", monospace';
+      ctx.font = '800 18px "Geist Mono", monospace';
       ctx.fillText(
         `Slowest: ${resolvedSlowest.letter} (${(resolvedSlowest.ms / 1000).toFixed(2)}s)`,
-        contentX + contentW - 28,
-        yCursor + 40
+        contentX + contentW - 24,
+        yCursor + 34
       );
     }
 
     const cols = 13;
-    const tileGap = 8;
-    const tileSize = Math.floor((contentW - 56 - tileGap * (cols - 1)) / cols);
+    const tileGap = 7;
+    const tileSize = Math.floor((contentW - 48 - tileGap * (cols - 1)) / cols);
     const maxAvg = Math.max(300, ...(validAvgs.length > 0 ? validAvgs : [500]));
 
     ALPHABET.forEach((letter, idx) => {
       const col = idx % cols;
       const row = Math.floor(idx / cols);
-      const tx = contentX + 28 + col * (tileSize + tileGap);
-      const ty = yCursor + 66 + row * (tileSize + 12);
+      const tx = contentX + 24 + col * (tileSize + tileGap);
+      const ty = yCursor + 52 + row * (tileSize + 10);
       const msVal = letterValues[idx];
       const isSlowest = resolvedSlowest?.letter === letter;
       const ratio = msVal ? msVal / maxAvg : 0;
 
-      drawRoundedRect(ctx, tx, ty, tileSize, tileSize, 12);
+      drawRoundedRect(ctx, tx, ty, tileSize, tileSize, 10);
       ctx.fillStyle = isSlowest
         ? dangerCol
         : msVal === null || msVal === undefined
@@ -609,37 +620,40 @@ export async function renderShareCardBlob(params: ShareCardParams): Promise<Blob
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillStyle = isSlowest ? '#FFFFFF' : ink;
-      ctx.font = '800 22px "Geist Mono", monospace';
+      ctx.font = '800 20px "Geist Mono", monospace';
       ctx.fillText(letter, tx + tileSize / 2, ty + tileSize / 2 + 1);
     });
 
     ctx.textAlign = 'left';
     ctx.textBaseline = 'alphabetic';
-    yCursor += 288;
+    yCursor += 226;
   }
 
-  // 7. Troll / Hype Quote Line cleanly anchored above footer
-  const taglineY = Math.max(yCursor + 36, height - safe - 235);
+  // 7. Tagline cleanly above footer
+  const taglineY = Math.max(yCursor + 24, height - safe - 165);
   ctx.fillStyle = ink;
-  ctx.font = '700 32px "Outfit", system-ui, sans-serif';
-  drawWrappedCenterText(ctx, `“${pickCardTagline(params)}”`, cx, taglineY, contentW - 40, 44);
+  ctx.font = '700 28px "Outfit", system-ui, sans-serif';
+  drawWrappedCenterText(ctx, `“${pickCardTagline(params)}”`, cx, taglineY, contentW - 36, 38);
 
-  // 8. Footer: "Beat me on r/{subreddit}" + small A->Z mark
-  const footerY = height - safe - 78;
+  // 8. Footer: post link or subreddit + small A->Z mark
+  const footerY = height - safe - 58;
   ctx.strokeStyle = borderCol;
   ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.moveTo(contentX, footerY - 46);
-  ctx.lineTo(contentX + contentW, footerY - 46);
+  ctx.moveTo(contentX, footerY - 38);
+  ctx.lineTo(contentX + contentW, footerY - 38);
   ctx.stroke();
 
   const cleanSub = (params.subredditName ?? 'atoz_1v1_dev').replace(/^r\//i, '');
+  const footerLink = params.postUrl
+    ? params.postUrl.replace(/^https?:\/\/(www\.)?/, '').slice(0, 58)
+    : `reddit.com/r/${cleanSub}`;
   ctx.textAlign = 'left';
   ctx.fillStyle = inkMuted;
-  ctx.font = '800 26px "Outfit", system-ui, sans-serif';
-  ctx.fillText(`Beat me on r/${cleanSub}`, contentX, footerY + 12);
+  ctx.font = '800 22px "Outfit", system-ui, sans-serif';
+  ctx.fillText(`Beat me on ${footerLink}`, contentX, footerY + 10);
 
-  drawMiniLogoBadge(ctx, contentX + contentW - 68, footerY - 16, accent, accentInk, true);
+  drawMiniLogoBadge(ctx, contentX + contentW - 68, footerY - 18, accent, accentInk, true);
 
   return new Promise<Blob>((resolve, reject) => {
     canvas.toBlob((blob) => {

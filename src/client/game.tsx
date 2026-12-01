@@ -13,17 +13,15 @@ import { isT3 } from '@devvit/shared-types/tid.js';
 import { Loader2, MessageSquareQuote, Play, RefreshCw, SkipForward, Swords } from 'lucide-react';
 import { generateSequence } from '../shared/sequences';
 import { getViewerCupCeremonyOutcome, type CupCeremonyOutcome } from '../shared/cup';
-import type { ExplainerChallengeKind } from '../shared/voices';
+import { RULE_REGISTRY } from '../shared/rules';
 import type {
   BotPreset,
   CupFinishMatchResponse,
   CupMatch,
   CupTournamentView,
-  CustomChallengeDurationHours,
-  CustomChallengeLimit,
-  CustomChallengeRuleId,
   CustomChallengeView,
   FriendRoom,
+  FriendTauntConfig,
   GhostRun,
   InitPayload,
   KeyLogEntry,
@@ -42,7 +40,10 @@ import type {
 import { AmbientAlphabetBg } from './components/AmbientAlphabetBg';
 import { BoardsView } from './components/BoardsView';
 import { CountryPickerModal } from './components/CountryPickerModal';
-import { CreateCustomChallengeModal } from './components/CreateCustomChallengeModal';
+import {
+  CreateCustomChallengeModal,
+  type CreateCustomChallengeSubmitParams,
+} from './components/CreateCustomChallengeModal';
 import { CupCeremonyModal } from './components/CupCeremonyModal';
 import { CustomChallengeViewPanel } from './components/CustomChallengeView';
 import { FriendDuelModal, QueueOverlay } from './components/QueueAndFriendModal';
@@ -218,9 +219,9 @@ export function App() {
 
   const autoLaunchRanRef = useRef(false);
   const welcomeTriggeredRef = useRef(false);
-  const [localSeenExplainers, setLocalSeenExplainers] = useState<
-    Partial<Record<ExplainerChallengeKind, boolean>>
-  >({});
+  const [localSeenExplainers, setLocalSeenExplainers] = useState<Partial<Record<string, boolean>>>(
+    {}
+  );
 
   const markWelcomeSeenEverywhere = useCallback(() => {
     try {
@@ -237,16 +238,16 @@ export function App() {
   }, []);
 
   const handleMarkExplainerSeen = useCallback(
-    (mode: ExplainerChallengeKind) => {
+    (ruleId: string) => {
       const dayKey = init?.postDayKey;
-      setLocalSeenExplainers((prev) => ({ ...prev, [mode]: true }));
+      setLocalSeenExplainers((prev) => ({ ...prev, [ruleId]: true }));
       if (dayKey) {
         try {
-          window.localStorage.setItem(`atoz:voice:explainer:${dayKey}:${mode}`, '1');
+          window.localStorage.setItem(`atoz:voice:explainer:${dayKey}:${ruleId}`, '1');
         } catch {
           // ignore storage errors
         }
-        void apiClient.markVoiceExplainerSeen(dayKey, mode).catch(() => undefined);
+        void apiClient.markVoiceExplainerSeen(dayKey, ruleId).catch(() => undefined);
       }
       setInit((prev) =>
         prev?.voiceState
@@ -256,7 +257,7 @@ export function App() {
                 ...prev.voiceState,
                 seenExplainersToday: {
                   ...prev.voiceState.seenExplainersToday,
-                  [mode]: true,
+                  [ruleId]: true,
                 },
               },
             }
@@ -728,19 +729,25 @@ export function App() {
   }, []);
 
   const handleCreateCustomChallenge = useCallback(
-    async (params: {
-      ruleId: CustomChallengeRuleId;
-      playerLimit: CustomChallengeLimit;
-      durationHours: CustomChallengeDurationHours;
-      approveJoiners: boolean;
-    }) => {
+    async (params: CreateCustomChallengeSubmitParams) => {
       setCustomCreating(true);
       setCustomCreateError(null);
       try {
         const res = await apiClient.createCustomChallenge(params);
         setCustomQuota(res.view.remainingDailyQuota);
         setCustomModalOpen(false);
-        await launchCustomChallengeRun(res.challengeId, true);
+        if (res.view.challenge.status === 'awaiting-host') {
+          await launchCustomChallengeRun(res.challengeId, true);
+        } else {
+          setScreen({ kind: 'custom-challenge', view: res.view });
+          showToast({
+            appearance: 'success',
+            text:
+              res.view.challenge.mode === 'live'
+                ? 'Live Challenge created! Invite players into the lobby.'
+                : 'Challenge opened using your personal best ghost!',
+          });
+        }
       } catch (err) {
         setCustomCreateError(err instanceof Error ? err.message : 'Unable to create challenge.');
       } finally {
@@ -759,6 +766,7 @@ export function App() {
       setGhostLoading(true);
       try {
         let friendGhost: GhostRun | null = null;
+        let friendTaunts: FriendTauntConfig | undefined;
         if (mode === 'race') {
           const res = await apiClient.getRoomGhostMatch({
             code: offer.code,
@@ -768,6 +776,7 @@ export function App() {
             sequenceMode: offer.sequenceMode,
           });
           friendGhost = res.ghost;
+          friendTaunts = res.taunts;
         }
         const seq = generateSequence(offer.sequenceMode);
         setOfflineFriendOffer(null);
@@ -784,6 +793,7 @@ export function App() {
             sequenceMode: offer.sequenceMode,
             sequence: seq,
             viewer: init.profile,
+            taunts: friendTaunts,
           },
         });
       } catch (err) {
@@ -805,6 +815,7 @@ export function App() {
       won: boolean | null;
       accuracyPct: number;
       completed: boolean;
+      taunts?: FriendTauntConfig | undefined;
     }) => {
       setResultSeq((s) => s + 1);
       setScreen({
@@ -1116,23 +1127,26 @@ export function App() {
     );
   }
 
-  const mergedSeenExplainers: Record<ExplainerChallengeKind, boolean> = (() => {
+  const mergedSeenExplainers: Record<string, boolean> = (() => {
     const dayKey = init.postDayKey;
-    const readLocal = (m: ExplainerChallengeKind): boolean => {
+    const out: Record<string, boolean> = {};
+    const srv = init.voiceState?.seenExplainersToday ?? {};
+    for (const [k, v] of Object.entries(srv)) {
+      if (v) out[k] = true;
+    }
+    for (const [k, v] of Object.entries(localSeenExplainers)) {
+      if (v) out[k] = true;
+    }
+    for (const rule of RULE_REGISTRY) {
       try {
-        return window.localStorage.getItem(`atoz:voice:explainer:${dayKey}:${m}`) === '1';
+        if (window.localStorage.getItem(`atoz:voice:explainer:${dayKey}:${rule.ruleId}`) === '1') {
+          out[rule.ruleId] = true;
+        }
       } catch {
-        return false;
+        // ignore storage errors
       }
-    };
-    const srv = init.voiceState?.seenExplainersToday;
-    return {
-      solo: Boolean(srv?.solo || localSeenExplainers.solo || readLocal('solo')),
-      '1v1': Boolean(srv?.['1v1'] || localSeenExplainers['1v1'] || readLocal('1v1')),
-      twist: Boolean(srv?.twist || localSeenExplainers.twist || readLocal('twist')),
-      troll: Boolean(srv?.troll || localSeenExplainers.troll || readLocal('troll')),
-      cup: Boolean(srv?.cup || localSeenExplainers.cup || readLocal('cup')),
-    };
+    }
+    return out;
   })();
 
   const showFriendDialog = Boolean(init.profile) && friendOpen;

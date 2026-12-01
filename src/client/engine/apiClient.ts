@@ -8,12 +8,13 @@ import type {
   CupParticipant,
   CupStartMatchResponse,
   CupTournamentView,
-  CustomChallengeDurationHours,
-  CustomChallengeLimit,
+  CustomChallengeDurationUnit,
+  CustomChallengeMode,
   CustomChallengeRuleId,
   CustomChallengeView,
   FriendRoom,
   FriendRoomCreateRequest,
+  FriendTauntConfig,
   GhostRun,
   InitPayload,
   KeyLogEntry,
@@ -38,6 +39,7 @@ import type {
   TwistFinishRequest,
   TwistFinishResponse,
   TwistStartResponse,
+  UserRulePbGhost,
 } from '../../shared/types';
 
 let serverClockOffsetMs = 0;
@@ -417,11 +419,26 @@ export const apiClient = {
     opponentUsername?: string | undefined;
     opponentSnoovatarUrl?: string | null | undefined;
     sequenceMode?: SequenceMode | undefined;
-  }): Promise<{ ghost: GhostRun; hasRealGhost: boolean }> {
-    return fetchJson<{ ghost: GhostRun; hasRealGhost: boolean }>('/api/room/ghost-match', {
+  }): Promise<{
+    ghost: GhostRun;
+    hasRealGhost: boolean;
+    taunts?: FriendTauntConfig | undefined;
+  }> {
+    return fetchJson<{
+      ghost: GhostRun;
+      hasRealGhost: boolean;
+      taunts?: FriendTauntConfig | undefined;
+    }>('/api/room/ghost-match', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
+    });
+  },
+  getPbGhosts(ruleIds?: readonly string[]): Promise<{ ghosts: Record<string, UserRulePbGhost> }> {
+    const qs =
+      ruleIds && ruleIds.length > 0 ? `?ruleIds=${encodeURIComponent(ruleIds.join(','))}` : '';
+    return fetchJson<{ ghosts: Record<string, UserRulePbGhost> }>(`/api/pb-ghosts${qs}`, {
+      cache: 'no-store',
     });
   },
   startTroll(dayKey?: string): Promise<TrollStartResponse> {
@@ -452,15 +469,36 @@ export const apiClient = {
     );
   },
   createCustomChallenge(body: {
+    mode: CustomChallengeMode;
     ruleId: CustomChallengeRuleId;
-    playerLimit: CustomChallengeLimit;
-    durationHours: CustomChallengeDurationHours;
+    playerLimit: number | null;
+    playerNoLimit: boolean;
+    durationValue: number | null;
+    durationUnit: CustomChallengeDurationUnit;
+    durationNoLimit: boolean;
     approveJoiners: boolean;
+    usePbGhost?: boolean | undefined;
+    skipGhost?: boolean | undefined;
+    taunts?: FriendTauntConfig | undefined;
   }): Promise<{ view: CustomChallengeView; challengeId: string }> {
     return fetchJson<{ view: CustomChallengeView; challengeId: string }>('/api/custom/create', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
+    });
+  },
+  closeCustomChallenge(challengeId: string): Promise<{ view: CustomChallengeView }> {
+    return fetchJson<{ view: CustomChallengeView }>('/api/custom/close', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ challengeId }),
+    });
+  },
+  startLiveCustomChallenge(challengeId: string): Promise<{ view: CustomChallengeView }> {
+    return fetchJson<{ view: CustomChallengeView }>('/api/custom/live-start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ challengeId }),
     });
   },
   startCustomChallenge(
@@ -470,7 +508,10 @@ export const apiClient = {
     raceId: string;
     challengeId: string;
     isHostSetup: boolean;
+    mode: CustomChallengeMode;
     ruleId: CustomChallengeRuleId;
+    canonicalRuleId: string;
+    explainerClipId: string;
     ruleLabel: string;
     ruleDescription: string;
     sequence: string[];
@@ -480,7 +521,9 @@ export const apiClient = {
     blackoutImmediate: boolean;
     mirrored: boolean;
     hostUsername: string;
+    hostTimeMs: number | null;
     hostGhost: GhostRun | null;
+    taunts?: FriendTauntConfig | undefined;
   }> {
     return fetchJson('/api/custom/start', {
       method: 'POST',
@@ -524,6 +567,7 @@ export const apiClient = {
     postedAs: 'USER' | 'LINK_FALLBACK';
     postId: string | null;
     postUrl: string | null;
+    authorName?: string | null | undefined;
     view: CustomChallengeView;
   }> {
     return fetchJson('/api/custom/publish-post', {
@@ -571,12 +615,12 @@ export const apiClient = {
   },
   markVoiceExplainerSeen(
     dayKey: string,
-    mode: 'solo' | '1v1' | 'twist' | 'troll' | 'cup'
+    ruleId: string
   ): Promise<{ ok: boolean; persisted: boolean }> {
     return fetchJson('/api/voice/explainer-seen', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ dayKey, mode }),
+      body: JSON.stringify({ dayKey, ruleId }),
     });
   },
 };

@@ -8,6 +8,11 @@ import {
   getUserRealtimeChannel,
 } from '../../shared/config';
 import { SEQUENCE_LABELS } from '../../shared/sequences';
+import {
+  FRIEND_INTRO_TAUNTS,
+  FRIEND_WIN_TAUNTS,
+  sanitizeFriendTauntConfig,
+} from '../../shared/taunts';
 import type {
   FriendRoom,
   MatchState,
@@ -18,6 +23,7 @@ import type {
 import { apiClient } from '../engine/apiClient';
 import { copyTextToClipboard } from '../engine/shareCard';
 import { soundEngine } from '../engine/soundEngine';
+import { FriendTauntPicker } from './FriendTauntPicker';
 
 type QueueOverlayProps = {
   queue: QueueType | null;
@@ -244,6 +250,9 @@ function FriendDuelDialogBody({
   const [tab, setTab] = useState<'create' | 'join'>(initialJoinCode ? 'join' : 'create');
   const [sequenceMode, setSequenceMode] = useState<SequenceMode>('classic');
   const [seriesFormat, setSeriesFormat] = useState<3 | 5>(3);
+  const [introId, setIntroId] = useState(FRIEND_INTRO_TAUNTS[0]?.id ?? '');
+  const [winId, setWinId] = useState(FRIEND_WIN_TAUNTS[0]?.id ?? '');
+  const [customNote, setCustomNote] = useState('');
   const [room, setRoom] = useState<FriendRoom | null>(null);
   const [joinCode, setJoinCode] = useState((initialJoinCode ?? '').toUpperCase());
   const [busy, setBusy] = useState(false);
@@ -284,10 +293,23 @@ function FriendDuelDialogBody({
   }, [room, userId, onMatched]);
 
   const handleCreate = async () => {
+    const tauntCheck = sanitizeFriendTauntConfig({
+      introId: introId || null,
+      winId: winId || null,
+      customNote: customNote || null,
+    });
+    if (!tauntCheck.ok) {
+      setError(tauntCheck.error);
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
-      const created = await apiClient.createRoom({ sequenceMode, seriesFormat });
+      const created = await apiClient.createRoom({
+        sequenceMode,
+        seriesFormat,
+        ...(tauntCheck.value ? { taunts: tauntCheck.value } : {}),
+      });
       setRoom(created);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to create room');
@@ -325,8 +347,8 @@ function FriendDuelDialogBody({
       aria-modal="true"
       aria-label="Friend Duel"
     >
-      <div className="glass-bezel w-full max-w-md">
-        <div className="glass-chamber space-y-4 p-4 sm:p-5">
+      <div className="glass-bezel max-h-[92dvh] w-full max-w-md overflow-y-auto overflow-x-hidden">
+        <div className="glass-chamber space-y-3 p-4 sm:p-5">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Users className="h-4 w-4 text-accent" />
@@ -481,6 +503,16 @@ function FriendDuelDialogBody({
                     ))}
                   </div>
                 </div>
+
+                <FriendTauntPicker
+                  introId={introId}
+                  onChangeIntroId={setIntroId}
+                  winId={winId}
+                  onChangeWinId={setWinId}
+                  customNote={customNote}
+                  onChangeCustomNote={setCustomNote}
+                  noteError={null}
+                />
 
                 {error && <div className="text-xs font-semibold text-danger">{error}</div>}
 

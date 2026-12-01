@@ -10,6 +10,7 @@ import { copyTextToClipboard } from '../engine/shareCard';
 import { soundEngine } from '../engine/soundEngine';
 import { formatMs } from '../engine/typingEngine';
 import { AvatarCircle } from './AvatarBadge';
+import { ResultImageActions } from './ResultImageActions';
 
 type CupCeremonyModalProps = {
   open: boolean;
@@ -237,6 +238,50 @@ export function CupCeremonyModal({
               <X className="h-4 w-4" />
               {isWinner ? 'Claim Trophy & Continue' : 'Continue'}
             </button>
+          </div>
+
+          <div className="border-t border-line pt-3 text-left">
+            <ResultImageActions
+              compact
+              spec={{
+                resultKey: `cup-ceremony:${dayKey}:${profile.userId}:${outcome.kind}`,
+                badge: isWinner ? '🏆 Daily Cup Champion' : outcome.stageLabel,
+                headline: isWinner
+                  ? outcome.finalTimeMs
+                    ? formatMs(outcome.finalTimeMs)
+                    : 'CHAMPION'
+                  : outcome.kind === 'runner-up'
+                    ? '#2 · Silver'
+                    : outcome.kind === 'third'
+                      ? '#3 · Bronze'
+                      : outcome.stageLabel,
+                subheadline: isWinner
+                  ? `u/${profile.username} won the Daily Cup!`
+                  : `u/${profile.username} · Daily Cup`,
+                stats: [
+                  { label: 'Placement', value: outcome.kind.toUpperCase() },
+                  ...(outcome.finalTimeMs
+                    ? [{ label: 'Best Split', value: formatMs(outcome.finalTimeMs) }]
+                    : []),
+                ],
+                footerNote: `Day Cup · ${dayKey}`,
+                shareText: isWinner
+                  ? `🏆 Won today's AtoZ Daily Cup (${dayKey})!`
+                  : `Finished ${outcome.stageLabel} in today's AtoZ Daily Cup (${dayKey})!`,
+                richCardParams: {
+                  variant: 'cup',
+                  username: profile.username,
+                  snoovatarUrl: profile.snoovatarUrl,
+                  countryCode: profile.countryCode,
+                  challengeName: isWinner ? 'Daily Cup Champion' : outcome.stageLabel,
+                  timeMs: outcome.finalTimeMs ?? null,
+                  streak: profile.streak,
+                  cupWinsCount: isWinner ? (profile.cupWins ?? 0) + 1 : profile.cupWins,
+                  postNumber: 1,
+                  theme: 'dark',
+                },
+              }}
+            />
           </div>
 
           {fallbackText && (

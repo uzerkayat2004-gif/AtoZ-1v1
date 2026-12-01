@@ -169,29 +169,35 @@ describe('AtoZ v0.0.16 — Troll Mode (18 pranks, weekday curve, no repeat of ye
   });
 });
 
-describe('AtoZ v0.0.16 — 10 Solo, 6 1v1, and 10 Twist variants', () => {
-  it('rotates through all 10 Solo daily rules with valid sequences', () => {
+describe('AtoZ v0.0.16 / v0.0.17 — Solo, 1v1, and Twist daily rotations with 7-day no-repeat', () => {
+  it('rotates through all 16 Solo daily rules with valid sequences and no 7-day repeats', () => {
     const seen = new Set<string>();
-    for (let i = 0; i < 10; i++) {
+    const history: string[] = [];
+    for (let i = 0; i < 60; i++) {
       const dayKey = addDays('2026-11-26', i);
       const solo = getSoloChallengeForDay(dayKey);
+      expect(history.slice(-6)).not.toContain(solo.kind);
+      history.push(solo.kind);
       seen.add(solo.kind);
       const seq = getDailySoloSequence(dayKey, solo.kind);
       expect(seq).toHaveLength(solo.letterCount);
     }
-    expect(seen.size).toBe(10);
+    expect(seen.size).toBe(16);
   });
 
-  it('rotates through all 6 1v1 daily formats with valid sequences', () => {
+  it('rotates through all 10 1v1 daily formats with valid sequences and no 7-day repeats', () => {
     const seen = new Set<string>();
-    for (let i = 0; i < 6; i++) {
+    const history: string[] = [];
+    for (let i = 0; i < 60; i++) {
       const dayKey = addDays('2026-11-26', i);
       const duel = getDuelChallengeForDay(dayKey);
+      expect(history.slice(-6)).not.toContain(duel.kind);
+      history.push(duel.kind);
       seen.add(duel.kind);
       const seq = getDailyDuelRoundSequence(dayKey, duel.kind, 'match_1', 1);
       expect(seq).toHaveLength(duel.letterCount);
     }
-    expect(seen.size).toBe(6);
+    expect(seen.size).toBe(10);
   });
 
   it('provides 10 Twists, 10 Bosses, per-twist pars, and guarantees NO twist repeats within 7 days', () => {

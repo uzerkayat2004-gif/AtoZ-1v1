@@ -1,6 +1,7 @@
 import { redis } from '@devvit/web/server';
 import {
   CUSTOM_CHALLENGE_DAILY_LIMIT,
+  CUSTOM_CHALLENGE_LIVE_HOST_TIMEOUT_MS,
   buildCustomChallengeView,
   getCustomChallengeJoinedCount,
   getCustomChallengeRule,
@@ -10,16 +11,22 @@ import { buildBotGhostOffsets, extractOffsetsFromKeyLog } from '../../shared/gho
 import { PAR_MS } from '../../shared/par';
 import type {
   CustomChallenge,
-  CustomChallengeDurationHours,
   CustomChallengeEntry,
   CustomChallengeLimit,
+  CustomChallengeMode,
   CustomChallengeRuleId,
   CustomChallengeView,
+  FriendTauntConfig,
   GhostRun,
   KeyLogEntry,
   PlayerProfile,
 } from '../../shared/types';
-import { REDIS_KEYS, createRandomId } from './redisStore';
+import {
+  REDIS_KEYS,
+  createRandomId,
+  getUserRulePbGhost,
+  saveUserRulePbGhostIfFaster,
+} from './redisStore';
 
 type StoredCustomRaceToken = {
   raceId: string;
@@ -27,6 +34,7 @@ type StoredCustomRaceToken = {
   userId: string;
   isHostSetup: boolean;
   ruleId: CustomChallengeRuleId;
+  canonicalRuleId: string;
   sequence: string[];
   limitMs: number;
   issuedAtMs: number;
@@ -34,6 +42,7 @@ type StoredCustomRaceToken = {
 };
 
 const CUSTOM_RACE_TTL_SEC = 600;
+const NO_LIMIT_TTL_SEC = 31 * 24 * 3600;
 
 export async function getRemainingCustomChallengeQuota(
   userId: string,
@@ -47,12 +56,19 @@ export async function getRemainingCustomChallengeQuota(
 export async function createCustomChallenge(params: {
   host: Pick<PlayerProfile, 'userId' | 'username' | 'snoovatarUrl' | 'countryCode'>;
   dayKey: string;
+  mode: CustomChallengeMode;
   ruleId: CustomChallengeRuleId;
   playerLimit: CustomChallengeLimit;
-  durationHours: CustomChallengeDurationHours;
+  durationMs: number | null;
+  durationLabel?: string | undefined;
   approveJoiners: boolean;
+  usePbGhost?: boolean | undefined;
+  skipGhost?: boolean | undefined;
+  taunts?: FriendTauntConfig | undefined;
   nowMs?: number | undefined;
-}): Promise<{ ok: true; challenge: CustomChallenge; remainingDailyQuota: number } | { ok: false; error: string }> {
+}): Promise<
+  { ok: true; challenge: CustomChallenge; remainingDailyQuota: number } | { ok: false; error: string }
+> {
   const nowMs = params.nowMs ?? Date.now();
   const countKey = REDIS_KEYS.customCreatedCount(params.dayKey, params.host.userId);
   const currentRaw = await redis.get(countKey);
@@ -78,7 +94,41 @@ export async function createCustomChallenge(params: {
   const rule = getCustomChallengeRule(params.ruleId);
   const sequence = getCustomChallengeSequence(params.ruleId);
   const id = createRandomId('cc');
-  const expiresAt = nowMs + params.durationHours * 3600_000;
+  const expiresAt = params.durationMs !== null ? nowMs + params.durationMs : null;
+
+  let hostTimeMs: number | null = null;
+  let hostGhost: GhostRun | null = null;
+  let initialStatus: CustomChallenge['status'] = 'awaiting-host';
+  const initialEntries: CustomChallengeEntry[] = [];
+
+  if (params.usePbGhost && !params.skipGhost) {
+    const pb = await getUserRulePbGhost(params.host.userId, rule.canonicalRuleId);
+    if (pb) {
+      hostTimeMs = pb.timeMs;
+      hostGhost = {
+        userId: pb.userId,
+        username: pb.username,
+        snoovatarUrl: pb.snoovatarUrl,
+        totalMs: pb.timeMs,
+        offsetsMs: pb.offsetsMs,
+        isBot: false,
+      };
+      initialStatus = 'open';
+      initialEntries.push({
+        userId: params.host.userId,
+        username: params.host.username,
+        snoovatarUrl: params.host.snoovatarUrl,
+        countryCode: params.host.countryCode,
+        bestTimeMs: pb.timeMs,
+        completed: true,
+        beatHost: false,
+        accuracyPct: 100,
+        updatedAt: nowMs,
+      });
+    }
+  } else if (params.mode === 'live' && params.skipGhost) {
+    initialStatus = 'open';
+  }
 
   const challenge: CustomChallenge = {
     id,
@@ -89,7 +139,10 @@ export async function createCustomChallenge(params: {
     hostUsername: params.host.username,
     hostSnoovatarUrl: params.host.snoovatarUrl,
     hostCountryCode: params.host.countryCode,
+    mode: params.mode,
     ruleId: rule.id,
+    canonicalRuleId: rule.canonicalRuleId,
+    explainerClipId: rule.explainerClipId,
     ruleLabel: rule.label,
     ruleDescription: rule.description,
     sequence,
@@ -99,14 +152,16 @@ export async function createCustomChallenge(params: {
     blackoutImmediate: rule.blackoutImmediate,
     mirrored: rule.mirrored,
     playerLimit: params.playerLimit,
-    durationHours: params.durationHours,
+    durationMs: params.durationMs,
+    ...(params.durationLabel ? { durationLabel: params.durationLabel } : {}),
     approveJoiners: params.approveJoiners,
     createdAt: nowMs,
     expiresAt,
-    status: 'awaiting-host',
-    hostTimeMs: null,
-    hostGhost: null,
+    status: initialStatus,
+    hostTimeMs,
+    hostGhost,
     hostLastActiveAt: nowMs,
+    ...(params.taunts ? { taunts: params.taunts } : {}),
     participants: {
       [params.host.userId]: {
         userId: params.host.userId,
@@ -117,7 +172,7 @@ export async function createCustomChallenge(params: {
         requestedAt: nowMs,
       },
     },
-    entries: [],
+    entries: initialEntries,
     liveInviteRoomByUser: {},
   };
 
@@ -130,11 +185,28 @@ export async function createCustomChallenge(params: {
   };
 }
 
+function normalizeLoadedChallenge(raw: CustomChallenge): CustomChallenge {
+  const rule = getCustomChallengeRule(raw.ruleId);
+  return {
+    ...raw,
+    mode: raw.mode === 'live' ? 'live' : 'ghost',
+    canonicalRuleId: raw.canonicalRuleId || rule.canonicalRuleId,
+    explainerClipId: raw.explainerClipId || rule.explainerClipId,
+    durationMs:
+      raw.durationMs !== undefined
+        ? raw.durationMs
+        : raw.durationHours
+          ? raw.durationHours * 3_600_000
+          : null,
+    expiresAt: raw.expiresAt ?? null,
+  };
+}
+
 export async function getCustomChallenge(id: string): Promise<CustomChallenge | null> {
   const raw = await redis.get(REDIS_KEYS.customChallenge(id));
   if (!raw) return null;
   try {
-    return JSON.parse(raw) as CustomChallenge;
+    return normalizeLoadedChallenge(JSON.parse(raw) as CustomChallenge);
   } catch {
     return null;
   }
@@ -144,10 +216,34 @@ export async function saveCustomChallenge(
   challenge: CustomChallenge,
   nowMs: number = Date.now()
 ): Promise<void> {
-  const ttlSec = Math.max(86400, Math.ceil((challenge.expiresAt - nowMs) / 1000) + 86400);
+  const ttlSec =
+    challenge.expiresAt !== null
+      ? Math.max(86400, Math.ceil((challenge.expiresAt - nowMs) / 1000) + 86400)
+      : NO_LIMIT_TTL_SEC;
   await redis.set(REDIS_KEYS.customChallenge(challenge.id), JSON.stringify(challenge), {
     expiration: new Date(nowMs + ttlSec * 1000),
   });
+}
+
+async function applyLiveHostAbsenceFallbackIfNeeded(
+  challenge: CustomChallenge,
+  nowMs: number
+): Promise<boolean> {
+  if (
+    challenge.mode === 'live' &&
+    challenge.status === 'open' &&
+    nowMs - challenge.hostLastActiveAt >= CUSTOM_CHALLENGE_LIVE_HOST_TIMEOUT_MS
+  ) {
+    if (challenge.hostGhost) {
+      challenge.mode = 'ghost';
+      challenge.liveAutoFellBackToGhost = true;
+    } else {
+      challenge.status = 'closed';
+    }
+    await saveCustomChallenge(challenge, nowMs);
+    return true;
+  }
+  return false;
 }
 
 export async function getCustomChallengeView(params: {
@@ -162,6 +258,8 @@ export async function getCustomChallengeView(params: {
   if (params.viewerUserId && params.viewerUserId === challenge.hostUserId) {
     challenge.hostLastActiveAt = nowMs;
     await saveCustomChallenge(challenge, nowMs);
+  } else {
+    await applyLiveHostAbsenceFallbackIfNeeded(challenge, nowMs);
   }
   const quota = params.viewerUserId
     ? await getRemainingCustomChallengeQuota(params.viewerUserId, params.dayKey)
@@ -172,6 +270,47 @@ export async function getCustomChallengeView(params: {
     remainingDailyQuota: quota,
     nowMs,
   });
+}
+
+export async function closeCustomChallenge(params: {
+  challengeId: string;
+  hostUserId: string;
+  nowMs?: number | undefined;
+}): Promise<{ ok: true; challenge: CustomChallenge } | { ok: false; error: string }> {
+  const challenge = await getCustomChallenge(params.challengeId);
+  if (!challenge) return { ok: false, error: 'Challenge not found.' };
+  if (challenge.hostUserId !== params.hostUserId) {
+    return { ok: false, error: 'Only the host can close this challenge.' };
+  }
+  const nowMs = params.nowMs ?? Date.now();
+  challenge.status = 'closed';
+  challenge.hostLastActiveAt = nowMs;
+  await saveCustomChallenge(challenge, nowMs);
+  return { ok: true, challenge };
+}
+
+export async function startLiveCustomChallenge(params: {
+  challengeId: string;
+  hostUserId: string;
+  nowMs?: number | undefined;
+}): Promise<{ ok: true; challenge: CustomChallenge } | { ok: false; error: string }> {
+  const challenge = await getCustomChallenge(params.challengeId);
+  if (!challenge) return { ok: false, error: 'Challenge not found.' };
+  if (challenge.hostUserId !== params.hostUserId) {
+    return { ok: false, error: 'Only the host can start the Live race.' };
+  }
+  if (challenge.mode !== 'live') {
+    return { ok: false, error: 'This is a Ghost challenge — joiners race anytime.' };
+  }
+  if (challenge.status === 'closed') {
+    return { ok: false, error: 'This challenge is already closed.' };
+  }
+  const nowMs = params.nowMs ?? Date.now();
+  challenge.status = 'live-racing';
+  challenge.liveStartedAt = nowMs;
+  challenge.hostLastActiveAt = nowMs;
+  await saveCustomChallenge(challenge, nowMs);
+  return { ok: true, challenge };
 }
 
 export async function issueCustomChallengeRaceToken(params: {
@@ -187,6 +326,7 @@ export async function issueCustomChallengeRaceToken(params: {
     userId: params.userId,
     isHostSetup: params.isHostSetup,
     ruleId: params.challenge.ruleId,
+    canonicalRuleId: params.challenge.canonicalRuleId,
     sequence: params.challenge.sequence,
     limitMs: params.challenge.limitMs,
     issuedAtMs: nowMs,
@@ -236,6 +376,17 @@ export async function recordHostCustomFinish(params: {
       ? offsetsMs
       : buildBotGhostOffsets(Math.max(PAR_MS.classic, params.timeMs), challenge.sequence.length);
 
+  // Save/update personal-best ghost for this rule ONLY if strictly faster
+  await saveUserRulePbGhostIfFaster({
+    userId: params.hostProfile.userId,
+    username: params.hostProfile.username,
+    snoovatarUrl: params.hostProfile.snoovatarUrl,
+    ruleId: challenge.canonicalRuleId,
+    timeMs: params.timeMs,
+    offsetsMs: safeOffsets,
+    nowMs,
+  }).catch(() => undefined);
+
   const hostGhost: GhostRun = {
     userId: params.hostProfile.userId,
     username: params.hostProfile.username,
@@ -248,7 +399,9 @@ export async function recordHostCustomFinish(params: {
   challenge.hostTimeMs = params.timeMs;
   challenge.hostGhost = hostGhost;
   challenge.hostLastActiveAt = nowMs;
-  challenge.status = 'open';
+  if (challenge.status === 'awaiting-host') {
+    challenge.status = 'open';
+  }
 
   const hostEntry: CustomChallengeEntry = {
     userId: params.hostProfile.userId,
@@ -278,13 +431,20 @@ export async function joinOrRequestCustomChallenge(params: {
   challengeId: string;
   user: Pick<PlayerProfile, 'userId' | 'username' | 'snoovatarUrl' | 'countryCode'>;
   nowMs?: number | undefined;
-}): Promise<{ ok: true; challenge: CustomChallenge; status: 'approved' | 'pending' } | { ok: false; error: string }> {
+}): Promise<
+  { ok: true; challenge: CustomChallenge; status: 'approved' | 'pending' } | { ok: false; error: string }
+> {
   const challenge = await getCustomChallenge(params.challengeId);
   if (!challenge) {
     return { ok: false, error: 'Custom challenge not found.' };
   }
   const nowMs = params.nowMs ?? Date.now();
-  if (nowMs >= challenge.expiresAt || challenge.status === 'closed') {
+  await applyLiveHostAbsenceFallbackIfNeeded(challenge, nowMs);
+
+  if (
+    (challenge.expiresAt !== null && nowMs >= challenge.expiresAt) ||
+    challenge.status === 'closed'
+  ) {
     challenge.status = 'closed';
     await saveCustomChallenge(challenge, nowMs);
     return { ok: false, error: 'This custom challenge has closed or expired.' };
@@ -318,7 +478,12 @@ export async function joinOrRequestCustomChallenge(params: {
 
   const newJoinedCount = getCustomChallengeJoinedCount(challenge);
   if (challenge.playerLimit !== null && newJoinedCount >= challenge.playerLimit) {
-    challenge.status = 'closed';
+    if (challenge.mode === 'live' && challenge.status === 'open') {
+      challenge.status = 'live-racing';
+      challenge.liveStartedAt = nowMs;
+    } else if (challenge.mode === 'ghost') {
+      challenge.status = 'closed';
+    }
   }
 
   await saveCustomChallenge(challenge, nowMs);
@@ -350,7 +515,12 @@ export async function decideCustomChallengeParticipant(params: {
     }
     participant.status = 'approved';
     if (challenge.playerLimit !== null && joinedCount + 1 >= challenge.playerLimit) {
-      challenge.status = 'closed';
+      if (challenge.mode === 'live' && challenge.status === 'open') {
+        challenge.status = 'live-racing';
+        challenge.liveStartedAt = nowMs;
+      } else if (challenge.mode === 'ghost') {
+        challenge.status = 'closed';
+      }
     }
   } else {
     participant.status = 'declined';
@@ -372,6 +542,21 @@ export async function recordCustomChallengerFinish(params: {
   const challenge = await getCustomChallenge(params.challengeId);
   if (!challenge) return null;
   const nowMs = params.nowMs ?? Date.now();
+
+  if (params.completed && params.timeMs !== null) {
+    const offsetsMs = extractOffsetsFromKeyLog(params.keyLog);
+    if (offsetsMs.length > 0) {
+      await saveUserRulePbGhostIfFaster({
+        userId: params.user.userId,
+        username: params.user.username,
+        snoovatarUrl: params.user.snoovatarUrl,
+        ruleId: challenge.canonicalRuleId,
+        timeMs: params.timeMs,
+        offsetsMs,
+        nowMs,
+      }).catch(() => undefined);
+    }
+  }
 
   const beatHost = Boolean(
     params.completed &&

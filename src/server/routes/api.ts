@@ -23,10 +23,12 @@ import {
   buildTwistBossGhost,
   didBeatDailyBoss,
   evaluateTwistKeyLog,
-  getTwistForDay,
   getTwistSequence,
   getTwistSpecById,
+  getTwistSpecByRuleId,
 } from '../../shared/twists';
+import { getRuleById } from '../../shared/rules';
+import { sanitizeFriendTauntConfig } from '../../shared/taunts';
 import { validateKeyLog } from '../../shared/validation';
 import type {
   BoardTabId,
@@ -95,6 +97,7 @@ import {
   getDuelDailyStatus,
   getFeedActivityStats,
   getFeedTopGhosts,
+  getOrLockDailySchedule,
   getProfile,
   getRankedStanding,
   getSoloGhostPack,
@@ -112,6 +115,7 @@ import {
   recordProfileModePb,
   recordSoloDailyBoardEntry,
   recordTwistDailyFinish,
+  saveUserRulePbGhostIfFaster,
   triggerSoloRaceCountdown,
   updatePlayerCountry,
   updatePlayerPreferences,
@@ -214,7 +218,6 @@ api.get('/init', async (c) => {
     activity,
     rankedStanding,
     customChallenge,
-    voiceState,
   ] = await Promise.all([
     getOrAssignPostNumber(todayKey, false),
     activePostDayKey === todayKey
@@ -237,7 +240,6 @@ api.get('/init', async (c) => {
           nowMs,
         })
       : Promise.resolve(null),
-    getVoiceSessionState(viewerId, activePostDayKey),
   ]);
 
   const rawPostNum = readPostNumberFromPostData(context.postData);
@@ -247,11 +249,23 @@ api.get('/init', async (c) => {
     getEffectiveDailyMetadata(activePostDayKey, postNumber),
     viewerId ? redis.get(REDIS_KEYS.postResultLock(activePostDayKey, viewerId)) : Promise.resolve(undefined),
   ]);
-  const topGhosts = await getFeedTopGhosts(
-    activePostDayKey,
-    postDaily.solo.letterCount,
-    boards['today-solo'].rows
-  );
+  const activeRuleIds = [
+    postDaily.solo.ruleId,
+    postDaily.duel.ruleId,
+    twistStatus.twist.ruleId,
+    'troll:gremlin',
+    'cup:daily',
+    'duel:ranked',
+    ...(customChallenge ? [customChallenge.challenge.canonicalRuleId] : []),
+  ];
+  const [voiceState, topGhosts] = await Promise.all([
+    getVoiceSessionState(viewerId, activePostDayKey, activeRuleIds),
+    getFeedTopGhosts(
+      activePostDayKey,
+      postDaily.solo.letterCount,
+      boards['today-solo'].rows
+    ),
+  ]);
 
   const effectiveTodayPostId = todayPostId ?? (!isPastDayPost ? postId : null);
 
@@ -381,8 +395,15 @@ api.post('/race/start', async (c) => {
   let isPractice = false;
   let challengeName = 'Solo Sprint';
   let soloKind = mode === 'solo-daily' ? daily.solo.kind : undefined;
+  let ruleId = 'solo:classic-sprint';
+  let explainerClipId =
+    getRuleById('solo:classic-sprint')?.explainerClipId ?? 'explain_solo_classic_sprint';
   let suddenDeath = false;
   let blindAfterIndex: number | undefined;
+  let requireShift = false;
+  let typoTaxMs: number | undefined;
+  let memoryFlashMs: number | undefined;
+  let countdownSprint = false;
 
   if (mode === 'solo-daily') {
     const soloDone = await redis.get(REDIS_KEYS.soloDone(dayKey, player.userId));
@@ -392,18 +413,30 @@ api.post('/race/start', async (c) => {
     runs = daily.solo.runs;
     challengeName = daily.solo.name;
     soloKind = daily.solo.kind;
+    ruleId = daily.solo.ruleId;
+    explainerClipId = daily.solo.explainerClipId;
     suddenDeath = Boolean(daily.solo.suddenDeath);
     blindAfterIndex = daily.solo.blindAfterIndex ?? undefined;
+    requireShift = Boolean(daily.solo.requireShift);
+    typoTaxMs = daily.solo.typoTaxMs;
+    memoryFlashMs = daily.solo.memoryFlashMs;
+    countdownSprint = Boolean(daily.solo.countdownSprint);
   } else {
     sequence = generateSequence('classic', { runs: 1 });
   }
 
   const issued = await issueRaceToken({
     userId: player.userId,
+    ruleId,
+    explainerClipId,
     mode,
     soloKind,
     suddenDeath,
     blindAfterIndex,
+    requireShift,
+    typoTaxMs,
+    memoryFlashMs,
+    countdownSprint,
     dayKey,
     sequence,
     limitMs,
@@ -432,10 +465,16 @@ api.post('/race/start', async (c) => {
   return c.json(
     {
       raceId: issued.token.raceId,
+      ruleId: issued.token.ruleId,
+      explainerClipId: issued.token.explainerClipId,
       mode: issued.token.mode,
       soloKind: issued.token.soloKind,
       suddenDeath: issued.token.suddenDeath,
       blindAfterIndex: issued.token.blindAfterIndex,
+      requireShift: issued.token.requireShift,
+      typoTaxMs: issued.token.typoTaxMs,
+      memoryFlashMs: issued.token.memoryFlashMs,
+      countdownSprint: issued.token.countdownSprint,
       dayKey: issued.token.dayKey,
       sequence: issued.token.sequence,
       serverStartAt: null,
@@ -489,7 +528,7 @@ api.post('/solo/finish', async (c) => {
   const nowMs = Date.now();
   const keyLog: KeyLogEntry[] = Array.isArray(body.keyLog) ? body.keyLog : [];
   const soloSuddenDeathFailed = Boolean(token.suddenDeath && keyLog.some((e) => !e[2]));
-  const allowIncomplete = Boolean(body.timedOut || soloSuddenDeathFailed);
+  const allowIncomplete = Boolean(body.timedOut || soloSuddenDeathFailed || token.countdownSprint);
 
   const validation = validateKeyLog({
     keyLog,
@@ -504,11 +543,26 @@ api.post('/solo/finish', async (c) => {
     return c.json({ error: `Validation rejected: ${validation.reason}`, reason: validation.reason }, 400);
   }
 
-  const evalRes = evaluateSoloAttempt({
-    completedSequence: !soloSuddenDeathFailed && validation.completed,
-    validTimeMs: soloSuddenDeathFailed ? null : validation.timeMs,
-    limitMs: token.limitMs,
-  });
+  const typoPenaltyMs =
+    token.typoTaxMs && token.typoTaxMs > 0 ? validation.mistakesInLog * token.typoTaxMs : 0;
+  const effectiveTimeMs = token.countdownSprint
+    ? validation.reachedIndex > 0
+      ? Math.max(1000, Math.round((10_000 / Math.max(1, validation.reachedIndex)) * 26))
+      : null
+    : validation.timeMs !== null
+      ? validation.timeMs + typoPenaltyMs
+      : null;
+
+  const evalRes = token.countdownSprint
+    ? {
+        completed: validation.reachedIndex > 0,
+        passed: validation.reachedIndex > 0,
+      }
+    : evaluateSoloAttempt({
+        completedSequence: !soloSuddenDeathFailed && validation.completed,
+        validTimeMs: soloSuddenDeathFailed ? null : effectiveTimeMs,
+        limitMs: token.limitMs,
+      });
 
   await markPlayerRacedToday(token.dayKey, player.userId);
 
@@ -518,8 +572,30 @@ api.post('/solo/finish', async (c) => {
     await mergePlayerLetterStats(player.userId, heat.aggregatedByLetter);
   }
 
-  if (validation.completed && validation.timeMs !== null && !validation.flaggedUnverified) {
-    await appendNormalizedRecentTime(player.userId, validation.timeMs, token.sequence.length);
+  if (evalRes.completed && effectiveTimeMs !== null && !validation.flaggedUnverified) {
+    await appendNormalizedRecentTime(player.userId, effectiveTimeMs, token.sequence.length);
+    if (offsetsMs.length > 0) {
+      await saveUserRulePbGhostIfFaster({
+        userId: player.userId,
+        username: player.username,
+        snoovatarUrl: player.snoovatarUrl,
+        ruleId: token.ruleId || (token.mode === 'sprint' ? 'custom:classic' : `solo:${token.soloKind ?? 'classic-sprint'}`),
+        timeMs: effectiveTimeMs,
+        offsetsMs,
+        nowMs,
+      }).catch(() => undefined);
+      if (token.mode === 'sprint' || token.ruleId === 'solo:classic-sprint' || token.ruleId === 'solo:beat-the-clock') {
+        await saveUserRulePbGhostIfFaster({
+          userId: player.userId,
+          username: player.username,
+          snoovatarUrl: player.snoovatarUrl,
+          ruleId: 'custom:classic',
+          timeMs: effectiveTimeMs,
+          offsetsMs,
+          nowMs,
+        }).catch(() => undefined);
+      }
+    }
   }
 
   const existingProfileForGhosts = await getProfile(player.userId);
@@ -531,7 +607,7 @@ api.post('/solo/finish', async (c) => {
         letterCount: token.sequence.length,
       })
     : [];
-  const beatenStats = countBeatenGhosts(validation.timeMs, evalRes.completed, raceGhosts);
+  const beatenStats = countBeatenGhosts(effectiveTimeMs, evalRes.completed, raceGhosts);
 
   let isOfficialFirstFinish = false;
   let isPractice = token.isPractice;
@@ -543,7 +619,7 @@ api.post('/solo/finish', async (c) => {
   let percentileFaster: number | null = null;
 
   if (token.mode === 'solo-daily') {
-    if (evalRes.passed && validation.timeMs !== null) {
+    if (evalRes.passed && effectiveTimeMs !== null) {
       if (!validation.flaggedUnverified) {
         await recordGhostRun({
           mode: 'solo-daily',
@@ -551,7 +627,7 @@ api.post('/solo/finish', async (c) => {
           userId: player.userId,
           username: player.username,
           snoovatarUrl: player.snoovatarUrl,
-          totalMs: validation.timeMs,
+          totalMs: effectiveTimeMs,
           offsetsMs,
         });
       }
@@ -564,7 +640,7 @@ api.post('/solo/finish', async (c) => {
         const boardRes = await recordSoloDailyBoardEntry({
           userId: player.userId,
           dayKey: token.dayKey,
-          timeMs: validation.timeMs,
+          timeMs: effectiveTimeMs,
           unverified: validation.flaggedUnverified,
           nowMs,
         });
@@ -580,17 +656,21 @@ api.post('/solo/finish', async (c) => {
           yesterdayKey
         );
 
-        if (validation.flaggedUnverified && validation.equivalent26Ms !== null) {
+        if (
+          validation.flaggedUnverified &&
+          effectiveTimeMs !== null &&
+          validation.equivalent26Ms !== null
+        ) {
           await recordFlaggedRun({
             id: createRandomId('flag'),
             userId: player.userId,
             username: player.username,
             mode: 'solo-daily',
             dayKey: token.dayKey,
-            timeMs: validation.timeMs,
+            timeMs: effectiveTimeMs,
             equivalent26Ms: validation.equivalent26Ms,
             letterCount: token.sequence.length,
-            scoreValue: validation.timeMs,
+            scoreValue: effectiveTimeMs,
             boardKey: REDIS_KEYS.lbSolo(token.dayKey),
             lockKey: REDIS_KEYS.soloDone(token.dayKey, player.userId),
             createdAt: nowMs,
@@ -681,7 +761,7 @@ api.post('/solo/finish', async (c) => {
     }
   }
 
-  if (!validation.flaggedUnverified && evalRes.completed && validation.timeMs !== null) {
+  if (!validation.flaggedUnverified && evalRes.completed && effectiveTimeMs !== null) {
     const pbKey =
       token.mode === 'sprint'
         ? 'sprint:classic'
@@ -690,7 +770,7 @@ api.post('/solo/finish', async (c) => {
       userId: player.userId,
       key: pbKey,
       label: token.mode === 'sprint' ? 'Solo Sprint' : `Solo · ${token.challengeName}`,
-      timeMs: validation.timeMs,
+      timeMs: effectiveTimeMs,
       dayKey: token.dayKey,
     });
   }
@@ -699,7 +779,7 @@ api.post('/solo/finish', async (c) => {
     mode: token.mode === 'sprint' ? 'sprint' : 'solo',
     ruleName: token.challengeName,
     result: (token.mode === 'sprint' ? validation.completed : evalRes.passed) ? 'win' : 'loss',
-    timeMs: validation.timeMs,
+    timeMs: effectiveTimeMs,
     dayKey: token.dayKey,
     atMs: nowMs,
   });
@@ -736,7 +816,7 @@ api.post('/solo/finish', async (c) => {
   const response: SoloFinishResponse = {
     accepted: true,
     unverified: validation.flaggedUnverified,
-    timeMs: validation.timeMs,
+    timeMs: effectiveTimeMs,
     completed: evalRes.completed,
     passed: token.mode === 'sprint' ? validation.completed : evalRes.passed,
     limitMs: token.limitMs,
@@ -841,6 +921,10 @@ api.post('/room/create', async (c) => {
       ? body.sequenceMode
       : 'classic';
   const seriesFormat = body.seriesFormat === 5 ? 5 : 3;
+  const tauntCheck = sanitizeFriendTauntConfig(body.taunts);
+  if (!tauntCheck.ok) {
+    return c.json({ error: tauntCheck.error }, 400);
+  }
 
   const room = await createFriendRoom(
     {
@@ -853,7 +937,8 @@ api.post('/room/create', async (c) => {
       recentTimes: profile?.recentTimes ?? [],
     },
     sequenceMode,
-    seriesFormat
+    seriesFormat,
+    tauntCheck.value
   );
 
   return c.json(room, 200);
@@ -1323,7 +1408,8 @@ api.post('/twist/start', async (c) => {
   const dayKey =
     requestedDayKey && isValidDayKey(requestedDayKey) ? requestedDayKey : getUtcDayKey();
   const postNumber = await getOrAssignPostNumber(dayKey, false);
-  const twist = getTwistForDay(dayKey);
+  const lockedSchedule = await getOrLockDailySchedule(dayKey);
+  const twist = getTwistSpecByRuleId(lockedSchedule.twistRuleId);
   const boss = pickBossForDay(dayKey);
   const bossTargetMs = await getTwistBossTargetForDay(dayKey);
   const sequence = getTwistSequence(twist.id, dayKey);
@@ -1350,6 +1436,8 @@ api.post('/twist/start', async (c) => {
 
   const payload: TwistStartResponse = {
     raceId: token.raceId,
+    ruleId: twist.ruleId,
+    explainerClipId: twist.explainerClipId,
     dayKey,
     postNumber,
     twist,
@@ -1452,6 +1540,18 @@ api.post('/twist/finish', async (c) => {
       timeMs: finalTimeMs,
       dayKey: token.dayKey,
     });
+    const twistOffsets = extractOffsetsFromKeyLog(keyLog);
+    if (twistOffsets.length > 0) {
+      await saveUserRulePbGhostIfFaster({
+        userId: player.userId,
+        username: player.username,
+        snoovatarUrl: player.snoovatarUrl,
+        ruleId: twist.ruleId,
+        timeMs: finalTimeMs,
+        offsetsMs: twistOffsets,
+        nowMs,
+      }).catch(() => undefined);
+    }
   }
   await appendProfileRecentMatch(player.userId, {
     id: token.raceId,

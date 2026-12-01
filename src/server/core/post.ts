@@ -1,7 +1,7 @@
 import { context, reddit, redis } from '@devvit/web/server';
 import {
   getAtoZDayIndex,
-  getDailyMetadata,
+  getDailyMetadataFromLockedSchedule,
   getUtcDayKey,
   getYesterdayDayKey,
 } from '../../shared/calendar';
@@ -17,7 +17,11 @@ import {
   pickTopChallengeSuggestionFromPost,
   updatePinnedResultsComment,
 } from './redditHelpers';
-import { REDIS_KEYS, recordCommunityChallengeWinner } from './redisStore';
+import {
+  REDIS_KEYS,
+  getOrLockDailySchedule,
+  recordCommunityChallengeWinner,
+} from './redisStore';
 
 export type DailyPostResult = {
   postId: string;
@@ -63,7 +67,8 @@ export async function getEffectiveDailyMetadata(
   dayKey: string,
   postNumber?: number | undefined
 ): Promise<DailyMetadata> {
-  const base = getDailyMetadata(dayKey, postNumber);
+  const locked = await getOrLockDailySchedule(dayKey);
+  const base = getDailyMetadataFromLockedSchedule(dayKey, locked, postNumber);
   try {
     const raw = await redis.get(REDIS_KEYS.dailyChallengeOverride(dayKey));
     if (!raw) return base;

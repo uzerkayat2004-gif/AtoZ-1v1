@@ -77,7 +77,10 @@ function nextMonotonicElapsed(
 export function processTypingKey(
   state: TypingState,
   rawKey: string,
-  nowMs: number
+  nowMs: number,
+  options?: {
+    mistakeStunMs?: number | undefined;
+  }
 ): KeyEventOutcome {
   const letter = extractLetter(rawKey);
   if (!letter) return { type: 'ignored' };
@@ -123,6 +126,7 @@ export function processTypingKey(
     };
   }
 
+  const mistakeStunMs = options?.mistakeStunMs ?? MISTAKE_STUN_MS;
   const missEntry: KeyLogEntry = [state.cursor, elapsedMs, false];
   return {
     type: 'miss',
@@ -131,7 +135,7 @@ export function processTypingKey(
     state: {
       ...state,
       mistakes: state.mistakes + 1,
-      stunnedUntilMs: nowMs + MISTAKE_STUN_MS,
+      stunnedUntilMs: mistakeStunMs > 0 ? nowMs + mistakeStunMs : 0,
       keyLog: [...state.keyLog, missEntry],
     },
   };

@@ -4,7 +4,11 @@ import {
   generateSmartBotRoundSchedule,
   pickSmartBotName,
 } from '../../shared/bots';
-import { getDuelChallengeForDay, getUtcDayKey } from '../../shared/calendar';
+import {
+  getDuelChallengeByRuleId,
+  getDuelChallengeForDay,
+  getUtcDayKey,
+} from '../../shared/calendar';
 import {
   ELO_CONFIG,
   FRIEND_ROOM_CONFIG,
@@ -17,10 +21,13 @@ import {
 import { buildBotGhostOffsets, extractOffsetsFromKeyLog } from '../../shared/ghosts';
 import { PAR_MS } from '../../shared/par';
 import { createInitialReadyState } from '../../shared/readyStateMachine';
+import { getRuleById } from '../../shared/rules';
 import { generateSequence, getDailyDuelRoundSequence } from '../../shared/sequences';
 import type {
   BotRoundSchedule,
+  DuelChallengeSpec,
   FriendRoom,
+  FriendTauntConfig,
   GhostRun,
   KeyLogEntry,
   MatchState,
@@ -29,7 +36,14 @@ import type {
   QueueType,
   SequenceMode,
 } from '../../shared/types';
-import { REDIS_KEYS, createRandomId, getOrCreateProfile } from './redisStore';
+import {
+  REDIS_KEYS,
+  createRandomId,
+  getOrCreateProfile,
+  getOrLockDailySchedule,
+  getUserRulePbGhost,
+  saveUserRulePbGhostIfFaster,
+} from './redisStore';
 
 type QueueMeta = QueueParticipant & {
   queue: QueueType;
@@ -54,31 +68,56 @@ export function buildInitialMatchState(params: {
   queueOrigin: MatchState['queueOrigin'];
   unrankedBotFallback: boolean;
   players: [QueueParticipant, QueueParticipant];
+  duelSpecOverride?: DuelChallengeSpec | undefined;
   sequenceModeOverride?: SequenceMode | undefined;
   seriesFormatOverride?: 3 | 5 | undefined;
+  taunts?: FriendTauntConfig | undefined;
   nowMs?: number | undefined;
 }): MatchState {
   const nowMs = params.nowMs ?? Date.now();
-  const dailyDuel = getDuelChallengeForDay(params.dayKey);
+  const dailyDuel = params.duelSpecOverride ?? getDuelChallengeForDay(params.dayKey);
 
   let sequenceMode: SequenceMode = 'classic';
   let seriesFormat: MatchState['seriesFormat'] = 3;
   let runs = 1;
-  let letterCount: number = GAME_CONFIG.alphabetLength;
   let roundLimitMs: number = GAME_CONFIG.rankedRoundLimitMs;
   let duelKind: MatchState['duelKind'];
+  let ruleId = 'duel:ranked';
+  let explainerClipId = getRuleById('duel:ranked')?.explainerClipId ?? 'explain_duel_ranked';
+  let mirrored: boolean | undefined;
+  let suddenDeath: boolean | undefined;
+  let handicapEnabled: boolean | undefined;
+  let tugOfWar: boolean | undefined;
+  let stealOnMistake: boolean | undefined;
+  let pressureShrink: boolean | undefined;
+  let mixedBo7: boolean | undefined;
 
   if (params.mode === 'duel-daily') {
     duelKind = dailyDuel.kind;
+    ruleId = dailyDuel.ruleId;
+    explainerClipId = dailyDuel.explainerClipId;
     sequenceMode = dailyDuel.sequenceMode;
     seriesFormat = dailyDuel.seriesFormat;
     runs = dailyDuel.runs;
-    letterCount = dailyDuel.letterCount;
     roundLimitMs = dailyDuel.roundLimitMs;
+    mirrored = dailyDuel.mirrored;
+    suddenDeath = dailyDuel.suddenDeath;
+    handicapEnabled = dailyDuel.handicapEnabled;
+    tugOfWar = dailyDuel.tugOfWar;
+    stealOnMistake = dailyDuel.stealOnMistake;
+    pressureShrink = dailyDuel.pressureShrink;
+    mixedBo7 = dailyDuel.mixedBo7;
   } else if (params.mode === 'friend') {
     sequenceMode = params.sequenceModeOverride ?? 'classic';
     seriesFormat = params.seriesFormatOverride ?? 3;
     roundLimitMs = GAME_CONFIG.friendRoomRoundLimitMs;
+    ruleId =
+      sequenceMode === 'reverse'
+        ? 'custom:reverse'
+        : sequenceMode === 'shuffled'
+          ? 'duel:random-letters'
+          : 'custom:classic';
+    explainerClipId = getRuleById(ruleId)?.explainerClipId ?? 'explain_custom_classic';
   }
 
   const roundSeed = `${params.dayKey}:${params.matchId}:1`;
@@ -89,6 +128,7 @@ export function buildInitialMatchState(params: {
           seed: sequenceMode === 'shuffled' ? roundSeed : undefined,
           runs,
         });
+  const letterCount = sequence.length;
 
   const p0 = params.players[0];
   const p1 = params.players[1];
@@ -117,6 +157,8 @@ export function buildInitialMatchState(params: {
 
   return {
     matchId: params.matchId,
+    ruleId,
+    explainerClipId,
     dayKey: params.dayKey,
     mode: params.mode,
     queueOrigin: params.queueOrigin,
@@ -127,6 +169,14 @@ export function buildInitialMatchState(params: {
     runs,
     letterCount,
     roundLimitMs,
+    ...(mirrored ? { mirrored: true } : {}),
+    ...(suddenDeath ? { suddenDeath: true } : {}),
+    ...(handicapEnabled ? { handicapEnabled: true } : {}),
+    ...(tugOfWar ? { tugOfWar: true } : {}),
+    ...(stealOnMistake ? { stealOnMistake: true } : {}),
+    ...(pressureShrink ? { pressureShrink: true } : {}),
+    ...(mixedBo7 ? { mixedBo7: true } : {}),
+    ...(params.taunts ? { taunts: params.taunts } : {}),
     status: readyInit.status,
     players: [p0, p1],
     playerIds: [p0.userId, p1.userId],
@@ -259,6 +309,12 @@ async function tryPairHuman(selfMeta: QueueMeta, nowMs: number): Promise<MatchSt
       continue;
     }
 
+    const lockedSchedule =
+      selfMeta.queue === 'duel-daily' ? await getOrLockDailySchedule(selfMeta.dayKey) : null;
+    const duelSpecOverride = lockedSchedule
+      ? getDuelChallengeByRuleId(lockedSchedule.duelRuleId)
+      : undefined;
+
     const matchId = createRandomId('m');
     const match = buildInitialMatchState({
       matchId,
@@ -267,6 +323,7 @@ async function tryPairHuman(selfMeta: QueueMeta, nowMs: number): Promise<MatchSt
       queueOrigin: selfMeta.queue,
       unrankedBotFallback: false,
       players: [selfMeta, candidate],
+      duelSpecOverride,
       nowMs,
     });
 
@@ -332,6 +389,12 @@ async function spawnSmartBotMatch(selfMeta: QueueMeta, nowMs: number): Promise<M
   const unrankedCutoff =
     selfMeta.queue === 'ranked' && selfMeta.rating >= ELO_CONFIG.botCutoffElo;
 
+  const lockedSchedule =
+    selfMeta.queue === 'duel-daily' ? await getOrLockDailySchedule(selfMeta.dayKey) : null;
+  const duelSpecOverride = lockedSchedule
+    ? getDuelChallengeByRuleId(lockedSchedule.duelRuleId)
+    : undefined;
+
   const match = buildInitialMatchState({
     matchId,
     dayKey: selfMeta.dayKey,
@@ -339,6 +402,7 @@ async function spawnSmartBotMatch(selfMeta: QueueMeta, nowMs: number): Promise<M
     queueOrigin: selfMeta.queue,
     unrankedBotFallback: unrankedCutoff,
     players: [selfMeta, botParticipant],
+    duelSpecOverride,
     nowMs,
   });
 
@@ -514,7 +578,8 @@ function generateRoomCode(): string {
 export async function createFriendRoom(
   host: QueueParticipant,
   sequenceMode: SequenceMode,
-  seriesFormat: 3 | 5
+  seriesFormat: 3 | 5,
+  taunts?: FriendTauntConfig | undefined
 ): Promise<FriendRoom> {
   const nowMs = Date.now();
   let code = generateRoomCode();
@@ -524,6 +589,14 @@ export async function createFriendRoom(
     code = generateRoomCode();
   }
 
+  const ruleId =
+    sequenceMode === 'reverse'
+      ? 'custom:reverse'
+      : sequenceMode === 'shuffled'
+        ? 'duel:random-letters'
+        : 'custom:classic';
+  const pbGhost = await getUserRulePbGhost(host.userId, ruleId).catch(() => null);
+
   const room: FriendRoom = {
     code,
     host,
@@ -532,6 +605,19 @@ export async function createFriendRoom(
     matchId: null,
     createdAt: nowMs,
     expiresAt: nowMs + FRIEND_ROOM_CONFIG.ttlSec * 1000,
+    ...(pbGhost
+      ? {
+          hostGhost: {
+            userId: pbGhost.userId,
+            username: pbGhost.username,
+            snoovatarUrl: pbGhost.snoovatarUrl,
+            totalMs: pbGhost.timeMs,
+            offsetsMs: pbGhost.offsetsMs,
+            isBot: false,
+          },
+        }
+      : {}),
+    ...(taunts ? { taunts } : {}),
   };
 
   await redis.set(REDIS_KEYS.room(code), JSON.stringify(room), {
@@ -595,6 +681,7 @@ export async function joinFriendRoom(
     players: [room.host, guest],
     sequenceModeOverride: room.sequenceMode,
     seriesFormatOverride: room.seriesFormat,
+    taunts: room.taunts,
     nowMs,
   });
 
@@ -664,6 +751,21 @@ export async function saveFriendRoomGhost(params: {
     room.guestGhost = ghost;
   }
 
+  const ruleId =
+    room.sequenceMode === 'reverse'
+      ? 'custom:reverse'
+      : room.sequenceMode === 'shuffled'
+        ? 'duel:random-letters'
+        : 'custom:classic';
+  await saveUserRulePbGhostIfFaster({
+    userId: params.userId,
+    username: params.username,
+    snoovatarUrl: params.snoovatarUrl,
+    ruleId,
+    timeMs: ghost.totalMs,
+    offsetsMs: ghost.offsetsMs,
+  }).catch(() => undefined);
+
   const nowMs = Date.now();
   const expMs = Math.max(nowMs + 3600_000, room.expiresAt ?? room.createdAt + FRIEND_ROOM_CONFIG.ttlSec * 1000);
   await redis.set(roomKey, JSON.stringify(room), { expiration: new Date(expMs) });
@@ -677,16 +779,18 @@ export async function getOrBuildFriendOfflineGhost(params: {
   opponentSnoovatarUrl?: string | null | undefined;
   viewerUserId: string;
   sequenceMode: SequenceMode;
-}): Promise<{ ghost: GhostRun; hasRealGhost: boolean }> {
+}): Promise<{ ghost: GhostRun; hasRealGhost: boolean; taunts?: FriendTauntConfig | undefined }> {
+  let roomTaunts: FriendTauntConfig | undefined;
   const cleaned = params.code?.trim().toUpperCase();
   if (cleaned) {
     const raw = await redis.get(REDIS_KEYS.room(cleaned));
     if (raw) {
       const room = JSON.parse(raw) as FriendRoom;
+      roomTaunts = room.taunts;
       const roomGhost =
         params.viewerUserId === room.host.userId ? room.guestGhost : room.hostGhost;
       if (roomGhost) {
-        return { ghost: roomGhost, hasRealGhost: true };
+        return { ghost: roomGhost, hasRealGhost: true, taunts: roomTaunts };
       }
       if (!params.opponentUserId && params.viewerUserId !== room.host.userId) {
         params.opponentUserId = room.host.userId;
@@ -697,7 +801,29 @@ export async function getOrBuildFriendOfflineGhost(params: {
   }
 
   const oppId = params.opponentUserId;
+  const pbRuleId =
+    params.sequenceMode === 'reverse'
+      ? 'custom:reverse'
+      : params.sequenceMode === 'shuffled'
+        ? 'duel:random-letters'
+        : 'custom:classic';
   if (oppId) {
+    const rulePb = await getUserRulePbGhost(oppId, pbRuleId).catch(() => null);
+    if (rulePb) {
+      return {
+        hasRealGhost: true,
+        taunts: roomTaunts,
+        ghost: {
+          userId: rulePb.userId,
+          username: rulePb.username,
+          snoovatarUrl: rulePb.snoovatarUrl,
+          totalMs: rulePb.timeMs,
+          offsetsMs: rulePb.offsetsMs,
+          isBot: false,
+        },
+      };
+    }
+
     const oppProf = await getOrCreateProfile({
       userId: oppId,
       username: params.opponentUsername ?? 'Friend',
@@ -706,6 +832,7 @@ export async function getOrBuildFriendOfflineGhost(params: {
     if (oppProf?.sprintPbMs && oppProf.pbOffsetsMs && oppProf.pbOffsetsMs.length > 0) {
       return {
         hasRealGhost: true,
+        taunts: roomTaunts,
         ghost: {
           userId: oppProf.userId,
           username: oppProf.username,
@@ -722,6 +849,7 @@ export async function getOrBuildFriendOfflineGhost(params: {
   const targetMs = Math.max(parMs, 15_500);
   return {
     hasRealGhost: false,
+    taunts: roomTaunts,
     ghost: {
       userId: oppId ?? 'friend:ghost',
       username: params.opponentUsername ?? 'Friend',

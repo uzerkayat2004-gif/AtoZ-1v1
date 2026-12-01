@@ -11,6 +11,7 @@ import {
   SkipForward,
   Sun,
   Volume2,
+  VolumeX,
 } from 'lucide-react';
 import {
   resolveCountdownFrameState,
@@ -41,21 +42,17 @@ import {
   TROLL_UPSIDE_DOWN_MS,
 } from '../../shared/troll';
 import { isTwistDesktopKeyboardDisabled } from '../../shared/twists';
-import {
-  resolveDuelExplainerCategory,
-  resolveSoloExplainerCategory,
-  resolveTwistExplainerCategory,
-  type ExplainerChallengeKind,
-  type VoiceCategory,
-} from '../../shared/voices';
+import { getRuleById, resolveRuleIdByModeAndLegacyKind } from '../../shared/rules';
 import type {
   AudioProfile,
   BotPreset,
   CupFinishMatchResponse,
   CupStartMatchResponse,
+  CustomChallengeMode,
   CustomChallengeRuleId,
   CustomChallengeView,
   DuelDailyKind,
+  FriendTauntConfig,
   GameSettings,
   GhostRun,
   KeyLogEntry,
@@ -96,6 +93,9 @@ import {
 export type CustomChallengeStartPayload = {
   raceId: string;
   challengeId: string;
+  mode?: CustomChallengeMode | undefined;
+  canonicalRuleId?: string | undefined;
+  explainerClipId?: string | undefined;
   isHostSetup: boolean;
   ruleId: CustomChallengeRuleId;
   ruleLabel: string;
@@ -107,7 +107,9 @@ export type CustomChallengeStartPayload = {
   blackoutImmediate: boolean;
   mirrored: boolean;
   hostUsername: string;
+  hostTimeMs?: number | null | undefined;
   hostGhost: GhostRun | null;
+  taunts?: FriendTauntConfig | undefined;
 };
 
 export type CustomChallengeFinishPayload = {
@@ -172,6 +174,7 @@ export type ArenaSession =
       sequenceMode: SequenceMode;
       sequence: string[];
       viewer: PlayerProfile;
+      taunts?: FriendTauntConfig | undefined;
     };
 
 type CupSubmittedRound = {
@@ -194,8 +197,8 @@ type ArenaViewProps = {
   onToggleSound: () => void;
   dailySoloKind?: SoloDailyKind | undefined;
   dailyDuelKind?: DuelDailyKind | undefined;
-  seenExplainersToday?: Partial<Record<ExplainerChallengeKind, boolean>> | undefined;
-  onMarkExplainerSeen?: ((mode: ExplainerChallengeKind) => void) | undefined;
+  seenExplainersToday?: Partial<Record<string, boolean>> | undefined;
+  onMarkExplainerSeen?: ((ruleId: string) => void) | undefined;
   showFirstRaceHint: boolean;
   onDismissHint: () => void;
   onSoloComplete: (
@@ -249,6 +252,7 @@ type ArenaViewProps = {
     won: boolean | null;
     accuracyPct: number;
     completed: boolean;
+    taunts?: FriendTauntConfig | undefined;
   }) => void;
   onExitArena: () => void;
 };
@@ -399,7 +403,7 @@ function ArenaRoundRunner({
   const [trollColorLie, setTrollColorLie] = useState(false);
   const [trollSlowMotion, setTrollSlowMotion] = useState(false);
 
-  // Frame-accurate audio preload & ?audiodebug=1 overlay state
+  // Frame-accurate audio preload & ?audiodebug=1 / ?ruledebug=1 overlay state
   const [audioReady, setAudioReady] = useState(() => soundEngine.isAudioReady());
   const audioDebugEnabled = useMemo(() => {
     if (typeof window === 'undefined') return false;
@@ -409,7 +413,56 @@ function ArenaRoundRunner({
       return false;
     }
   }, []);
+  const ruleDebugEnabled = useMemo(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return new URLSearchParams(window.location.search).get('ruledebug') === '1';
+    } catch {
+      return false;
+    }
+  }, []);
   const [audioDebugEntries, setAudioDebugEntries] = useState<AudioDebugEntry[]>([]);
+
+  // v0.0.17 new rule mechanics + Trash Talk mute state
+  const requireShift = session.kind === 'solo' && Boolean(session.race.requireShift);
+  const typoTaxMs = session.kind === 'solo' ? (session.race.typoTaxMs ?? 0) : 0;
+  const memoryFlashMs = session.kind === 'solo' ? (session.race.memoryFlashMs ?? 0) : 0;
+  const countdownSprint = session.kind === 'solo' && Boolean(session.race.countdownSprint);
+  const isTugOfWar =
+    session.kind === 'live-match' &&
+    Boolean(liveMatch?.tugOfWar ?? liveMatch?.duelKind === 'tug-of-war');
+  const isStealMode =
+    session.kind === 'live-match' &&
+    Boolean(liveMatch?.stealOnMistake ?? liveMatch?.duelKind === 'steal');
+  const isPressureMode =
+    session.kind === 'live-match' &&
+    Boolean(liveMatch?.pressureShrink ?? liveMatch?.duelKind === 'pressure');
+  const isBo7Mixed = session.kind === 'live-match' && liveMatch?.duelKind === 'bo7-mixed';
+
+  const [shiftLocked, setShiftLocked] = useState(false);
+  const shiftLockedRef = useRef(false);
+  const [shiftHintBanner, setShiftHintBanner] = useState<string | null>(null);
+  const [stealBanner, setStealBanner] = useState<string | null>(null);
+  const [trashTalkMuted, setTrashTalkMuted] = useState(() => soundEngine.getTrashTalkMuted());
+  const friendIntroPlayedRef = useRef(false);
+
+  const handleToggleShift = useCallback(() => {
+    setShiftLocked((prev) => {
+      const next = !prev;
+      shiftLockedRef.current = next;
+      return next;
+    });
+    setShiftHintBanner(null);
+  }, []);
+
+  const handleToggleTrashMute = useCallback(() => {
+    const next = !trashTalkMuted;
+    soundEngine.setTrashTalkMuted(next);
+    setTrashTalkMuted(next);
+    if (next) {
+      soundEngine.stopActiveVoice();
+    }
+  }, [trashTalkMuted]);
 
   const trollShuffledRows = useMemo(() => {
     if (session.kind !== 'troll') return undefined;
@@ -525,62 +578,74 @@ function ArenaRoundRunner({
     return undefined;
   }, [audioProfile, session.kind, typingState.phase]);
 
-  // Voice rule explainer resolution for READY screens (Solo, 1v1, Twist, Troll, Cup)
-  const explainerSpec = useMemo<{
-    mode: ExplainerChallengeKind;
-    category: VoiceCategory;
-  } | null>(() => {
-    if (session.kind === 'solo' && session.race.mode === 'solo-daily') {
-      return {
-        mode: 'solo',
-        category: resolveSoloExplainerCategory(dailySoloKind ?? 'beat-the-clock'),
-      };
+  // Canonical ruleId resolution for READY screens (Solo, 1v1, Twist, Troll, Cup, Custom)
+  const activeRuleId = useMemo<string | null>(() => {
+    if (session.kind === 'solo') {
+      if (session.race.mode !== 'solo-daily') return null;
+      return (
+        session.race.ruleId ??
+        resolveRuleIdByModeAndLegacyKind('solo', dailySoloKind ?? 'beat-the-clock') ??
+        'solo:beat-the-clock'
+      );
     }
     if (session.kind === 'live-match') {
       const m = liveMatch ?? session.match;
-      const duelCat =
-        m.mode === 'duel-daily'
-          ? resolveDuelExplainerCategory(dailyDuelKind ?? 'random-letters')
-          : resolveDuelExplainerCategory('ranked');
-      return { mode: '1v1', category: duelCat };
+      if (m.ruleId) return m.ruleId;
+      return m.mode === 'duel-daily'
+        ? (resolveRuleIdByModeAndLegacyKind('1v1', dailyDuelKind ?? 'random-letters') ??
+            'duel:random-letters')
+        : 'duel:ranked';
     }
     if (session.kind === 'twist') {
-      return {
-        mode: 'twist',
-        category: resolveTwistExplainerCategory(session.twistSession.twist.id),
-      };
+      return (
+        session.twistSession.ruleId ??
+        resolveRuleIdByModeAndLegacyKind('twist', session.twistSession.twist.id) ??
+        null
+      );
     }
     if (session.kind === 'troll') {
-      return { mode: 'troll', category: 'explain_troll_daily' };
+      return session.trollSession.ruleId ?? 'troll:gremlin';
     }
     if (session.kind === 'cup-match' && cupRound === 1) {
-      return { mode: 'cup', category: 'explain_cup_daily' };
+      return 'cup:daily';
+    }
+    if (session.kind === 'custom-challenge') {
+      return (
+        session.customSession.canonicalRuleId ??
+        resolveRuleIdByModeAndLegacyKind('custom', session.customSession.ruleId) ??
+        null
+      );
     }
     return null;
   }, [cupRound, dailyDuelKind, dailySoloKind, liveMatch, session]);
+
+  const activeRuleDef = useMemo(
+    () => (activeRuleId ? getRuleById(activeRuleId) : undefined),
+    [activeRuleId]
+  );
 
   const [voicePlaying, setVoicePlaying] = useState(() => soundEngine.isVoicePlaying());
   useEffect(() => {
     return soundEngine.subscribeVoicePlaying(setVoicePlaying);
   }, []);
 
-  // Auto-play challenge explainer ONCE per player per challenge per day on READY screen;
-  // later plays of the same challenge today stay silent (replayable via "Hear rules").
+  // Auto-play challenge explainer ONCE per player per canonical ruleId per day on READY screen;
+  // later plays of the same rule today stay silent (replayable via "Hear rules").
   useEffect(() => {
-    if (!explainerSpec || tauntPlayedRef.current) return;
+    if (!activeRuleId || tauntPlayedRef.current) return;
     const isOnReadyScreen =
       typingState.phase === 'ready' ||
       (session.kind === 'live-match' && initialMatchStatus === 'ready-check');
     if (!isOnReadyScreen) return;
 
-    const alreadySeen = Boolean(seenExplainersToday?.[explainerSpec.mode]);
+    const alreadySeen = Boolean(seenExplainersToday?.[activeRuleId]);
     tauntPlayedRef.current = true;
     if (alreadySeen) return;
 
-    onMarkExplainerSeen?.(explainerSpec.mode);
-    void soundEngine.playVoiceLine(explainerSpec.category, { skippable: true });
+    onMarkExplainerSeen?.(activeRuleId);
+    void soundEngine.playRuleExplainer(activeRuleId, { skippable: true });
   }, [
-    explainerSpec,
+    activeRuleId,
     initialMatchStatus,
     onMarkExplainerSeen,
     seenExplainersToday,
@@ -588,11 +653,27 @@ function ArenaRoundRunner({
     typingState.phase,
   ]);
 
+  // Friend Ghost READY screen auto-plays friend's Intro Taunt unless muted
+  useEffect(() => {
+    if (
+      session.kind !== 'friend-ghost' ||
+      session.mode !== 'race' ||
+      typingState.phase !== 'ready' ||
+      friendIntroPlayedRef.current
+    ) {
+      return;
+    }
+    const introId = session.taunts?.introId;
+    if (!introId) return;
+    friendIntroPlayedRef.current = true;
+    void soundEngine.playFriendTauntById(introId, session.friendName, session.taunts?.customNote);
+  }, [session, typingState.phase]);
+
   const handleHearRules = useCallback(() => {
-    if (!explainerSpec) return;
+    if (!activeRuleId) return;
     soundEngine.unlockFromGesture();
-    void soundEngine.playVoiceLine(explainerSpec.category, { skippable: true });
-  }, [explainerSpec]);
+    void soundEngine.playRuleExplainer(activeRuleId, { skippable: true });
+  }, [activeRuleId]);
 
   const handleSkipVoice = useCallback(() => {
     soundEngine.stopActiveVoice();
@@ -893,6 +974,7 @@ function ArenaRoundRunner({
             won,
             accuracyPct: acc,
             completed,
+            taunts: session.taunts,
           });
         } catch (err) {
           setSubmitError(
@@ -1450,12 +1532,31 @@ function ArenaRoundRunner({
   ]);
 
   const handleLetterInput = useCallback(
-    (rawKey: string, keyDownTsPerf?: number) => {
+    (
+      rawKey: string,
+      keyDownTsPerf?: number,
+      opts?: { shiftSatisfied?: boolean | undefined }
+    ) => {
       const keyTs = keyDownTsPerf ?? performance.now();
       const current = typingRef.current;
 
       // Schedule sound FIRST before any state mutation so key -> audio latency stays < 15ms
       const cleaned = extractLetter(rawKey);
+      const shiftSatisfied =
+        !requireShift || Boolean(opts?.shiftSatisfied || shiftLockedRef.current);
+
+      if (requireShift && current.phase === 'racing' && cleaned !== null && !shiftSatisfied) {
+        soundEngine.playFalseStart(audioProfile);
+        setWrongLetter(cleaned);
+        setShakeKey((k) => k + 1);
+        setShiftHintBanner('⇧ Capitals Only: hold SHIFT or tap CAPS LOCK ON!');
+        return;
+      }
+
+      if (shiftHintBanner) {
+        setShiftHintBanner(null);
+      }
+
       const isImmediateHit =
         current.phase === 'racing' &&
         keyTs >= current.stunnedUntilMs &&
@@ -1493,7 +1594,12 @@ function ArenaRoundRunner({
         }
       }
 
-      const outcome = processTypingKey(current, rawKey, keyTs);
+      const outcome = processTypingKey(
+        current,
+        rawKey,
+        keyTs,
+        typoTaxMs > 0 ? { mistakeStunMs: 0 } : undefined
+      );
       if (outcome.type === 'ignored' || outcome.type === 'stunned-locked') {
         return;
       }
@@ -1545,9 +1651,13 @@ function ArenaRoundRunner({
         comboRef.current = 0;
         setComboCount(0);
         soundEngine.playStun(audioProfile);
-        setStunRatio(1);
+        setStunRatio(typoTaxMs > 0 ? 0 : 1);
         setWrongLetter(outcome.pressedKey);
         setShakeKey((k) => k + 1);
+        if (isStealMode) {
+          setStealBanner('💔 Missed! Rival gains +1 letter lead');
+          window.setTimeout(() => setStealBanner(null), 1500);
+        }
         return;
       }
 
@@ -1793,6 +1903,9 @@ function ArenaRoundRunner({
       liveMatch,
       onAdvanceCupRound,
       onAdvanceDojoRound,
+      requireShift,
+      isStealMode,
+      shiftHintBanner,
       session,
       submitCustomAttempt,
       submitFriendGhostAttempt,
@@ -1800,6 +1913,7 @@ function ArenaRoundRunner({
       submitSoloAttempt,
       submitTrollAttempt,
       submitTwistAttempt,
+      typoTaxMs,
     ]
   );
 
@@ -1841,7 +1955,9 @@ function ArenaRoundRunner({
       if (twistDesktopKeyboardDisabled) {
         return;
       }
-      handleLetterInput(letter, keyTs);
+      handleLetterInput(letter, keyTs, {
+        shiftSatisfied: e.shiftKey || e.getModifierState('CapsLock'),
+      });
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
@@ -1992,6 +2108,13 @@ function ArenaRoundRunner({
     blindAfterIndex !== null &&
     typingState.phase === 'racing' &&
     typingState.cursor >= blindAfterIndex;
+  const memoryHidden =
+    memoryFlashMs > 0 && typingState.phase === 'racing' && elapsedMs >= memoryFlashMs;
+  const tugDelta = isTugOfWar ? Math.max(-10, Math.min(10, typingState.cursor - rivalCursor)) : 0;
+  const tugPct = Math.round(((tugDelta + 10) / 20) * 100);
+  const pressureTrailing =
+    isPressureMode && typingState.phase === 'racing' && typingState.cursor < rivalCursor;
+
   const twistBlackoutActive =
     (session.kind === 'twist' &&
       session.twistSession.twist.blackoutAfterMs !== null &&
@@ -2143,21 +2266,38 @@ function ArenaRoundRunner({
               }`}
             >
               {typingState.phase === 'ready'
-                ? '0.000s'
+                ? countdownSprint
+                  ? '10.0s'
+                  : '0.000s'
                 : typingState.phase === 'countdown'
                   ? fakeGoLabel
                     ? fakeGoLabel
                     : countdownNum > 0
                       ? `${countdownNum}...`
                       : 'GO!'
-                  : formatMs(elapsedMs)}
+                  : countdownSprint && limitMs !== null
+                    ? `${Math.max(0, (limitMs - elapsedMs) / 1000).toFixed(1)}s`
+                    : formatMs(elapsedMs + (typoTaxMs > 0 ? typingState.mistakes * typoTaxMs : 0))}
             </span>
+            {typoTaxMs > 0 && typingState.mistakes > 0 && (
+              <span className="rounded-full bg-rose-500/20 px-2 py-0.5 font-mono text-xs font-extrabold text-danger">
+                +{((typingState.mistakes * typoTaxMs) / 1000).toFixed(1)}s tax
+              </span>
+            )}
+            {countdownSprint && (
+              <span
+                className="rounded-full bg-accent/15 px-2.5 py-0.5 font-mono text-xs font-extrabold text-accent"
+                data-testid="countdown-sprint-count"
+              >
+                {typingState.cursor} letters
+              </span>
+            )}
             {fakeGoPenaltyMs > 0 && (
               <span className="rounded-full bg-rose-500/20 px-2 py-0.5 font-mono text-xs font-extrabold text-danger">
                 +{(fakeGoPenaltyMs / 1000).toFixed(1)}s
               </span>
             )}
-            {limitMs !== null && (
+            {limitMs !== null && !countdownSprint && (
               <span className="font-mono text-xs font-bold text-ink-3">
                 / {formatLimitSeconds(limitMs)} limit
               </span>
@@ -2272,7 +2412,53 @@ function ArenaRoundRunner({
               </div>
             );
           })}
+          {isTugOfWar && (
+            <div
+              className="subtile col-span-full space-y-1 rounded-xl px-3 py-1.5"
+              data-testid="tug-of-war-bar"
+            >
+              <div className="flex items-center justify-between font-mono text-[10px] font-extrabold uppercase tracking-wider">
+                <span className="text-accent">YOU PULL</span>
+                <span className="text-ink">
+                  ⚡ TUG OF WAR ({tugDelta >= 0 ? `+${tugDelta}` : tugDelta})
+                </span>
+                <span className="text-danger">RIVAL PULL</span>
+              </div>
+              <div className="relative h-2 w-full overflow-hidden rounded-full bg-gradient-to-r from-accent/35 via-white/10 to-rose-500/35">
+                <div
+                  className="absolute top-0 bottom-0 w-2.5 -translate-x-1/2 rounded-full bg-amber-400 shadow"
+                  style={{ left: `${tugPct}%` }}
+                />
+              </div>
+            </div>
+          )}
         </div>
+
+        {(isStealMode || isPressureMode || isBo7Mixed) && typingState.phase === 'racing' && (
+          <div className="flex flex-wrap items-center justify-center gap-2 text-[11px] font-bold">
+            {isStealMode && (
+              <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 font-mono text-amber-700 dark:text-amber-300">
+                Steal Mode · Every mistake helps opponent
+              </span>
+            )}
+            {isPressureMode && (
+              <span
+                className={`rounded-full px-2.5 py-0.5 font-mono ${
+                  pressureTrailing ? 'bg-rose-500/20 text-danger' : 'bg-accent/12 text-accent'
+                }`}
+              >
+                {pressureTrailing
+                  ? 'PRESSURE: Catch up to restore size!'
+                  : 'Pressure Mode · Lead to keep full size'}
+              </span>
+            )}
+            {isBo7Mixed && liveMatch && (
+              <span className="rounded-full bg-indigo-500/15 px-2.5 py-0.5 font-mono text-accent">
+                Bo7 Mixed · Round {liveMatch.currentRound}/7 (First to 4)
+              </span>
+            )}
+          </div>
+        )}
 
         {/* Ready Gate (Solo / Dojo / Twist START or 1v1 READY check) */}
         {typingState.phase === 'ready' && !isReadyCheck && (
@@ -2338,23 +2524,111 @@ function ArenaRoundRunner({
                   <span className="text-ink-3">·</span>
                   <span>{session.customSession.ruleLabel}</span>
                 </div>
+                {!session.customSession.isHostSetup &&
+                  (session.customSession.hostGhost || session.customSession.hostTimeMs) && (
+                    <div
+                      className="font-mono text-xs font-extrabold text-win"
+                      data-testid="custom-racing-best-label"
+                    >
+                      Racing u/{session.customSession.hostUsername}’s best:{' '}
+                      {formatMs(
+                        session.customSession.hostGhost?.totalMs ??
+                          session.customSession.hostTimeMs ??
+                          0
+                      )}
+                    </div>
+                  )}
                 <div className="text-xs font-semibold text-ink">
                   {session.customSession.ruleDescription}
                 </div>
+                {!session.customSession.isHostSetup && session.customSession.taunts?.introId && (
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        soundEngine.unlockFromGesture();
+                        void soundEngine.playFriendTauntById(
+                          session.customSession.taunts?.introId ?? '',
+                          session.customSession.hostUsername,
+                          session.customSession.taunts?.customNote,
+                          { bypassMute: true }
+                        );
+                      }}
+                      className="btn btn-ghost btn-sm text-[11px]"
+                    >
+                      <Volume2 className="h-3.5 w-3.5 text-accent" />
+                      Hear host taunt
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleToggleTrashMute}
+                      className="btn btn-ghost btn-sm text-[11px] text-ink-2"
+                      data-testid="arena-mute-trash-talk-btn"
+                    >
+                      {trashTalkMuted ? (
+                        <VolumeX className="h-3.5 w-3.5" />
+                      ) : (
+                        <Volume2 className="h-3.5 w-3.5" />
+                      )}
+                      {trashTalkMuted ? 'Trash talk muted' : 'Mute trash talk'}
+                    </button>
+                  </div>
+                )}
               </div>
             )}
             {session.kind === 'friend-ghost' && (
-              <div className="w-full max-w-xl space-y-1 rounded-2xl border border-accent/35 bg-accent/10 px-3.5 py-2.5">
+              <div className="w-full max-w-xl space-y-1.5 rounded-2xl border border-accent/35 bg-accent/10 px-3.5 py-2.5">
                 <div className="text-xs font-extrabold uppercase tracking-wider text-accent">
                   {session.mode === 'record'
                     ? `Record Your Ghost for Room ${session.code}`
                     : `Race u/${session.friendName}'s Ghost`}
                 </div>
+                {session.mode === 'race' && session.friendGhost && (
+                  <div
+                    className="font-mono text-xs font-extrabold text-win"
+                    data-testid="friend-racing-best-label"
+                  >
+                    Racing u/{session.friendName}’s best: {formatMs(session.friendGhost.totalMs)}
+                  </div>
+                )}
                 <div className="text-xs font-semibold text-ink-2">
                   {session.mode === 'record'
                     ? 'Your friend can race your stored ghost as soon as they open the invite!'
                     : `Live match timed out — beat u/${session.friendName}'s ghost run!`}
                 </div>
+                {session.mode === 'race' && session.taunts?.introId && (
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        soundEngine.unlockFromGesture();
+                        void soundEngine.playFriendTauntById(
+                          session.taunts?.introId ?? '',
+                          session.friendName,
+                          session.taunts?.customNote,
+                          { bypassMute: true }
+                        );
+                      }}
+                      className="btn btn-ghost btn-sm text-[11px]"
+                    >
+                      <Volume2 className="h-3.5 w-3.5 text-accent" />
+                      Hear taunt
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleToggleTrashMute}
+                      className="btn btn-ghost btn-sm text-[11px] text-ink-2"
+                      data-testid="arena-mute-trash-talk-btn"
+                    >
+                      {trashTalkMuted ? (
+                        <VolumeX className="h-3.5 w-3.5" />
+                      ) : (
+                        <Volume2 className="h-3.5 w-3.5" />
+                      )}
+                      {trashTalkMuted ? 'Trash talk muted' : 'Mute trash talk'}
+                    </button>
+                  </div>
+                )}
               </div>
             )}
             <div className="font-mono text-xs font-bold uppercase tracking-wider text-ink-3">
@@ -2373,7 +2647,7 @@ function ArenaRoundRunner({
                 <Play className="h-4 w-4 fill-current" />
                 {!audioReady ? 'Loading audio...' : startingGo ? 'Starting...' : 'START'}
               </button>
-              {explainerSpec && (
+              {activeRuleId && (
                 <button
                   type="button"
                   onClick={handleHearRules}
@@ -2481,9 +2755,9 @@ function ArenaRoundRunner({
                 You are ready! Waiting for opponent...
               </div>
             )}
-            {(explainerSpec || voicePlaying) && (
+            {(activeRuleId || voicePlaying) && (
               <div className="flex items-center justify-center gap-2 pt-0.5">
-                {explainerSpec && (
+                {activeRuleId && (
                   <button
                     type="button"
                     onClick={handleHearRules}
@@ -2510,6 +2784,29 @@ function ArenaRoundRunner({
           </div>
         )}
 
+        {memoryFlashMs > 0 &&
+          (typingState.phase === 'countdown' ||
+            (typingState.phase === 'racing' && !memoryHidden)) && (
+            <div
+              className="subtile rounded-xl border border-amber-400/40 bg-amber-500/10 px-3 py-2 text-center"
+              data-testid="memory-flash-preview"
+            >
+              <div className="font-mono text-[10px] font-extrabold uppercase tracking-wider text-amber-600 dark:text-amber-300">
+                🧠 Memorize Shuffled Order (hides in{' '}
+                {Math.max(
+                  1,
+                  Math.ceil(
+                    (memoryFlashMs - (typingState.phase === 'racing' ? elapsedMs : 0)) / 1000
+                  )
+                )}
+                s)
+              </div>
+              <div className="mt-1 break-all font-mono text-xs font-extrabold tracking-widest text-ink">
+                {typingState.sequence.join(' ')}
+              </div>
+            </div>
+          )}
+
         {/* Huge current target letter + live PB split + Emotes bar */}
         {typingState.phase !== 'ready' && (
           <div className="flex items-center justify-between gap-2 px-1">
@@ -2531,7 +2828,9 @@ function ArenaRoundRunner({
                 className={`font-mono font-extrabold leading-none tracking-tight transition-all ${
                   trollTinyText
                     ? 'text-xs sm:text-sm'
-                    : 'text-4xl sm:text-5xl'
+                    : pressureTrailing
+                      ? 'text-xl opacity-85 sm:text-2xl'
+                      : 'text-4xl sm:text-5xl'
                 } ${
                   trollInvisibleLetter
                     ? 'opacity-0'
@@ -2544,11 +2843,19 @@ function ArenaRoundRunner({
                         : 'text-accent'
                 }`}
               >
-                {targetLetter}
+                {memoryHidden ? '?' : targetLetter}
               </span>
-              {nextLetter && typingState.phase === 'racing' && !trollInvisibleLetter && (
-                <span className="font-mono text-sm font-bold text-ink-3">
-                  → {nextLetter}
+              {nextLetter &&
+                typingState.phase === 'racing' &&
+                !trollInvisibleLetter &&
+                !memoryHidden && (
+                  <span className="font-mono text-sm font-bold text-ink-3">
+                    → {nextLetter}
+                  </span>
+                )}
+              {memoryHidden && (
+                <span className="rounded-md bg-amber-500/15 px-1.5 py-0.5 font-mono text-[11px] font-extrabold text-amber-600 dark:text-amber-300">
+                  FROM MEMORY
                 </span>
               )}
               {trollDecoyLetter && typingState.phase === 'racing' && (
@@ -2584,9 +2891,9 @@ function ArenaRoundRunner({
           </div>
         )}
 
-        {(waitingOpponentBanner || dojoBanner || cupBanner || trollBanner) && (
+        {(shiftHintBanner || stealBanner || waitingOpponentBanner || dojoBanner || cupBanner || trollBanner) && (
           <div className="rounded-xl bg-accent/15 px-3 py-2 text-center text-xs font-bold text-accent">
-            {trollBanner ?? waitingOpponentBanner ?? dojoBanner ?? cupBanner}
+            {shiftHintBanner ?? stealBanner ?? trollBanner ?? waitingOpponentBanner ?? dojoBanner ?? cupBanner}
           </div>
         )}
 
@@ -2650,6 +2957,10 @@ function ArenaRoundRunner({
             stunRemainingRatio={stunRatio}
             mirrored={twistMirrored}
             blackout={twistBlackoutActive}
+            hideActiveHighlight={memoryHidden}
+            requireShift={requireShift}
+            shiftActive={shiftLocked}
+            onToggleShift={requireShift ? handleToggleShift : undefined}
             customRows={
               trollShuffleScrambled
                 ? trollShuffledRows
@@ -2658,6 +2969,18 @@ function ArenaRoundRunner({
             onLetterPress={(l) => handleLetterInput(l)}
           />
         </div>
+
+        {ruleDebugEnabled && (
+          <div
+            data-testid="rule-debug-overlay"
+            className="pointer-events-none fixed left-2 bottom-2 z-50 max-w-sm rounded-xl border border-indigo-400/40 bg-black/85 p-2.5 font-mono text-[10px] text-indigo-200 shadow-xl"
+          >
+            <div className="font-extrabold text-white">RULE DEBUG</div>
+            <div>ruleId: {activeRuleId ?? 'none'}</div>
+            <div>explainerClipId: {activeRuleDef?.explainerClipId ?? 'none'}</div>
+            <div className="break-all text-emerald-300">seq: {typingState.sequence.join('')}</div>
+          </div>
+        )}
 
         {audioDebugEnabled && (
           <div

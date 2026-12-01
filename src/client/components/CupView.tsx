@@ -864,14 +864,38 @@ export function CupView({
         />
       )}
 
-      <ShareCardModal
-        open={shareOpen}
-        previewUrl={shareUrl}
-        statusMessage={shareStatus}
-        copying={copyingCard}
-        onCopyAgain={() => void handleShareChampCard()}
-        onClose={() => setShareOpen(false)}
-      />
+      {profile && (
+        <ShareCardModal
+          open={shareOpen}
+          previewUrl={shareUrl}
+          statusMessage={shareStatus}
+          copying={copyingCard}
+          imageSpec={{
+            resultKey: `cup-champ:${cup.dayKey}:${profile.userId}`,
+            badge: '🏆 Daily Cup Champion',
+            headline: profile.sprintPbMs ? formatMs(profile.sprintPbMs) : 'CHAMPION',
+            subheadline: `u/${profile.username} won the Daily Cup`,
+            stats: [{ label: 'Cup Wins', value: String((profile.cupWins ?? 0) || 1) }],
+            shareText: `🏆 Won today's AtoZ Daily Cup (${cup.dayKey})!`,
+            subredditName,
+            richCardParams: {
+              variant: 'cup',
+              username: profile.username,
+              snoovatarUrl: profile.snoovatarUrl,
+              countryCode: profile.countryCode,
+              challengeName: 'Daily Cup Champion',
+              timeMs: profile.sprintPbMs,
+              streak: profile.streak,
+              cupWinsCount: (profile.cupWins ?? 0) || 1,
+              postNumber,
+              subredditName,
+              theme,
+            },
+          }}
+          onCopyAgain={() => void handleShareChampCard()}
+          onClose={() => setShareOpen(false)}
+        />
+      )}
     </div>
   );
 }

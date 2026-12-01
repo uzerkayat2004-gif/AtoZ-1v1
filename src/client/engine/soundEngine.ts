@@ -8,6 +8,8 @@ import {
   VOICE_DUCK_GAIN_MULTIPLIER,
   type CountdownSchedule,
 } from '../../shared/audioScheduler';
+import { getRuleById } from '../../shared/rules';
+import { getFriendTauntById } from '../../shared/taunts';
 import type { AudioProfile, GameSettings, TierName } from '../../shared/types';
 import {
   getDailyAnnouncerForDay,
@@ -20,6 +22,7 @@ export type { VoiceCategory };
 
 export type VoiceManifestEntry = {
   id?: string | undefined;
+  tauntId?: string | undefined;
   characterId?: VoiceCharacterId | undefined;
   characterName?: string | undefined;
   category: VoiceCategory;
@@ -37,6 +40,7 @@ export type ActiveVoiceCaption = {
   id: number;
   category: VoiceCategory;
   caption: string;
+  customNote?: string | undefined;
   characterName?: string | undefined;
   skippable?: boolean | undefined;
 };
@@ -48,6 +52,10 @@ export type ResultVoiceParams = {
   enteredTop5?: boolean | undefined;
   isNewPb?: boolean | undefined;
   wonDuel?: boolean | undefined;
+  wonTug?: boolean | undefined;
+  lostTug?: boolean | undefined;
+  wonSteal?: boolean | undefined;
+  lostSteal?: boolean | undefined;
   soloFailed?: boolean | undefined;
   lostToBot?: boolean | undefined;
   lostToHuman?: boolean | undefined;
@@ -92,6 +100,7 @@ const DEFAULT_MIX: AudioMixSettings = {
 };
 
 const RECENT_LINES_STORAGE_KEY = 'atoz:audio:recentLines';
+const MUTE_TRASH_TALK_STORAGE_KEY = 'atoz:muteTrashTalk';
 const RECENT_LINES_LIMIT = 5;
 
 const SFX_FILES: Record<string, string> = {
@@ -155,6 +164,10 @@ export function resolveResultVoicePriority(
   if (params.beatBoss) return { category: 'boss_win' };
   if (params.lostToBoss) return { category: 'boss_lose' };
   if (params.suddenDeathDied) return { category: 'roast_sudden_death' };
+  if (params.wonTug) return { category: 'hype_tug_win' };
+  if (params.lostTug) return { category: 'roast_tug_lose' };
+  if (params.wonSteal) return { category: 'hype_steal' };
+  if (params.lostSteal) return { category: 'roast_steal' };
   if (params.wonDuel) return { category: 'hype_win' };
   if (params.closeLoss) return { category: 'roast_close_loss' };
   if (params.soloFailed) return { category: 'roast_solo_fail' };
@@ -277,8 +290,28 @@ export class SoundEngine {
 
   setActiveDayKey(dayKey: string): void {
     const char = getDailyAnnouncerForDay(dayKey);
-    if (char.id !== 'aura9' && char.id !== 'gremlin') {
+    if (char.id !== 'aura9' && char.id !== 'gremlin' && char.id !== 'friend') {
       this.activeAnnouncerId = char.id;
+    }
+  }
+
+  getTrashTalkMuted(): boolean {
+    try {
+      return typeof window !== 'undefined' && window.localStorage
+        ? window.localStorage.getItem(MUTE_TRASH_TALK_STORAGE_KEY) === '1'
+        : false;
+    } catch {
+      return false;
+    }
+  }
+
+  setTrashTalkMuted(muted: boolean): void {
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem(MUTE_TRASH_TALK_STORAGE_KEY, muted ? '1' : '0');
+      }
+    } catch {
+      // ignore storage errors
     }
   }
 
@@ -410,7 +443,11 @@ export class SoundEngine {
     category: VoiceCategory,
     caption: string,
     holdMs = 2600,
-    meta?: { characterName?: string | undefined; skippable?: boolean | undefined }
+    meta?: {
+      characterName?: string | undefined;
+      skippable?: boolean | undefined;
+      customNote?: string | undefined;
+    }
   ): void {
     if (!this.mix.captionsEnabled) return;
     const seq = ++this.captionSeq;
@@ -418,6 +455,7 @@ export class SoundEngine {
       id: seq,
       category,
       caption,
+      ...(meta?.customNote ? { customNote: meta.customNote } : {}),
       ...(meta?.characterName ? { characterName: meta.characterName } : {}),
       ...(meta?.skippable ? { skippable: true } : {}),
     };
@@ -610,7 +648,12 @@ export class SoundEngine {
     const entries = await this.ensureVoiceManifestLoaded();
     const avail = entries.filter((e) => e.available);
     const hasCharacterTags = avail.some((e) => Boolean(e.characterId));
-    const priorityChars = new Set<VoiceCharacterId>([this.activeAnnouncerId, 'aura9', 'gremlin']);
+    const priorityChars = new Set<VoiceCharacterId>([
+      this.activeAnnouncerId,
+      'aura9',
+      'gremlin',
+      'friend',
+    ]);
 
     // Deduplicate audio sprite files and preload today's announcer + Boss + Gremlin immediately
     const uniqueFiles = new Map<string, boolean>();
@@ -1156,7 +1199,109 @@ export class SoundEngine {
   private resolveCharacterForCategory(category: VoiceCategory): VoiceCharacterId {
     if (category === 'boss_win' || category === 'boss_lose') return 'aura9';
     if (category.startsWith('gremlin_') || category === 'explain_troll_daily') return 'gremlin';
+    if (category.startsWith('friend_')) return 'friend';
     return this.activeAnnouncerId;
+  }
+
+  /**
+   * Section 7 strict runtime guard: plays ONLY the explainer clip registered for `ruleId`.
+   * If the ruleId is unknown or its exact clip is missing/unavailable, displays the rule text
+   * caption ONLY with NO voice — never plays another rule's clip.
+   */
+  async playRuleExplainer(
+    ruleId: string,
+    opts?: { skippable?: boolean | undefined }
+  ): Promise<VoicePlayOutcome> {
+    const rule = getRuleById(ruleId);
+    if (!rule) {
+      console.warn(`[voice] Unknown ruleId="${ruleId}" — refusing fallback clip.`);
+      return {
+        ok: false,
+        category: 'explain_solo_classic_sprint',
+        file: 'none',
+        error: 'unknown_rule_id',
+      };
+    }
+
+    const clipCategory = rule.explainerClipId as VoiceCategory;
+    const targetChar: VoiceCharacterId =
+      rule.voiceCharacter === 'gremlin' ? 'gremlin' : this.activeAnnouncerId;
+
+    const entries = await this.ensureVoiceManifestLoaded();
+    const exactMatch = entries.find(
+      (e) => e.category === clipCategory && e.characterId === targetChar && e.available
+    );
+    if (!exactMatch) {
+      // Runtime guard: show caption text only, ZERO voice, never play another rule's clip!
+      this.emitCaption(clipCategory, rule.explainerScript, 4200, {
+        skippable: opts?.skippable ?? true,
+      });
+      console.warn(
+        `[voice] Missing explainer clip for ruleId=${ruleId} clip=${clipCategory} char=${targetChar}; showing text caption only.`
+      );
+      return {
+        ok: false,
+        category: clipCategory,
+        file: 'none',
+        caption: rule.explainerScript,
+        error: 'missing_rule_explainer_clip',
+      };
+    }
+
+    return this.playVoiceLine(clipCategory, {
+      characterIdOverride: targetChar,
+      captionOverride: rule.explainerScript,
+      skippable: opts?.skippable ?? true,
+    });
+  }
+
+  /**
+   * Section 5: Plays a pre-generated Friend Trash Talk line from the `friend` sprite.
+   * Respects the opponent's one-tap "Mute trash talk" toggle in localStorage.
+   * Displays `u/{senderUsername} says: "{line}"` with optional text-only customNote underneath.
+   */
+  async playFriendTauntById(
+    tauntId: string,
+    senderUsername: string,
+    customNote?: string | null | undefined,
+    opts?: { bypassMute?: boolean | undefined }
+  ): Promise<VoicePlayOutcome> {
+    const taunt = getFriendTauntById(tauntId);
+    if (!taunt) {
+      return { ok: false, category: 'friend_intro', file: 'none', error: 'unknown_taunt_id' };
+    }
+    if (!opts?.bypassMute && this.getTrashTalkMuted()) {
+      return {
+        ok: false,
+        category: taunt.category,
+        file: 'none',
+        error: 'trash_talk_muted',
+      };
+    }
+
+    const caption = `u/${senderUsername} says: "${taunt.text}"`;
+    const note = customNote?.trim() || undefined;
+    return this.playVoiceLine(taunt.category, {
+      characterIdOverride: 'friend',
+      tauntIdOverride: taunt.id,
+      captionOverride: caption,
+      customNote: note,
+      skippable: true,
+    });
+  }
+
+  async previewFriendTauntById(tauntId: string): Promise<VoicePlayOutcome> {
+    this.unlockFromGesture();
+    const taunt = getFriendTauntById(tauntId);
+    if (!taunt) {
+      return { ok: false, category: 'friend_intro', file: 'none', error: 'unknown_taunt_id' };
+    }
+    return this.playVoiceLine(taunt.category, {
+      characterIdOverride: 'friend',
+      tauntIdOverride: taunt.id,
+      captionOverride: `"${taunt.text}"`,
+      skippable: true,
+    });
   }
 
   async playVoiceLine(
@@ -1165,6 +1310,8 @@ export class SoundEngine {
       promotedTier?: TierName | undefined;
       suppressCaption?: boolean | undefined;
       captionOverride?: string | undefined;
+      customNote?: string | undefined;
+      tauntIdOverride?: string | undefined;
       characterIdOverride?: VoiceCharacterId | undefined;
       skippable?: boolean | undefined;
     }
@@ -1194,11 +1341,17 @@ export class SoundEngine {
       return { ok: false, category, file: 'none', error: 'no_manifest_entries' };
     }
 
-    // Lock daily announcer (or dedicated Boss/Gremlin voice) when character metadata is present
+    // Lock daily announcer (or dedicated Boss/Gremlin/Friend voice) when character metadata is present
     const targetChar = opts?.characterIdOverride ?? this.resolveCharacterForCategory(category);
     const charPool = pool.filter((e) => e.characterId === targetChar);
     if (charPool.length > 0) {
       pool = charPool;
+    }
+    if (opts?.tauntIdOverride) {
+      const exactTaunt = pool.filter((e) => e.tauntId === opts.tauntIdOverride);
+      if (exactTaunt.length > 0) {
+        pool = exactTaunt;
+      }
     }
 
     const spokenPool = pool.filter((e) => e.available);
@@ -1359,6 +1512,7 @@ export class SoundEngine {
       this.emitCaption(category, captionText, decodedDurMs + 500, {
         characterName: pick.characterName,
         skippable,
+        customNote: opts?.customNote,
       });
     }
 

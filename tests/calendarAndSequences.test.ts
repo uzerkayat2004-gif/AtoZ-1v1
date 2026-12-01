@@ -49,40 +49,27 @@ describe('Seeded sequences and daily calendar math', () => {
     expect(r1).not.toEqual(r2);
   });
 
-  it('cycles 10 solo daily rules, 6 1v1 formats, and rotates Beat the Clock targets', () => {
+  it('cycles through all 16 solo daily rules, all 10 1v1 formats, and rotates Beat the Clock targets', () => {
     const baseMs = Date.UTC(2026, 10, 30);
-    const baseKey = getUtcDayKey(baseMs, null);
-    const baseNum = getDayNumber(baseKey);
-    const offsetToZeroSolo = (10 - (baseNum % 10)) % 10;
-    const offsetToZeroDuel = (6 - (baseNum % 6)) % 6;
+    const seenSolo = new Set<string>();
+    const seenDuel = new Set<string>();
+    const btcTargets = new Set<number | null>();
 
-    const soloKinds = Array.from({ length: 10 }, (_, idx) =>
-      getSoloChallengeForDay(getUtcDayKey(baseMs + (offsetToZeroSolo + idx) * 86_400_000, null))
-    );
-    expect(soloKinds[0]!.kind).toBe('beat-the-clock');
-    expect(soloKinds[1]!.kind).toBe('classic-sprint');
-    expect(soloKinds[2]!.kind).toBe('reverse');
-    expect(soloKinds[9]!.kind).toBe('triple-run');
-    expect(soloKinds[9]!.letterCount).toBe(78);
-    expect(new Set(soloKinds.map((s) => s.kind)).size).toBe(10);
+    for (let idx = 0; idx < 60; idx++) {
+      const dayKey = getUtcDayKey(baseMs + idx * 86_400_000, null);
+      const solo = getSoloChallengeForDay(dayKey);
+      const duel = getDuelChallengeForDay(dayKey);
+      seenSolo.add(solo.kind);
+      seenDuel.add(duel.kind);
+      if (solo.kind === 'beat-the-clock') {
+        btcTargets.add(solo.limitMs);
+      }
+    }
 
-    const duelKinds = Array.from({ length: 6 }, (_, idx) =>
-      getDuelChallengeForDay(getUtcDayKey(baseMs + (offsetToZeroDuel + idx) * 86_400_000, null))
-    );
-    expect(duelKinds[0]!.kind).toBe('random-letters');
-    expect(duelKinds[1]!.kind).toBe('mirror-duel');
-    expect(duelKinds[5]!.kind).toBe('first-to-3');
-    expect(duelKinds[5]!.seriesFormat).toBe(5);
-    expect(new Set(duelKinds.map((d) => d.kind)).size).toBe(6);
-
-    // Beat the Clock rotates targets [12000, 10000, 9000] across consecutive 10-day cycles
-    const targets = [0, 10, 20].map(
-      (delta) =>
-        getSoloChallengeForDay(
-          getUtcDayKey(baseMs + (offsetToZeroSolo + delta) * 86_400_000, null)
-        ).limitMs
-    );
-    expect(new Set(targets)).toEqual(new Set([12000, 10000, 9000]));
+    expect(seenSolo.size).toBe(16);
+    expect(seenDuel.size).toBe(10);
+    // Beat the Clock rotates targets [12000, 10000, 9000] across occurrences
+    expect(btcTargets).toEqual(new Set([12000, 10000, 9000]));
   });
 
   it('formats UTC dates and post titles deterministically', () => {

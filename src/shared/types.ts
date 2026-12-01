@@ -1,6 +1,6 @@
 export type SequenceMode = 'classic' | 'reverse' | 'shuffled';
 
-export type SeriesFormat = 1 | 3 | 5;
+export type SeriesFormat = 1 | 3 | 5 | 7;
 
 export type ChallengeMode =
   | 'solo-daily'
@@ -22,7 +22,13 @@ export type SoloDailyKind =
   | 'blind-after-5'
   | 'random-letters'
   | 'speed-ladder'
-  | 'triple-run';
+  | 'triple-run'
+  | 'alphabet-sandwich'
+  | 'skip-two'
+  | 'capitals-only'
+  | 'typo-tax'
+  | 'memory-flash'
+  | 'countdown-sprint';
 
 export type DuelDailyKind =
   | 'random-letters'
@@ -31,6 +37,10 @@ export type DuelDailyKind =
   | 'handicap'
   | 'relay'
   | 'first-to-3'
+  | 'tug-of-war'
+  | 'steal'
+  | 'pressure'
+  | 'bo7-mixed'
   | 'double-atoz'
   | 'reverse'
   | 'win-streak';
@@ -94,6 +104,8 @@ export type KeyLogEntry = readonly [number, number, boolean];
 
 export type SoloChallengeSpec = {
   index: number;
+  ruleId: string;
+  explainerClipId: string;
   kind: SoloDailyKind;
   name: string;
   description: string;
@@ -103,10 +115,16 @@ export type SoloChallengeSpec = {
   limitMs: number;
   suddenDeath?: boolean | undefined;
   blindAfterIndex?: number | null | undefined;
+  requireShift?: boolean | undefined;
+  typoTaxMs?: number | undefined;
+  memoryFlashMs?: number | undefined;
+  countdownSprint?: boolean | undefined;
 };
 
 export type DuelChallengeSpec = {
   index: number;
+  ruleId: string;
+  explainerClipId: string;
   kind: DuelDailyKind;
   name: string;
   description: string;
@@ -119,6 +137,10 @@ export type DuelChallengeSpec = {
   mirrored?: boolean | undefined;
   suddenDeath?: boolean | undefined;
   handicapEnabled?: boolean | undefined;
+  tugOfWar?: boolean | undefined;
+  stealOnMistake?: boolean | undefined;
+  pressureShrink?: boolean | undefined;
+  mixedBo7?: boolean | undefined;
 };
 
 export type DailyMetadata = {
@@ -510,6 +532,8 @@ export type TwistId =
 
 export type TwistSpec = {
   id: TwistId;
+  ruleId: string;
+  explainerClipId: string;
   name: string;
   rule: string;
   limitMs: number;
@@ -547,6 +571,8 @@ export type TwistStatus = {
 
 export type TwistStartResponse = {
   raceId: string;
+  ruleId: string;
+  explainerClipId: string;
   dayKey: string;
   postNumber: number;
   twist: TwistSpec;
@@ -665,6 +691,8 @@ export type TrollStatus = {
 
 export type TrollStartResponse = {
   raceId: string;
+  ruleId: string;
+  explainerClipId: string;
   dayKey: string;
   postNumber: number;
   sequence: string[];
@@ -721,12 +749,40 @@ export type CustomChallengeRuleId =
   | 'mirror'
   | 'sudden-death';
 
-export type CustomChallengeLimit = 5 | 10 | 25 | null;
+export type CustomChallengeMode = 'ghost' | 'live';
+export type CustomChallengeDurationUnit = 'minutes' | 'hours' | 'days';
+export type CustomChallengeLimit = number | null;
 export type CustomChallengeDurationHours = 1 | 6 | 24;
 export type CustomChallengeJoinStatus = 'none' | 'pending' | 'approved' | 'declined';
 
+export type FriendTauntCategory = 'friend_intro' | 'friend_win' | 'friend_respect';
+
+export type FriendTauntOption = {
+  id: string;
+  category: FriendTauntCategory;
+  text: string;
+};
+
+export type FriendTauntConfig = {
+  introId?: string | null | undefined;
+  winId?: string | null | undefined;
+  customNote?: string | null | undefined;
+};
+
+export type UserRulePbGhost = {
+  userId: string;
+  username: string;
+  snoovatarUrl: string | null;
+  ruleId: string;
+  timeMs: number;
+  offsetsMs: number[];
+  updatedAt: number;
+};
+
 export type CustomChallengeRuleSpec = {
   id: CustomChallengeRuleId;
+  canonicalRuleId: string;
+  explainerClipId: string;
   label: string;
   description: string;
   clickOnly: boolean;
@@ -768,7 +824,10 @@ export type CustomChallenge = {
   hostUsername: string;
   hostSnoovatarUrl: string | null;
   hostCountryCode: string;
+  mode: CustomChallengeMode;
   ruleId: CustomChallengeRuleId;
+  canonicalRuleId: string;
+  explainerClipId: string;
   ruleLabel: string;
   ruleDescription: string;
   sequence: string[];
@@ -778,14 +837,19 @@ export type CustomChallenge = {
   blackoutImmediate: boolean;
   mirrored: boolean;
   playerLimit: CustomChallengeLimit;
-  durationHours: CustomChallengeDurationHours;
+  durationHours?: CustomChallengeDurationHours | undefined;
+  durationMs: number | null;
+  durationLabel?: string | undefined;
   approveJoiners: boolean;
   createdAt: number;
-  expiresAt: number;
-  status: 'awaiting-host' | 'open' | 'closed';
+  expiresAt: number | null;
+  status: 'awaiting-host' | 'open' | 'live-racing' | 'closed';
   hostTimeMs: number | null;
   hostGhost: GhostRun | null;
   hostLastActiveAt: number;
+  liveStartedAt?: number | null | undefined;
+  liveAutoFellBackToGhost?: boolean | undefined;
+  taunts?: FriendTauntConfig | undefined;
   participants: Record<string, CustomChallengeParticipant>;
   entries: CustomChallengeEntry[];
   liveInviteRoomByUser?: Record<string, string> | undefined;
@@ -795,16 +859,19 @@ export type CustomChallengeView = {
   challenge: Omit<CustomChallenge, 'entries'>;
   title: string;
   slotsLabel: string;
+  timeLeftLabel: string;
   joinedCount: number;
   isFull: boolean;
   isExpired: boolean;
   isClosed: boolean;
   hostOnline: boolean;
+  hostAbsentFallbackTriggered: boolean;
   viewerIsHost: boolean;
   viewerJoinStatus: CustomChallengeJoinStatus;
   viewerBestTimeMs: number | null;
   viewerLiveInviteRoomCode: string | null;
   pendingParticipants: CustomChallengeParticipant[];
+  approvedParticipants: CustomChallengeParticipant[];
   standings: Array<CustomChallengeEntry & { rank: number }>;
   remainingDailyQuota: number;
 };
@@ -814,13 +881,7 @@ export type VoiceSessionState = {
   announcerName: string;
   announcerArchetype: string;
   welcomeSeen: boolean;
-  seenExplainersToday: {
-    solo: boolean;
-    '1v1': boolean;
-    twist: boolean;
-    troll: boolean;
-    cup: boolean;
-  };
+  seenExplainersToday: Record<string, boolean>;
 };
 
 export type InitPayload = {
@@ -860,6 +921,8 @@ export type RaceStartRequest = {
 
 export type RaceStartResponse = {
   raceId: string;
+  ruleId: string;
+  explainerClipId: string;
   mode: 'solo-daily' | 'sprint';
   dayKey: string;
   sequence: string[];
@@ -871,6 +934,10 @@ export type RaceStartResponse = {
   soloKind?: SoloDailyKind | undefined;
   suddenDeath?: boolean | undefined;
   blindAfterIndex?: number | null | undefined;
+  requireShift?: boolean | undefined;
+  typoTaxMs?: number | undefined;
+  memoryFlashMs?: number | undefined;
+  countdownSprint?: boolean | undefined;
   postNumber: number;
   ghosts: GhostRun[];
   pbOffsetsMs: number[] | null;
@@ -978,6 +1045,8 @@ export type EloChangeSummary = {
 
 export type MatchState = {
   matchId: string;
+  ruleId: string;
+  explainerClipId: string;
   dayKey: string;
   postNumber?: number | undefined;
   mode: MatchMode;
@@ -989,6 +1058,15 @@ export type MatchState = {
   runs: number;
   letterCount: number;
   roundLimitMs: number;
+  mirrored?: boolean | undefined;
+  suddenDeath?: boolean | undefined;
+  handicapEnabled?: boolean | undefined;
+  tugOfWar?: boolean | undefined;
+  stealOnMistake?: boolean | undefined;
+  pressureShrink?: boolean | undefined;
+  mixedBo7?: boolean | undefined;
+  taunts?: FriendTauntConfig | undefined;
+  opponentPbGhostMeta?: { username: string; timeMs: number } | undefined;
   status: 'ready-check' | 'countdown' | 'racing' | 'round-over' | 'finished' | 'cancelled';
   players: [QueueParticipant, QueueParticipant];
   playerIds: [string, string];
@@ -1037,6 +1115,7 @@ export type QueueStatusResponse = {
 export type FriendRoomCreateRequest = {
   sequenceMode: SequenceMode;
   seriesFormat: 3 | 5;
+  taunts?: FriendTauntConfig | undefined;
 };
 
 export type FriendRoom = {
@@ -1049,6 +1128,7 @@ export type FriendRoom = {
   expiresAt?: number | undefined;
   hostGhost?: GhostRun | undefined;
   guestGhost?: GhostRun | undefined;
+  taunts?: FriendTauntConfig | undefined;
 };
 
 export type RealtimeUserEvent =

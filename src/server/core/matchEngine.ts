@@ -39,6 +39,7 @@ import {
   updateFlairAfterDailyCompletion,
 } from './redditHelpers';
 import { buildInitialMatchState } from './matchmaking';
+import { extractOffsetsFromKeyLog } from '../../shared/ghosts';
 import {
   REDIS_KEYS,
   appendNormalizedRecentTime,
@@ -52,6 +53,7 @@ import {
   recordDuelDailyBoardEntry,
   recordFlaggedRun,
   recordProfileModePb,
+  saveUserRulePbGhostIfFaster,
   saveWinStreakProgress,
   updateRankedRatingAndRecord,
 } from './redisStore';
@@ -307,6 +309,7 @@ function advanceClockOnMatch(
     match.currentRound = nextRound;
     match.roundSeed = nextRoundSeed;
     match.sequence = nextSeq;
+    match.letterCount = nextSeq.length;
     match.submissions = {};
     match.lastProgressIndex = { [p0.userId]: 0, [p1.userId]: 0 };
     match.roundStartAt =
@@ -916,6 +919,27 @@ export async function submitMatchRoundFinish(params: {
 
   if (!validation.valid) {
     return { ok: false, error: `Rejected keyLog: ${validation.reason}` };
+  }
+
+  if (
+    validation.completed &&
+    validation.timeMs !== null &&
+    !validation.flaggedUnverified &&
+    peek.ruleId
+  ) {
+    const player = peek.players.find((p) => p.userId === params.userId);
+    const offsetsMs = extractOffsetsFromKeyLog(params.keyLog);
+    if (player && offsetsMs.length > 0) {
+      void saveUserRulePbGhostIfFaster({
+        userId: player.userId,
+        username: player.username,
+        snoovatarUrl: player.snoovatarUrl,
+        ruleId: peek.ruleId,
+        timeMs: validation.timeMs,
+        offsetsMs,
+        nowMs,
+      }).catch(() => undefined);
+    }
   }
 
   const out = await mutateMatchAtomic(params.matchId, (current, atomicNow) => {

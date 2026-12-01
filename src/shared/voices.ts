@@ -1,4 +1,5 @@
 import { getDayNumber } from './calendar';
+import { getRuleById } from './rules';
 import type { DuelDailyKind, SoloDailyKind, TwistId } from './types';
 
 export type VoiceCharacterId =
@@ -9,18 +10,19 @@ export type VoiceCharacterId =
   | 'koa'
   | 'sunny'
   | 'aura9'
-  | 'gremlin';
+  | 'gremlin'
+  | 'friend';
 
 export type DailyAnnouncerId = 'kai' | 'vex' | 'rex' | 'jade' | 'koa' | 'sunny';
 
-export type ExplainerChallengeKind = 'solo' | '1v1' | 'twist' | 'troll' | 'cup';
+export type ExplainerChallengeKind = 'solo' | '1v1' | 'twist' | 'troll' | 'cup' | 'custom';
 
 export type VoiceCharacterSpec = {
   id: VoiceCharacterId;
   name: string;
   gender: 'male' | 'female';
   archetype: string;
-  role: 'daily-announcer' | 'boss' | 'gremlin';
+  role: 'daily-announcer' | 'boss' | 'gremlin' | 'friend';
   model: string;
   tagline: string;
 };
@@ -98,6 +100,15 @@ export const VOICE_CHARACTERS: readonly VoiceCharacterSpec[] = [
     model: 'flux-wade-en',
     tagline: 'Master of Daily Troll pranks and keyboard chaos.',
   },
+  {
+    id: 'friend',
+    name: 'Rival Voice',
+    gender: 'male',
+    archetype: 'Trash-Talking Friend',
+    role: 'friend',
+    model: 'flux-cole-en',
+    tagline: 'Playful roasts and respect lines for Custom Challenges and Friend 1v1s.',
+  },
 ] as const;
 
 /**
@@ -170,25 +181,40 @@ export type VoiceCategory =
   | 'gremlin_lose'
   | 'cup_ceremony_winner'
   | 'cup_ceremony_close'
+  | 'hype_tug_win'
+  | 'roast_tug_lose'
+  | 'hype_steal'
+  | 'roast_steal'
+  | 'friend_intro'
+  | 'friend_win'
+  | 'friend_respect'
   | 'welcome_first_visit'
   | 'explain_solo_beat_the_clock'
   | 'explain_solo_classic_sprint'
+  | 'explain_solo_reverse'
   | 'explain_solo_every_other'
   | 'explain_solo_double_vowels'
   | 'explain_solo_no_mistakes'
   | 'explain_solo_blind_after_5'
-  | 'explain_solo_speed_ladder'
   | 'explain_solo_random_letters'
-  | 'explain_solo_reverse'
+  | 'explain_solo_speed_ladder'
   | 'explain_solo_triple_run'
+  | 'explain_solo_alphabet_sandwich'
+  | 'explain_solo_skip_two'
+  | 'explain_solo_capitals_only'
+  | 'explain_solo_typo_tax'
+  | 'explain_solo_memory_flash'
+  | 'explain_solo_countdown_sprint'
   | 'explain_duel_random_letters'
   | 'explain_duel_mirror'
   | 'explain_duel_sudden_death'
   | 'explain_duel_handicap'
+  | 'explain_duel_relay'
   | 'explain_duel_first_to_3'
-  | 'explain_duel_double_atoz'
-  | 'explain_duel_reverse'
-  | 'explain_duel_win_streak'
+  | 'explain_duel_tug_of_war'
+  | 'explain_duel_steal'
+  | 'explain_duel_pressure'
+  | 'explain_duel_bo7_mixed'
   | 'explain_duel_ranked'
   | 'explain_twist_reverse'
   | 'explain_twist_skip'
@@ -201,78 +227,33 @@ export type VoiceCategory =
   | 'explain_twist_shuffled_sprint'
   | 'explain_twist_half_reverse'
   | 'explain_troll_daily'
-  | 'explain_cup_daily';
+  | 'explain_cup_daily'
+  | 'explain_custom_classic'
+  | 'explain_custom_reverse'
+  | 'explain_custom_skip'
+  | 'explain_custom_vowel_free'
+  | 'explain_custom_blackout'
+  | 'explain_custom_mirror'
+  | 'explain_custom_sudden_death';
 
-export function resolveSoloExplainerCategory(kind: SoloDailyKind): VoiceCategory {
-  switch (kind) {
-    case 'beat-the-clock':
-      return 'explain_solo_beat_the_clock';
-    case 'classic-sprint':
-      return 'explain_solo_classic_sprint';
-    case 'every-other':
-      return 'explain_solo_every_other';
-    case 'double-vowels':
-      return 'explain_solo_double_vowels';
-    case 'no-mistakes':
-      return 'explain_solo_no_mistakes';
-    case 'blind-after-5':
-      return 'explain_solo_blind_after_5';
-    case 'speed-ladder':
-      return 'explain_solo_speed_ladder';
-    case 'random-letters':
-      return 'explain_solo_random_letters';
-    case 'reverse':
-      return 'explain_solo_reverse';
-    case 'triple-run':
-      return 'explain_solo_triple_run';
-  }
+/**
+ * Single source of truth: resolves the explainer clip ID strictly by canonical ruleId.
+ * Returns null if the ruleId is unknown — callers MUST NOT fall back to another rule's clip.
+ */
+export function resolveRuleExplainerClipId(ruleId: string): VoiceCategory | null {
+  const rule = getRuleById(ruleId);
+  return rule ? (rule.explainerClipId as VoiceCategory) : null;
 }
 
-export function resolveDuelExplainerCategory(kind: DuelDailyKind | 'ranked'): VoiceCategory {
-  switch (kind) {
-    case 'random-letters':
-      return 'explain_duel_random_letters';
-    case 'mirror-duel':
-      return 'explain_duel_mirror';
-    case 'sudden-death':
-      return 'explain_duel_sudden_death';
-    case 'handicap':
-      return 'explain_duel_handicap';
-    case 'relay':
-    case 'double-atoz':
-      return 'explain_duel_double_atoz';
-    case 'first-to-3':
-      return 'explain_duel_first_to_3';
-    case 'reverse':
-      return 'explain_duel_reverse';
-    case 'win-streak':
-      return 'explain_duel_win_streak';
-    case 'ranked':
-      return 'explain_duel_ranked';
-  }
+export function resolveSoloExplainerCategory(kind: SoloDailyKind): VoiceCategory | null {
+  return resolveRuleExplainerClipId(`solo:${kind}`);
 }
 
-export function resolveTwistExplainerCategory(twistId: TwistId): VoiceCategory {
-  switch (twistId) {
-    case 'reverse':
-      return 'explain_twist_reverse';
-    case 'skip':
-      return 'explain_twist_skip';
-    case 'sudden-death':
-      return 'explain_twist_sudden_death';
-    case 'vowel-free':
-      return 'explain_twist_vowel_free';
-    case 'blackout':
-      return 'explain_twist_blackout';
-    case 'mirror':
-      return 'explain_twist_mirror';
-    case 'double-vowels':
-      return 'explain_twist_double_vowels';
-    case 'blind-5':
-      return 'explain_twist_blind_5';
-    case 'shuffled-sprint':
-      return 'explain_twist_shuffled_sprint';
-    case 'half-reverse':
-      return 'explain_twist_half_reverse';
-  }
+export function resolveDuelExplainerCategory(kind: DuelDailyKind | 'ranked'): VoiceCategory | null {
+  if (kind === 'ranked') return resolveRuleExplainerClipId('duel:ranked');
+  return resolveRuleExplainerClipId(`duel:${kind}`);
+}
+
+export function resolveTwistExplainerCategory(twistId: TwistId): VoiceCategory | null {
+  return resolveRuleExplainerClipId(`twist:${twistId}`);
 }

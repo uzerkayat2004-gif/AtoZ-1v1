@@ -1,26 +1,32 @@
-import { useState, type MouseEvent } from 'react';
+import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import {
   ArrowLeft,
   Check,
   Clock,
   Copy,
+  Ghost,
+  Lock,
   Play,
+  Radio,
   RefreshCw,
   Share2,
   ShieldCheck,
   Swords,
   Trophy,
   Users,
+  VolumeX,
+  Volume2,
   X,
 } from 'lucide-react';
 import { canRunAsUser, showShareSheet, showToast } from '@devvit/web/client';
-import { formatCustomChallengeExpiryLabel } from '../../shared/customChallenge';
 import type { CustomChallengeView, PlayerProfile } from '../../shared/types';
 import { apiClient } from '../engine/apiClient';
 import { copyTextToClipboard } from '../engine/shareCard';
+import { soundEngine } from '../engine/soundEngine';
 import { formatLimitSeconds, formatMs } from '../engine/typingEngine';
 import { AvatarCircle } from './AvatarBadge';
 import { CountryFlag } from './CountryFlag';
+import { ResultImageActions } from './ResultImageActions';
 import { TopAudioControls } from './TopAudioControls';
 
 type CustomChallengeViewPanelProps = {
@@ -40,6 +46,7 @@ type CustomChallengeViewPanelProps = {
 
 export function CustomChallengeViewPanel({
   view,
+  profile,
   loggedIn,
   musicEnabled,
   onToggleMusic,
@@ -55,12 +62,35 @@ export function CustomChallengeViewPanel({
   const [busy, setBusy] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [trashMuted, setTrashMuted] = useState(() => soundEngine.getTrashTalkMuted());
+  const introPlayedForRef = useRef<string | null>(null);
 
   const shareUrl =
     challenge.postUrl ??
     (typeof window !== 'undefined'
       ? `${window.location.origin}${window.location.pathname}?challenge=${encodeURIComponent(challenge.id)}`
       : `?challenge=${challenge.id}`);
+
+  // Play host's Intro Taunt once when opponent opens the challenge
+  useEffect(() => {
+    if (view.viewerIsHost) return;
+    if (!challenge.taunts?.introId) return;
+    if (introPlayedForRef.current === challenge.id) return;
+    introPlayedForRef.current = challenge.id;
+    void soundEngine.playFriendTauntById(
+      challenge.taunts.introId,
+      challenge.hostUsername,
+      challenge.taunts.customNote
+    );
+  }, [challenge.hostUsername, challenge.id, challenge.taunts, view.viewerIsHost]);
+
+  const toggleTrashTalkMute = () => {
+    const next = !trashMuted;
+    setTrashMuted(next);
+    soundEngine.setTrashTalkMuted(next);
+    if (next) soundEngine.stopActiveVoice();
+    showToast(next ? 'Trash talk muted' : 'Trash talk unmuted');
+  };
 
   const handleRefresh = async () => {
     setBusy(true);
@@ -141,6 +171,32 @@ export function CustomChallengeViewPanel({
     }
   };
 
+  const handleCloseChallenge = async () => {
+    setBusy(true);
+    try {
+      const res = await apiClient.closeCustomChallenge(challenge.id);
+      onUpdateView(res.view);
+      showToast('Challenge closed.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to close challenge.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleStartLive = async () => {
+    setBusy(true);
+    try {
+      const res = await apiClient.startLiveCustomChallenge(challenge.id);
+      onUpdateView(res.view);
+      showToast({ appearance: 'success', text: 'Live race started!' });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to start live race.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleAskLiveDuel = async () => {
     if (!loggedIn) {
       onRequireLogin();
@@ -159,6 +215,8 @@ export function CustomChallengeViewPanel({
     }
   };
 
+  const isLiveMode = challenge.mode === 'live';
+
   return (
     <div className="mx-auto flex w-full max-w-2xl flex-col gap-4 p-3 sm:p-5">
       <div className="flex items-center justify-between gap-2">
@@ -168,6 +226,26 @@ export function CustomChallengeViewPanel({
         </button>
 
         <div className="flex items-center gap-1">
+          {!view.viewerIsHost && challenge.taunts && (
+            <button
+              type="button"
+              onClick={toggleTrashTalkMute}
+              className="btn btn-ghost btn-sm px-2 text-[11px] font-bold"
+              data-testid="mute-trash-talk-btn"
+            >
+              {trashMuted ? (
+                <>
+                  <VolumeX className="h-3.5 w-3.5 text-danger" />
+                  Trash Talk Muted
+                </>
+              ) : (
+                <>
+                  <Volume2 className="h-3.5 w-3.5 text-accent" />
+                  Mute trash talk
+                </>
+              )}
+            </button>
+          )}
           <TopAudioControls
             musicEnabled={musicEnabled}
             onToggleMusic={onToggleMusic}
@@ -191,24 +269,36 @@ export function CustomChallengeViewPanel({
       <div className="glass-bezel" data-testid="custom-challenge-card">
         <div className="glass-chamber dot-matrix space-y-3 p-4 sm:p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-accent">
-              <Swords className="h-3.5 w-3.5" />
-              Custom Challenge · {challenge.ruleLabel}
-            </span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-accent">
+                <Swords className="h-3.5 w-3.5" />
+                {challenge.ruleLabel}
+              </span>
+              <span className="inline-flex items-center gap-1 rounded-full bg-black/6 px-2 py-0.5 font-mono text-[10px] font-bold text-ink-2 dark:bg-white/10">
+                {isLiveMode ? <Radio className="h-3 w-3 text-accent" /> : <Ghost className="h-3 w-3" />}
+                {isLiveMode ? 'Live Race' : 'Ghost Race'}
+              </span>
+            </div>
             <span
               className={`rounded-full px-2.5 py-0.5 font-mono text-[11px] font-extrabold ${
                 view.isClosed
                   ? 'bg-rose-500/15 text-danger'
-                  : 'bg-emerald-500/15 text-win'
+                  : challenge.status === 'live-racing'
+                    ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
+                    : 'bg-emerald-500/15 text-win'
               }`}
             >
               {view.isExpired
                 ? 'Expired'
                 : view.isFull
                   ? 'Full'
-                  : challenge.status === 'awaiting-host'
-                    ? 'Host Setting Time'
-                    : 'Open'}
+                  : view.isClosed
+                    ? 'Closed'
+                    : challenge.status === 'live-racing'
+                      ? 'Live Now'
+                      : challenge.status === 'awaiting-host'
+                        ? 'Host Setting Time'
+                        : 'Open'}
             </span>
           </div>
 
@@ -217,26 +307,86 @@ export function CustomChallengeViewPanel({
             {challenge.ruleDescription} · {formatLimitSeconds(challenge.limitMs)} limit
           </p>
 
+          {view.hostAbsentFallbackTriggered && (
+            <div className="rounded-xl border border-amber-400/35 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-700 dark:text-amber-300">
+              {challenge.hostGhost
+                ? 'Host stepped away for 5m — switched to Ghost challenge so you can race their ghost anytime.'
+                : 'Host stepped away for 5m with no ghost saved — this challenge has closed.'}
+            </div>
+          )}
+
+          {!view.viewerIsHost && challenge.taunts?.customNote && (
+            <div
+              className="subtile rounded-xl px-3 py-2 text-xs font-semibold text-ink-2"
+              data-testid="challenge-custom-taunt-note"
+            >
+              <span className="font-extrabold text-accent">u/{challenge.hostUsername}:</span> &ldquo;
+              {challenge.taunts.customNote}&rdquo;
+            </div>
+          )}
+
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             <div className="subtile rounded-xl px-3 py-2">
-              <div className="text-[10px] font-bold uppercase text-ink-3">Target Time</div>
+              <div className="text-[10px] font-bold uppercase text-ink-3">
+                {challenge.hostTimeMs !== null
+                  ? `u/${challenge.hostUsername}'s Best`
+                  : 'Target Time'}
+              </div>
               <div className="font-mono text-base font-extrabold text-ink">
-                {challenge.hostTimeMs !== null ? formatMs(challenge.hostTimeMs) : 'Pending'}
+                {challenge.hostTimeMs !== null
+                  ? formatMs(challenge.hostTimeMs)
+                  : isLiveMode
+                    ? 'Live Lobby'
+                    : 'Pending'}
               </div>
             </div>
             <div className="subtile rounded-xl px-3 py-2">
               <div className="text-[10px] font-bold uppercase text-ink-3">Players</div>
-              <div className="font-mono text-base font-extrabold text-ink">
-                {view.slotsLabel}
-              </div>
+              <div className="font-mono text-base font-extrabold text-ink">{view.slotsLabel}</div>
             </div>
             <div className="subtile rounded-xl px-3 py-2">
-              <div className="text-[10px] font-bold uppercase text-ink-3">Closes</div>
-              <div className="font-mono text-[11px] font-bold text-ink">
-                {formatCustomChallengeExpiryLabel(challenge.expiresAt)}
+              <div className="text-[10px] font-bold uppercase text-ink-3">Time Left</div>
+              <div
+                className="font-mono text-[11px] font-bold text-ink"
+                data-testid="custom-time-left-label"
+              >
+                {view.timeLeftLabel}
               </div>
             </div>
           </div>
+
+          {/* Live Mode Lobby Roster */}
+          {isLiveMode && (
+            <div className="subtile space-y-2 rounded-xl p-3" data-testid="custom-live-lobby">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-accent">
+                  <Radio className="h-3.5 w-3.5" />
+                  Live Lobby ({view.approvedParticipants.length})
+                </span>
+                <span className="font-mono text-[10px] font-semibold text-ink-3">
+                  {challenge.status === 'live-racing'
+                    ? 'Race is LIVE!'
+                    : view.hostOnline
+                      ? 'Host online · Ready to start'
+                      : '5m away fallback active'}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {view.approvedParticipants.map((p) => (
+                  <span
+                    key={p.userId}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-black/6 px-2.5 py-1 text-xs font-bold text-ink dark:bg-white/10"
+                  >
+                    <AvatarCircle username={p.username} snoovatarUrl={p.snoovatarUrl} size="xs" />
+                    <span>u/{p.username}</span>
+                    {p.userId === challenge.hostUserId && (
+                      <span className="font-mono text-[9px] font-extrabold text-accent">HOST</span>
+                    )}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Action Row */}
           <div className="flex flex-wrap gap-2 pt-1">
@@ -250,6 +400,18 @@ export function CustomChallengeViewPanel({
                   >
                     <Play className="h-4 w-4 fill-current" />
                     Set Your Time First
+                  </button>
+                )}
+                {isLiveMode && challenge.status === 'open' && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleStartLive()}
+                    className="btn btn-primary flex-1"
+                    data-testid="custom-host-start-live-btn"
+                  >
+                    <Play className="h-4 w-4 fill-current" />
+                    Start Live Race
                   </button>
                 )}
                 {challenge.status !== 'awaiting-host' && !challenge.postId && (
@@ -292,6 +454,18 @@ export function CustomChallengeViewPanel({
                   <Share2 className="h-4 w-4" />
                   Share
                 </button>
+                {challenge.status !== 'closed' && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleCloseChallenge()}
+                    className="btn btn-secondary text-danger"
+                    data-testid="close-challenge-btn"
+                  >
+                    <Lock className="h-3.5 w-3.5" />
+                    Close challenge
+                  </button>
+                )}
               </>
             ) : view.isClosed && view.viewerJoinStatus !== 'approved' ? (
               <div className="w-full rounded-xl bg-black/5 px-3 py-2 text-center text-xs font-bold text-ink-2 dark:bg-white/8">
@@ -324,17 +498,21 @@ export function CustomChallengeViewPanel({
               <>
                 <button
                   type="button"
-                  disabled={view.isExpired}
+                  disabled={view.isExpired || challenge.status === 'closed'}
                   onClick={() => onPlayRun(challenge.id, false)}
                   className="btn btn-primary flex-1"
                 >
                   <Play className="h-4 w-4 fill-current" />
                   {view.viewerBestTimeMs !== null
-                    ? `Race Ghost Again (PB ${formatMs(view.viewerBestTimeMs)})`
-                    : `Race u/${challenge.hostUsername}'s Ghost`}
+                    ? `Race Again (PB ${formatMs(view.viewerBestTimeMs)})`
+                    : isLiveMode && challenge.status === 'open'
+                      ? 'Wait in Lobby / Warm Up'
+                      : challenge.hostTimeMs !== null
+                        ? `Race u/${challenge.hostUsername}'s best: ${formatMs(challenge.hostTimeMs)}`
+                        : `Race u/${challenge.hostUsername}'s Challenge`}
                 </button>
 
-                {view.hostOnline && !view.isExpired && (
+                {view.hostOnline && !view.isExpired && challenge.status !== 'closed' && (
                   <button
                     type="button"
                     disabled={busy}
@@ -393,6 +571,42 @@ export function CustomChallengeViewPanel({
           </div>
         </div>
       )}
+
+      {/* Share Result Image Actions (Section 10) */}
+      <div className="card space-y-2.5 rounded-2xl p-4">
+        <div className="font-mono text-xs font-extrabold uppercase tracking-wider text-accent">
+          Share Challenge Card
+        </div>
+        <ResultImageActions
+          spec={{
+            resultKey: `custom-view:${challenge.id}:${view.viewerBestTimeMs ?? challenge.hostTimeMs ?? 0}`,
+            badge: `Custom · ${challenge.ruleLabel}`,
+            headline:
+              view.viewerBestTimeMs !== null
+                ? formatMs(view.viewerBestTimeMs)
+                : challenge.hostTimeMs !== null
+                  ? formatMs(challenge.hostTimeMs)
+                  : challenge.ruleLabel,
+            subheadline: view.title,
+            stats: [
+              {
+                label: 'Target',
+                value:
+                  challenge.hostTimeMs !== null ? formatMs(challenge.hostTimeMs) : 'Live Lobby',
+              },
+              {
+                label: 'Players',
+                value: view.slotsLabel,
+              },
+            ],
+            footerNote: profile ? `u/${profile.username}` : `Hosted by u/${challenge.hostUsername}`,
+            shareText: `${view.title}${
+              challenge.hostTimeMs !== null ? ` · Target ${formatMs(challenge.hostTimeMs)}` : ''
+            }`,
+            postUrl: shareUrl,
+          }}
+        />
+      </div>
 
       {/* Live Standings */}
       <div className="card space-y-2.5 rounded-2xl p-4" data-testid="custom-standings">

@@ -19,10 +19,12 @@ import {
 import { SoundEngine, resolveResultVoicePriority } from '../src/client/engine/soundEngine';
 
 describe('AtoZ v0.0.15 — 8-character voice pack, no-repeat, music toggle & timezones', () => {
-  it('defines 8 named characters (4 male, 4 female) and rotates 6 daily announcers', () => {
-    expect(VOICE_CHARACTERS).toHaveLength(8);
-    const males = VOICE_CHARACTERS.filter((c) => c.gender === 'male');
-    const females = VOICE_CHARACTERS.filter((c) => c.gender === 'female');
+  it('defines 8 core announcer/boss/gremlin voices plus dedicated friend trash-talk sprite (9 total)', () => {
+    expect(VOICE_CHARACTERS).toHaveLength(9);
+    const core = VOICE_CHARACTERS.filter((c) => c.role !== 'friend');
+    expect(core).toHaveLength(8);
+    const males = core.filter((c) => c.gender === 'male');
+    const females = core.filter((c) => c.gender === 'female');
     expect(males).toHaveLength(4);
     expect(females).toHaveLength(4);
     expect(DAILY_ANNOUNCER_IDS).toHaveLength(6);
@@ -35,7 +37,7 @@ describe('AtoZ v0.0.15 — 8-character voice pack, no-repeat, music toggle & tim
     expect(seenSixDays.size).toBe(6);
   });
 
-  it('ships normalized 8-character sprite pack with >= 8 lines per event and all explainers', () => {
+  it('ships normalized voice sprite pack with >= 8 lines per event, friend taunts, and all explainers', () => {
     const voiceRoot = path.resolve(process.cwd(), 'public', 'audio', 'voice');
     const manifestPath = path.join(voiceRoot, 'manifest.json');
     expect(fs.existsSync(manifestPath)).toBe(true);
@@ -56,7 +58,7 @@ describe('AtoZ v0.0.15 — 8-character voice pack, no-repeat, music toggle & tim
     };
 
     expect(manifest.provider).toBe('deepgram-flux-tts-v2');
-    expect(manifest.cast).toHaveLength(8);
+    expect(manifest.cast).toHaveLength(9);
     for (const c of manifest.cast) {
       const mp3Abs = path.resolve(process.cwd(), 'public', c.file);
       expect(fs.existsSync(mp3Abs)).toBe(true);
@@ -112,9 +114,10 @@ describe('AtoZ v0.0.15 — 8-character voice pack, no-repeat, music toggle & tim
       )
     ).toBe(true);
 
-    // Every challenge rule maps to an available explainer
+    // Every active challenge rule maps to an available explainer
     expect(resolveSoloExplainerCategory('beat-the-clock')).toBe('explain_solo_beat_the_clock');
-    expect(resolveDuelExplainerCategory('win-streak')).toBe('explain_duel_win_streak');
+    expect(resolveDuelExplainerCategory('relay')).toBe('explain_duel_relay');
+    expect(resolveDuelExplainerCategory('tug-of-war')).toBe('explain_duel_tug_of_war');
     expect(resolveTwistExplainerCategory('sudden-death')).toBe('explain_twist_sudden_death');
   });
 

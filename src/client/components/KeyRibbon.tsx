@@ -22,6 +22,10 @@ type KeyRibbonProps = {
   stunRemainingRatio?: number | undefined;
   mirrored?: boolean | undefined;
   blackout?: boolean | undefined;
+  hideActiveHighlight?: boolean | undefined;
+  requireShift?: boolean | undefined;
+  shiftActive?: boolean | undefined;
+  onToggleShift?: (() => void) | undefined;
   customRows?: string[][] | undefined;
   onLetterPress?: ((letter: string) => void) | undefined;
 };
@@ -38,6 +42,7 @@ function PhoneQwertyKeyboard({
   shakeKey,
   mirrored = false,
   blackout = false,
+  hideActiveHighlight = false,
   customRows,
   onLetterPress,
 }: {
@@ -52,6 +57,7 @@ function PhoneQwertyKeyboard({
   shakeKey: number;
   mirrored?: boolean | undefined;
   blackout?: boolean | undefined;
+  hideActiveHighlight?: boolean | undefined;
   customRows?: string[][] | undefined;
   onLetterPress?: ((letter: string) => void) | undefined;
 }) {
@@ -86,13 +92,14 @@ function PhoneQwertyKeyboard({
             }}
           >
             {row.map((letter) => {
+              const suppressHints = blackout || hideActiveHighlight;
               const rawVisualState = keyStates.get(letter) ?? 'idle';
               const isWrong = rawVisualState === 'wrong';
               const isJustHit = rawVisualState === 'just-hit';
-              const isTarget = !blackout && rawVisualState === 'active';
-              const isDone = !blackout && rawVisualState === 'done';
+              const isTarget = !suppressHints && rawVisualState === 'active';
+              const isDone = !suppressHints && rawVisualState === 'done';
               const visualState =
-                blackout && !isWrong && !isJustHit ? 'idle' : rawVisualState;
+                suppressHints && !isWrong && !isJustHit ? 'idle' : rawVisualState;
 
               let cls = 'phone-key';
               if (isWrong) cls = 'phone-key-wrong animate-key-shake';
@@ -153,6 +160,10 @@ export function KeyRibbon({
   stunRemainingRatio = 1,
   mirrored = false,
   blackout = false,
+  hideActiveHighlight = false,
+  requireShift = false,
+  shiftActive = false,
+  onToggleShift,
   customRows,
   onLetterPress,
 }: KeyRibbonProps) {
@@ -166,7 +177,9 @@ export function KeyRibbon({
       ? 'A → Z · QWERTY'
       : stunned
         ? 'WRONG KEY · 0.25s'
-        : `RUN ${slice.currentRun}/${slice.totalRuns} · [${sequence[cursor] ?? 'Z'}] · ${cursor}/${slice.total}`;
+        : hideActiveHighlight
+          ? `FROM MEMORY · ${cursor}/${slice.total}`
+          : `RUN ${slice.currentRun}/${slice.totalRuns} · [${sequence[cursor] ?? 'Z'}] · ${cursor}/${slice.total}`;
 
   return (
     <div
@@ -192,6 +205,28 @@ export function KeyRibbon({
         </span>
       </div>
 
+      {requireShift && onToggleShift && (
+        <div className="mx-auto flex w-full max-w-4xl items-center justify-between gap-2 px-1">
+          <span className="text-[11px] font-bold text-ink-2">
+            Capitals Only: hold Shift or lock CAPS below
+          </span>
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={onToggleShift}
+            aria-pressed={shiftActive}
+            data-testid="shift-lock-toggle"
+            className={`rounded-full px-3 py-1 font-mono text-[11px] font-extrabold transition ${
+              shiftActive
+                ? 'bg-accent text-white shadow-sm'
+                : 'border border-amber-400/50 bg-amber-500/12 text-amber-700 dark:text-amber-300'
+            }`}
+          >
+            {shiftActive ? '⇧ CAPS LOCK: ON' : '⇧ TAP TO LOCK CAPS'}
+          </button>
+        </div>
+      )}
+
       {/* Phone (<640px): full-width native-proportioned QWERTY keyboard */}
       <div className="sm:hidden">
         <PhoneQwertyKeyboard
@@ -206,6 +241,7 @@ export function KeyRibbon({
           shakeKey={shakeKey}
           mirrored={mirrored}
           blackout={blackout}
+          hideActiveHighlight={hideActiveHighlight}
           customRows={customRows}
           onLetterPress={onLetterPress}
         />
@@ -226,7 +262,10 @@ export function KeyRibbon({
           shakeKey={shakeKey}
           mirrored={mirrored}
           blackout={blackout}
+          hideActiveHighlight={hideActiveHighlight}
           customRows={customRows}
+          shiftActive={shiftActive}
+          onToggleShift={requireShift ? onToggleShift : undefined}
           spaceLabel={spaceLabel}
           onLetterPress={onLetterPress}
         />

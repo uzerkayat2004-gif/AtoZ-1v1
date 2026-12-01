@@ -5,7 +5,8 @@
   "license": "BSD-3-Clause",
   "type": "module",
   "scripts": {
-    "build": "vite build",
+    "build": "node scripts/verify-rule-clips.mjs && vite build",
+    "verify:clips": "node scripts/verify-rule-clips.mjs",
     "deploy": "npm run test:types && npm run lint && devvit upload",
     "dev": "devvit playtest",
     "launch": "npm run deploy && devvit publish",

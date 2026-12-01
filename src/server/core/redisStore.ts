@@ -24,6 +24,7 @@ import {
 import {
   computeTwistBossTargetMs,
   getTwistForDay,
+  getTwistSpecByRuleId,
 } from '../../shared/twists';
 import {
   computeGremlinTargetMs,
@@ -32,8 +33,13 @@ import {
   isTrollKeyboardDay,
   TROLL_LIMIT_MS,
 } from '../../shared/troll';
-import { getUtcDayKey } from '../../shared/calendar';
-import { getDailyAnnouncerForDay, type ExplainerChallengeKind } from '../../shared/voices';
+import {
+  getDuelChallengeForDay,
+  getSoloChallengeForDay,
+  getUtcDayKey,
+} from '../../shared/calendar';
+import type { LockedDailySchedule } from '../../shared/rules';
+import { getDailyAnnouncerForDay } from '../../shared/voices';
 import type {
   BoardTabId,
   DuelDailyStatus,
@@ -53,6 +59,7 @@ import type {
   TrollPrankSpec,
   TrollStatus,
   TwistStatus,
+  UserRulePbGhost,
   VoiceSessionState,
 } from '../../shared/types';
 
@@ -120,9 +127,12 @@ export const REDIS_KEYS = {
   ) => `share:${dayKey}:${kind}:${userId}`,
   flaggedIds: 'flagged:runs:ids',
   flaggedRun: (id: string) => `flagged:run:${id}`,
+  dailySchedule: (dayKey: string) => `schedule:${dayKey}`,
+  pbGhost: (userId: string, ruleId: string) => `pbghost:${userId}:${ruleId}`,
+  shareImageUrl: (resultKey: string) => `shareimg:${resultKey}`,
   voiceWelcomeSeen: (userId: string) => `voice:welcome:${userId}`,
-  voiceExplainerSeen: (dayKey: string, userId: string, mode: ExplainerChallengeKind) =>
-    `voice:explainer:${dayKey}:${userId}:${mode}`,
+  voiceExplainerSeen: (dayKey: string, userId: string, ruleId: string) =>
+    `voice:explainer:${dayKey}:${userId}:${ruleId}`,
 };
 
 export function createRandomId(prefix: string): string {
@@ -1554,11 +1564,17 @@ export async function fetchAllBoards(
 
 export type StoredRaceToken = {
   raceId: string;
+  ruleId: string;
+  explainerClipId: string;
   userId: string;
   mode: 'solo-daily' | 'sprint';
   soloKind?: SoloDailyKind | undefined;
   suddenDeath?: boolean | undefined;
   blindAfterIndex?: number | undefined;
+  requireShift?: boolean | undefined;
+  typoTaxMs?: number | undefined;
+  memoryFlashMs?: number | undefined;
+  countdownSprint?: boolean | undefined;
   dayKey: string;
   sequence: string[];
   serverStartAt: number | null;
@@ -1571,10 +1587,16 @@ export type StoredRaceToken = {
 
 export async function issueRaceToken(params: {
   userId: string;
+  ruleId: string;
+  explainerClipId: string;
   mode: 'solo-daily' | 'sprint';
   soloKind?: SoloDailyKind | undefined;
   suddenDeath?: boolean | undefined;
   blindAfterIndex?: number | undefined;
+  requireShift?: boolean | undefined;
+  typoTaxMs?: number | undefined;
+  memoryFlashMs?: number | undefined;
+  countdownSprint?: boolean | undefined;
   dayKey: string;
   sequence: string[];
   limitMs: number | null;
@@ -1596,11 +1618,17 @@ export async function issueRaceToken(params: {
   const raceId = createRandomId('race');
   const token: StoredRaceToken = {
     raceId,
+    ruleId: params.ruleId,
+    explainerClipId: params.explainerClipId,
     userId: params.userId,
     mode: params.mode,
     ...(params.soloKind ? { soloKind: params.soloKind } : {}),
     ...(params.suddenDeath ? { suddenDeath: true } : {}),
     ...(params.blindAfterIndex !== undefined ? { blindAfterIndex: params.blindAfterIndex } : {}),
+    ...(params.requireShift ? { requireShift: true } : {}),
+    ...(typeof params.typoTaxMs === 'number' ? { typoTaxMs: params.typoTaxMs } : {}),
+    ...(typeof params.memoryFlashMs === 'number' ? { memoryFlashMs: params.memoryFlashMs } : {}),
+    ...(params.countdownSprint ? { countdownSprint: true } : {}),
     dayKey: params.dayKey,
     sequence: params.sequence,
     serverStartAt: null,
@@ -1819,8 +1847,136 @@ export type StoredTwistToken = {
   used: boolean;
 };
 
-export async function getTwistBossTargetForDay(dayKey: string): Promise<number> {
+export async function getOrLockDailySchedule(dayKey: string): Promise<LockedDailySchedule> {
+  const key = REDIS_KEYS.dailySchedule(dayKey);
+  const existingRaw = await redis.get(key);
+  if (existingRaw) {
+    try {
+      const parsed = JSON.parse(existingRaw) as Partial<LockedDailySchedule>;
+      if (
+        parsed &&
+        typeof parsed.soloRuleId === 'string' &&
+        typeof parsed.duelRuleId === 'string' &&
+        typeof parsed.twistRuleId === 'string' &&
+        typeof parsed.trollRuleId === 'string'
+      ) {
+        return {
+          dayKey,
+          soloRuleId: parsed.soloRuleId,
+          duelRuleId: parsed.duelRuleId,
+          twistRuleId: parsed.twistRuleId,
+          trollRuleId: parsed.trollRuleId,
+          lockedAtMs: typeof parsed.lockedAtMs === 'number' ? parsed.lockedAtMs : Date.now(),
+        };
+      }
+    } catch {
+      // fall through and re-lock
+    }
+  }
+
+  const solo = getSoloChallengeForDay(dayKey);
+  const duel = getDuelChallengeForDay(dayKey);
   const twist = getTwistForDay(dayKey);
+  const locked: LockedDailySchedule = {
+    dayKey,
+    soloRuleId: solo.ruleId,
+    duelRuleId: duel.ruleId,
+    twistRuleId: twist.ruleId,
+    trollRuleId: 'troll:gremlin',
+    lockedAtMs: Date.now(),
+  };
+
+  await redis.set(key, JSON.stringify(locked), {
+    nx: true,
+    expiration: new Date(Date.now() + BOARD_CONFIG.dailyKeyTtlSec * 1000),
+  });
+
+  const confirmedRaw = await redis.get(key);
+  if (confirmedRaw) {
+    try {
+      const parsed = JSON.parse(confirmedRaw) as LockedDailySchedule;
+      if (parsed.soloRuleId && parsed.duelRuleId && parsed.twistRuleId) {
+        return parsed;
+      }
+    } catch {
+      // use local locked
+    }
+  }
+  return locked;
+}
+
+export async function getUserRulePbGhost(
+  userId: string,
+  ruleId: string
+): Promise<UserRulePbGhost | null> {
+  const raw = await redis.get(REDIS_KEYS.pbGhost(userId, ruleId));
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as UserRulePbGhost;
+    if (
+      parsed &&
+      typeof parsed.timeMs === 'number' &&
+      parsed.timeMs > 0 &&
+      Array.isArray(parsed.offsetsMs) &&
+      parsed.offsetsMs.length > 0
+    ) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function getUserRulePbGhosts(
+  userId: string,
+  ruleIds: readonly string[]
+): Promise<Record<string, UserRulePbGhost>> {
+  const unique = [...new Set(ruleIds.filter(Boolean))];
+  const entries = await Promise.all(
+    unique.map(async (ruleId) => [ruleId, await getUserRulePbGhost(userId, ruleId)] as const)
+  );
+  const out: Record<string, UserRulePbGhost> = {};
+  for (const [ruleId, ghost] of entries) {
+    if (ghost) out[ruleId] = ghost;
+  }
+  return out;
+}
+
+/**
+ * Stores one personal-best ghost per user per rule.
+ * Replaces the stored ghost ONLY if the new timeMs is strictly faster (or none exists yet).
+ */
+export async function saveUserRulePbGhostIfFaster(params: {
+  userId: string;
+  username: string;
+  snoovatarUrl: string | null;
+  ruleId: string;
+  timeMs: number;
+  offsetsMs: number[];
+  nowMs?: number | undefined;
+}): Promise<{ updated: boolean; ghost: UserRulePbGhost }> {
+  const roundedMs = Math.round(params.timeMs);
+  const existing = await getUserRulePbGhost(params.userId, params.ruleId);
+  if (existing && existing.timeMs <= roundedMs) {
+    return { updated: false, ghost: existing };
+  }
+  const next: UserRulePbGhost = {
+    userId: params.userId,
+    username: params.username,
+    snoovatarUrl: params.snoovatarUrl,
+    ruleId: params.ruleId,
+    timeMs: roundedMs,
+    offsetsMs: params.offsetsMs,
+    updatedAt: params.nowMs ?? Date.now(),
+  };
+  await redis.set(REDIS_KEYS.pbGhost(params.userId, params.ruleId), JSON.stringify(next));
+  return { updated: true, ghost: next };
+}
+
+export async function getTwistBossTargetForDay(dayKey: string): Promise<number> {
+  const schedule = await getOrLockDailySchedule(dayKey);
+  const twist = getTwistSpecByRuleId(schedule.twistRuleId);
   const raw = await redis.get(REDIS_KEYS.twistTimes(dayKey));
   if (!raw) return twist.defaultBossMs;
   try {
@@ -1835,7 +1991,8 @@ export async function getTwistStatus(
   userId: string | null,
   dayKey: string
 ): Promise<TwistStatus> {
-  const twist = getTwistForDay(dayKey);
+  const schedule = await getOrLockDailySchedule(dayKey);
+  const twist = getTwistSpecByRuleId(schedule.twistRuleId);
   const boss = pickBossForDay(dayKey);
   const [totalPlayers, beatenRaw, bossTargetMs, doneRaw, rankZero] = await Promise.all([
     redis.zCard(REDIS_KEYS.lbTwist(dayKey)),
@@ -2285,49 +2442,44 @@ export async function recordTrollDailyFinish(params: {
 
 export async function getVoiceSessionState(
   userId: string | null,
-  dayKey: string
+  dayKey: string,
+  ruleIds: readonly string[] = []
 ): Promise<VoiceSessionState> {
   const announcer = getDailyAnnouncerForDay(dayKey);
   const announcerId =
-    announcer.id === 'aura9' || announcer.id === 'gremlin' ? 'kai' : announcer.id;
+    announcer.id === 'aura9' || announcer.id === 'gremlin' || announcer.id === 'friend'
+      ? 'kai'
+      : announcer.id;
 
+  const uniqueRuleIds = [...new Set(ruleIds.filter(Boolean))];
   if (!userId) {
+    const seenExplainersToday: Record<string, boolean> = {};
+    for (const rid of uniqueRuleIds) seenExplainersToday[rid] = false;
     return {
       announcerId,
       announcerName: announcer.name,
       announcerArchetype: announcer.archetype,
       welcomeSeen: false,
-      seenExplainersToday: {
-        solo: false,
-        '1v1': false,
-        twist: false,
-        troll: false,
-        cup: false,
-      },
+      seenExplainersToday,
     };
   }
 
-  const [welcomeRaw, soloRaw, duelRaw, twistRaw, trollRaw, cupRaw] = await Promise.all([
+  const [welcomeRaw, ...seenRaws] = await Promise.all([
     redis.get(REDIS_KEYS.voiceWelcomeSeen(userId)),
-    redis.get(REDIS_KEYS.voiceExplainerSeen(dayKey, userId, 'solo')),
-    redis.get(REDIS_KEYS.voiceExplainerSeen(dayKey, userId, '1v1')),
-    redis.get(REDIS_KEYS.voiceExplainerSeen(dayKey, userId, 'twist')),
-    redis.get(REDIS_KEYS.voiceExplainerSeen(dayKey, userId, 'troll')),
-    redis.get(REDIS_KEYS.voiceExplainerSeen(dayKey, userId, 'cup')),
+    ...uniqueRuleIds.map((rid) => redis.get(REDIS_KEYS.voiceExplainerSeen(dayKey, userId, rid))),
   ]);
+
+  const seenExplainersToday: Record<string, boolean> = {};
+  uniqueRuleIds.forEach((rid, idx) => {
+    seenExplainersToday[rid] = Boolean(seenRaws[idx]);
+  });
 
   return {
     announcerId,
     announcerName: announcer.name,
     announcerArchetype: announcer.archetype,
     welcomeSeen: Boolean(welcomeRaw),
-    seenExplainersToday: {
-      solo: Boolean(soloRaw),
-      '1v1': Boolean(duelRaw),
-      twist: Boolean(twistRaw),
-      troll: Boolean(trollRaw),
-      cup: Boolean(cupRaw),
-    },
+    seenExplainersToday,
   };
 }
 
@@ -2338,9 +2490,9 @@ export async function markVoiceWelcomeSeen(userId: string): Promise<void> {
 export async function markVoiceExplainerSeen(
   userId: string,
   dayKey: string,
-  mode: ExplainerChallengeKind
+  ruleId: string
 ): Promise<void> {
-  await redis.set(REDIS_KEYS.voiceExplainerSeen(dayKey, userId, mode), '1', {
+  await redis.set(REDIS_KEYS.voiceExplainerSeen(dayKey, userId, ruleId), '1', {
     expiration: new Date(Date.now() + BOARD_CONFIG.dailyKeyTtlSec * 1000),
   });
 }

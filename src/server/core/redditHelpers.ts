@@ -674,6 +674,15 @@ export async function awardCupChampionFlair(params: {
   return syncUserRankedAndCupFlair(params.userId);
 }
 
+export type UserCustomPostExecutor = (opts: {
+  subredditName: string;
+  title: string;
+  runAs: 'USER';
+  userGeneratedContent: { text: string };
+  postData: { customChallengeId: string };
+  textFallback: { text: string };
+}) => Promise<{ id: string; authorName?: string | undefined; delete?: (() => Promise<void>) | undefined }>;
+
 export async function submitUserOnlyCustomChallengePost(params: {
   challengeId: string;
   hostUsername: string;
@@ -681,17 +690,27 @@ export async function submitUserOnlyCustomChallengePost(params: {
   ruleDescription: string;
   hostTimeDisplay: string;
   allowRunAsUser: boolean;
-}): Promise<{ postedAs: 'USER' | 'LINK_FALLBACK'; postId: string | null; postUrl: string | null }> {
-  const subredditName = context.subredditName;
+  subredditNameOverride?: string | undefined;
+  executor?: UserCustomPostExecutor | undefined;
+}): Promise<{
+  postedAs: 'USER' | 'LINK_FALLBACK';
+  postId: string | null;
+  postUrl: string | null;
+  authorName: string | null;
+}> {
+  const subredditName = params.subredditNameOverride ?? context.subredditName;
   const title = `u/${params.hostUsername} challenges you: ${params.ruleLabel}`;
-  const fallbackBody = `${title} (${params.ruleDescription}) — Time to beat: ${params.hostTimeDisplay}.`;
+  const fallbackBody = `${title} (${params.ruleDescription}) — Target: ${params.hostTimeDisplay}.`;
 
   if (!subredditName || !params.allowRunAsUser) {
-    return { postedAs: 'LINK_FALLBACK', postId: null, postUrl: null };
+    return { postedAs: 'LINK_FALLBACK', postId: null, postUrl: null, authorName: null };
   }
 
+  const exec: UserCustomPostExecutor =
+    params.executor ?? ((opts) => reddit.submitCustomPost(opts));
+
   try {
-    const post = await reddit.submitCustomPost({
+    const post = await exec({
       subredditName,
       title,
       runAs: 'USER',
@@ -708,13 +727,13 @@ export async function submitUserOnlyCustomChallengePost(params: {
     const author = post.authorName?.trim();
     if (!author || author.toLowerCase() !== params.hostUsername.trim().toLowerCase()) {
       await post.delete?.().catch(() => undefined);
-      return { postedAs: 'LINK_FALLBACK', postId: null, postUrl: null };
+      return { postedAs: 'LINK_FALLBACK', postId: null, postUrl: null, authorName: null };
     }
     const cleanId = post.id.replace(/^t3_/, '');
     const postUrl = `https://www.reddit.com/r/${subredditName}/comments/${cleanId}/`;
-    return { postedAs: 'USER', postId: post.id, postUrl };
+    return { postedAs: 'USER', postId: post.id, postUrl, authorName: author };
   } catch (err) {
     console.warn('[customChallenge] User custom post unavailable; falling back to link:', err);
-    return { postedAs: 'LINK_FALLBACK', postId: null, postUrl: null };
+    return { postedAs: 'LINK_FALLBACK', postId: null, postUrl: null, authorName: null };
   }
 }

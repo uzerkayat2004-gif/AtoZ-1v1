@@ -19,7 +19,10 @@ type MechanicalKeyboard3DProps = {
   shakeKey: number;
   mirrored?: boolean | undefined;
   blackout?: boolean | undefined;
+  hideActiveHighlight?: boolean | undefined;
   customRows?: string[][] | undefined;
+  shiftActive?: boolean | undefined;
+  onToggleShift?: (() => void) | undefined;
   spaceLabel?: string | undefined;
   onLetterPress?: ((letter: string) => void) | undefined;
   onReset?: (() => void) | undefined;
@@ -41,7 +44,10 @@ export function MechanicalKeyboard3D({
   shakeKey,
   mirrored = false,
   blackout = false,
+  hideActiveHighlight = false,
   customRows,
+  shiftActive = false,
+  onToggleShift,
   spaceLabel = 'A → Z  CUSTOM MECHANICAL',
   onLetterPress,
   onReset,
@@ -62,9 +68,10 @@ export function MechanicalKeyboard3D({
     recentHitLetter,
   });
 
+  const suppressHints = blackout || hideActiveHighlight;
   const justHitLetter = cursor > 0 ? sequence[cursor - 1] : undefined;
   const rivalTargetLetter =
-    !blackout && running && active && rivalCursor !== undefined && rivalCursor < sequence.length
+    !suppressHints && running && active && rivalCursor !== undefined && rivalCursor < sequence.length
       ? sequence[rivalCursor]
       : undefined;
 
@@ -72,14 +79,14 @@ export function MechanicalKeyboard3D({
     const rawVisualState = keyStates.get(letter) ?? 'idle';
     const isWrong = rawVisualState === 'wrong';
     const isJustHitState = rawVisualState === 'just-hit';
-    const isTarget = !blackout && rawVisualState === 'active';
-    const isNext = !blackout && rawVisualState === 'next';
-    const isDone = !blackout && rawVisualState === 'done';
+    const isTarget = !suppressHints && rawVisualState === 'active';
+    const isNext = !suppressHints && rawVisualState === 'next';
+    const isDone = !suppressHints && rawVisualState === 'done';
     const isJustHit = (isJustHitState || letter === justHitLetter) && running;
     const isRivalTarget = letter === rivalTargetLetter && !isTarget;
     const isHoming = !blackout && (letter === 'F' || letter === 'J');
     const visualState =
-      blackout && rawVisualState !== 'wrong' && rawVisualState !== 'just-hit'
+      suppressHints && rawVisualState !== 'wrong' && rawVisualState !== 'just-hit'
         ? 'idle'
         : rawVisualState;
 
@@ -239,15 +246,48 @@ export function MechanicalKeyboard3D({
           </div>
 
           <div className="flex items-center gap-2">
-            <div className="mech-cap-mod flex h-12 w-20 shrink-0 select-none items-center justify-center font-mono text-[10px] font-bold">
-              SHIFT
-            </div>
+            {onToggleShift ? (
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={onToggleShift}
+                aria-pressed={shiftActive}
+                data-testid="desktop-shift-toggle"
+                className={`flex h-12 w-20 shrink-0 cursor-pointer items-center justify-center font-mono text-[10px] font-extrabold transition ${
+                  shiftActive
+                    ? 'mech-cap-active text-accent ring-2 ring-accent'
+                    : 'mech-cap-mod hover:brightness-105'
+                }`}
+              >
+                {shiftActive ? 'SHIFT ON' : 'SHIFT'}
+              </button>
+            ) : (
+              <div className="mech-cap-mod flex h-12 w-20 shrink-0 select-none items-center justify-center font-mono text-[10px] font-bold">
+                SHIFT
+              </div>
+            )}
             <div className="flex flex-1 items-center gap-2 px-1">
               {row3.map(renderAlphaCap)}
             </div>
-            <div className="mech-cap-mod flex h-12 w-22 shrink-0 select-none items-center justify-center font-mono text-[10px] font-bold">
-              SHIFT
-            </div>
+            {onToggleShift ? (
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={onToggleShift}
+                aria-pressed={shiftActive}
+                className={`flex h-12 w-22 shrink-0 cursor-pointer items-center justify-center font-mono text-[10px] font-extrabold transition ${
+                  shiftActive
+                    ? 'mech-cap-active text-accent ring-2 ring-accent'
+                    : 'mech-cap-mod hover:brightness-105'
+                }`}
+              >
+                {shiftActive ? 'SHIFT ON' : 'SHIFT'}
+              </button>
+            ) : (
+              <div className="mech-cap-mod flex h-12 w-22 shrink-0 select-none items-center justify-center font-mono text-[10px] font-bold">
+                SHIFT
+              </div>
+            )}
           </div>
 
           <div className="flex items-center gap-2">

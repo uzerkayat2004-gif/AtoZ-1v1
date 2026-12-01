@@ -1,15 +1,17 @@
 import { Hono } from 'hono';
-import { realtime, redis } from '@devvit/web/server';
+import { media, realtime, redis } from '@devvit/web/server';
 import { getUtcDayKey, getYesterdayDayKey, isValidDayKey } from '../../shared/calendar';
 import { ELO_CONFIG, getUserRealtimeChannel } from '../../shared/config';
 import {
   buildCustomChallengeView,
-  CUSTOM_CHALLENGE_DURATION_OPTIONS,
-  CUSTOM_CHALLENGE_LIMIT_OPTIONS,
+  CUSTOM_CHALLENGE_RULES,
   evaluateCustomChallengeKeyLog,
   getCustomChallengeRule,
+  validateCustomPlayerLimit,
+  validateCustomTimeOpen,
 } from '../../shared/customChallenge';
 import { ALPHABET } from '../../shared/sequences';
+import { sanitizeFriendTauntConfig } from '../../shared/taunts';
 import {
   GREMLIN_LINES,
   TROLL_LIMIT_MS,
@@ -22,9 +24,10 @@ import {
 import { formatMs } from '../../shared/typingEngine';
 import { validateKeyLog } from '../../shared/validation';
 import type {
-  CustomChallengeDurationHours,
-  CustomChallengeLimit,
+  CustomChallengeDurationUnit,
+  CustomChallengeMode,
   CustomChallengeRuleId,
+  FriendTauntConfig,
   KeyLogEntry,
   PlayerProfile,
   SequenceMode,
@@ -33,6 +36,7 @@ import type {
   TrollStartResponse,
 } from '../../shared/types';
 import {
+  closeCustomChallenge,
   consumeCustomChallengeRaceToken,
   createCustomChallenge,
   decideCustomChallengeParticipant,
@@ -44,6 +48,7 @@ import {
   recordCustomChallengerFinish,
   recordHostCustomFinish,
   saveCustomChallenge,
+  startLiveCustomChallenge,
 } from '../core/customChallengeStore';
 import {
   createFriendRoom,
@@ -62,6 +67,7 @@ import {
   getOrCreateProfile,
   getProfile,
   getTrollGremlinTargetForDay,
+  getUserRulePbGhosts,
   issueTrollRaceToken,
   markPlayerRacedToday,
   markVoiceExplainerSeen,
@@ -69,7 +75,6 @@ import {
   recordProfileModePb,
   recordTrollDailyFinish,
 } from '../core/redisStore';
-import type { ExplainerChallengeKind } from '../../shared/voices';
 
 export const v14Routes = new Hono();
 
@@ -99,6 +104,72 @@ function buildFallbackProfile(
     createdAt: nowMs,
   };
 }
+
+// ---------- Personal-Best Ghosts per Rule (v0.0.17) ----------
+
+v14Routes.get('/pb-ghosts', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) return c.json({ ghosts: {} }, 200);
+
+  const rawRuleIds = c.req.query('ruleIds');
+  const ruleIds = rawRuleIds
+    ? rawRuleIds
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : CUSTOM_CHALLENGE_RULES.map((r) => r.canonicalRuleId);
+
+  const ghosts = await getUserRulePbGhosts(player.userId, ruleIds);
+  c.header('Cache-Control', 'no-store, no-cache, must-revalidate');
+  return c.json({ ghosts }, 200);
+});
+
+// ---------- Share Image Hosted Upload Fallback (Section 10) ----------
+
+v14Routes.post('/share-image/upload', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) return c.json({ ok: false, reason: 'Log in required.' }, 401);
+
+  const body = await c.req
+    .json<{ resultKey?: string; dataUrl?: string }>()
+    .catch(() => ({ resultKey: undefined, dataUrl: undefined }));
+
+  const resultKey = (body.resultKey ?? '').replace(/[^a-zA-Z0-9:_-]/g, '').slice(0, 80);
+  const dataUrl = typeof body.dataUrl === 'string' ? body.dataUrl : '';
+  if (!resultKey || !dataUrl.startsWith('data:image/png;base64,')) {
+    return c.json({ ok: false, reason: 'Invalid PNG share image payload.' }, 400);
+  }
+  if (dataUrl.length > 3_500_000) {
+    return c.json({ ok: false, reason: 'Share image exceeds upload size limit.' }, 413);
+  }
+
+  const cacheKey = REDIS_KEYS.shareImageUrl(`${player.userId}:${resultKey}`);
+  const cachedUrl = await redis.get(cacheKey);
+  if (cachedUrl) {
+    return c.json({ ok: true, mediaUrl: cachedUrl, cached: true }, 200);
+  }
+
+  try {
+    const uploaded = await media.upload({
+      url: dataUrl,
+      type: 'image',
+    });
+    const mediaUrl = uploaded?.mediaUrl;
+    if (!mediaUrl) {
+      return c.json({ ok: false, reason: 'Hosted image upload returned no URL.' }, 200);
+    }
+    await redis.set(cacheKey, mediaUrl, {
+      expiration: new Date(Date.now() + 7 * 86400 * 1000),
+    });
+    return c.json({ ok: true, mediaUrl, cached: false }, 200);
+  } catch (err) {
+    console.warn('[share-image] Devvit media.upload unavailable; using long-press preview fallback:', err);
+    return c.json(
+      { ok: false, reason: 'Hosted image upload is not available in this Reddit runtime.' },
+      200
+    );
+  }
+});
 
 // ---------- Friend Room Ghost Fallback ----------
 
@@ -204,6 +275,8 @@ v14Routes.post('/troll/start', async (c) => {
 
   const payload: TrollStartResponse = {
     raceId: token.raceId,
+    ruleId: 'troll:gremlin',
+    explainerClipId: 'explain_troll_daily',
     dayKey,
     postNumber,
     sequence: token.sequence,
@@ -256,7 +329,9 @@ v14Routes.post('/troll/finish', async (c) => {
   const completed = validation.completed;
   const totalTimeMs = validation.totalTimeMs;
   const passed = Boolean(completed && totalTimeMs !== null && totalTimeMs <= token.limitMs);
-  const beatGremlin = Boolean(passed && totalTimeMs !== null && totalTimeMs <= token.gremlinTargetMs);
+  const beatGremlin = Boolean(
+    passed && totalTimeMs !== null && totalTimeMs <= token.gremlinTargetMs
+  );
 
   await markPlayerRacedToday(token.dayKey, player.userId);
 
@@ -290,7 +365,8 @@ v14Routes.post('/troll/finish', async (c) => {
     atMs: nowMs,
   });
 
-  const updatedProfile = (await getProfile(player.userId, nowMs)) ?? buildFallbackProfile(player, nowMs);
+  const updatedProfile =
+    (await getProfile(player.userId, nowMs)) ?? buildFallbackProfile(player, nowMs);
   const detourPrank = token.pranks.find((p) => p.kind === 'detour');
   const totalLetters = token.sequence.length + (detourPrank ? 1 : 0);
 
@@ -354,23 +430,44 @@ v14Routes.post('/custom/create', async (c) => {
   if (!player) return c.json({ error: 'Log in required to create a challenge.' }, 401);
 
   const body = await c.req.json<{
+    mode?: CustomChallengeMode;
     ruleId?: CustomChallengeRuleId;
-    playerLimit?: CustomChallengeLimit;
-    durationHours?: CustomChallengeDurationHours;
+    playerLimit?: number | string | null;
+    playerNoLimit?: boolean;
+    durationValue?: number | string | null;
+    durationUnit?: CustomChallengeDurationUnit;
+    durationNoLimit?: boolean;
+    durationHours?: number;
     approveJoiners?: boolean;
+    usePbGhost?: boolean;
+    skipGhost?: boolean;
+    taunts?: FriendTauntConfig;
   }>();
 
+  const mode: CustomChallengeMode = body.mode === 'live' ? 'live' : 'ghost';
   const rule = getCustomChallengeRule(body.ruleId ?? 'classic');
-  const limit: CustomChallengeLimit = CUSTOM_CHALLENGE_LIMIT_OPTIONS.includes(
-    body.playerLimit ?? null
-  )
-    ? (body.playerLimit ?? null)
-    : null;
-  const durationHours: CustomChallengeDurationHours = CUSTOM_CHALLENGE_DURATION_OPTIONS.includes(
-    body.durationHours ?? 24
-  )
-    ? (body.durationHours ?? 24)
-    : 24;
+
+  const noPlayerLimit = body.playerNoLimit ?? body.playerLimit === null;
+  const limitRes = validateCustomPlayerLimit(body.playerLimit, noPlayerLimit);
+  if (!limitRes.ok) {
+    return c.json({ error: limitRes.error }, 400);
+  }
+
+  const unit: CustomChallengeDurationUnit =
+    body.durationUnit === 'minutes' || body.durationUnit === 'days' ? body.durationUnit : 'hours';
+  const rawDurVal =
+    body.durationValue !== undefined ? body.durationValue : (body.durationHours ?? 24);
+  const noTimeLimit = Boolean(body.durationNoLimit || rawDurVal === null);
+  const timeRes = validateCustomTimeOpen(rawDurVal, unit, noTimeLimit);
+  if (!timeRes.ok) {
+    return c.json({ error: timeRes.error }, 400);
+  }
+
+  const tauntRes = sanitizeFriendTauntConfig(body.taunts);
+  if (!tauntRes.ok) {
+    return c.json({ error: tauntRes.error }, 400);
+  }
+
   const approveJoiners = Boolean(body.approveJoiners);
 
   const prof = await getOrCreateProfile({
@@ -383,10 +480,15 @@ v14Routes.post('/custom/create', async (c) => {
   const created = await createCustomChallenge({
     host: prof,
     dayKey,
+    mode,
     ruleId: rule.id,
-    playerLimit: limit,
-    durationHours,
+    playerLimit: limitRes.value,
+    durationMs: timeRes.value.durationMs,
+    durationLabel: timeRes.value.label,
     approveJoiners,
+    usePbGhost: Boolean(body.usePbGhost),
+    skipGhost: mode === 'live' && Boolean(body.skipGhost),
+    taunts: tauntRes.value,
   });
 
   if (!created.ok) {
@@ -399,6 +501,46 @@ v14Routes.post('/custom/create', async (c) => {
     remainingDailyQuota: created.remainingDailyQuota,
   });
   return c.json({ view, challengeId: created.challenge.id }, 200);
+});
+
+v14Routes.post('/custom/close', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) return c.json({ error: 'Log in required.' }, 401);
+  const body = await c.req.json<{ challengeId?: string }>();
+  if (!body.challengeId) return c.json({ error: 'Missing challengeId.' }, 400);
+
+  const res = await closeCustomChallenge({
+    challengeId: body.challengeId,
+    hostUserId: player.userId,
+  });
+  if (!res.ok) return c.json({ error: res.error }, 400);
+
+  const view = await getCustomChallengeView({
+    id: res.challenge.id,
+    viewerUserId: player.userId,
+    dayKey: getUtcDayKey(),
+  });
+  return c.json({ view }, 200);
+});
+
+v14Routes.post('/custom/live-start', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) return c.json({ error: 'Log in required.' }, 401);
+  const body = await c.req.json<{ challengeId?: string }>();
+  if (!body.challengeId) return c.json({ error: 'Missing challengeId.' }, 400);
+
+  const res = await startLiveCustomChallenge({
+    challengeId: body.challengeId,
+    hostUserId: player.userId,
+  });
+  if (!res.ok) return c.json({ error: res.error }, 400);
+
+  const view = await getCustomChallengeView({
+    id: res.challenge.id,
+    viewerUserId: player.userId,
+    dayKey: getUtcDayKey(),
+  });
+  return c.json({ view }, 200);
 });
 
 v14Routes.post('/custom/start', async (c) => {
@@ -417,7 +559,10 @@ v14Routes.post('/custom/start', async (c) => {
     if (challenge.status === 'awaiting-host') {
       return c.json({ error: 'Host must finish first to set the target time.' }, 400);
     }
-    if (nowMs >= challenge.expiresAt || challenge.status === 'closed') {
+    if (
+      (challenge.expiresAt !== null && nowMs >= challenge.expiresAt) ||
+      challenge.status === 'closed'
+    ) {
       return c.json({ error: 'This challenge is closed or expired.' }, 400);
     }
     const p = challenge.participants[player.userId];
@@ -438,7 +583,10 @@ v14Routes.post('/custom/start', async (c) => {
       raceId: token.raceId,
       challengeId: challenge.id,
       isHostSetup,
+      mode: challenge.mode,
       ruleId: challenge.ruleId,
+      canonicalRuleId: challenge.canonicalRuleId,
+      explainerClipId: challenge.explainerClipId,
       ruleLabel: challenge.ruleLabel,
       ruleDescription: challenge.ruleDescription,
       sequence: challenge.sequence,
@@ -448,7 +596,9 @@ v14Routes.post('/custom/start', async (c) => {
       blackoutImmediate: challenge.blackoutImmediate,
       mirrored: challenge.mirrored,
       hostUsername: challenge.hostUsername,
+      hostTimeMs: challenge.hostTimeMs,
       hostGhost: challenge.hostGhost,
+      taunts: challenge.taunts,
     },
     200
   );
@@ -575,7 +725,7 @@ v14Routes.post('/custom/publish-post', async (c) => {
   if (challenge.hostUserId !== player.userId) {
     return c.json({ error: 'Only the creator can publish this challenge post.' }, 403);
   }
-  if (challenge.hostTimeMs === null) {
+  if (challenge.hostTimeMs === null && challenge.mode !== 'live') {
     return c.json({ error: 'Finish your first run to set a target time first.' }, 400);
   }
 
@@ -590,6 +740,7 @@ v14Routes.post('/custom/publish-post', async (c) => {
         postedAs: 'USER' as const,
         postId: challenge.postId,
         postUrl: challenge.postUrl,
+        authorName: challenge.hostUsername,
         view: existingView,
       },
       200
@@ -601,17 +752,22 @@ v14Routes.post('/custom/publish-post', async (c) => {
     hostUsername: challenge.hostUsername,
     ruleLabel: challenge.ruleLabel,
     ruleDescription: challenge.ruleDescription,
-    hostTimeDisplay: formatMs(challenge.hostTimeMs),
+    hostTimeDisplay:
+      challenge.hostTimeMs !== null ? formatMs(challenge.hostTimeMs) : 'Live lobby race',
     allowRunAsUser: body.allowRunAsUser !== false,
   });
 
   if (published.postId) {
     challenge.postId = published.postId;
     challenge.postUrl = published.postUrl;
+    const expMs =
+      challenge.expiresAt !== null
+        ? challenge.expiresAt + 86400 * 1000
+        : Date.now() + 31 * 86400 * 1000;
     await Promise.all([
       saveCustomChallenge(challenge),
       redis.set(REDIS_KEYS.postCustomChallenge(published.postId), challenge.id, {
-        expiration: new Date(challenge.expiresAt + 86400 * 1000),
+        expiration: new Date(expMs),
       }),
     ]);
   }
@@ -627,6 +783,7 @@ v14Routes.post('/custom/publish-post', async (c) => {
       postedAs: published.postedAs,
       postId: published.postId,
       postUrl: published.postUrl,
+      authorName: published.authorName,
       view,
     },
     200
@@ -709,7 +866,6 @@ v14Routes.post('/custom/request-live', async (c) => {
     snoovatarUrl: player.snoovatarUrl,
   });
 
-  // Create a direct Friend Room hosted by the challenger with matching sequence mode
   const seqMode: SequenceMode = challenge.ruleId === 'reverse' ? 'reverse' : 'classic';
   const room = await createFriendRoom(
     {
@@ -722,7 +878,8 @@ v14Routes.post('/custom/request-live', async (c) => {
       recentTimes: prof.recentTimes,
     },
     seqMode,
-    3
+    3,
+    challenge.taunts
   );
 
   challenge.liveInviteRoomByUser = {
@@ -749,7 +906,7 @@ v14Routes.post('/custom/request-live', async (c) => {
   return c.json({ roomCode: room.code, view }, 200);
 });
 
-// ---------- Voice Welcome & Daily Explainer Persistence (v0.0.15) ----------
+// ---------- Voice Welcome & Rule Explainer Persistence (v0.0.17: keyed by ruleId) ----------
 
 v14Routes.post('/voice/welcome-seen', async (c) => {
   const player = await resolveCurrentRedditPlayer();
@@ -761,15 +918,18 @@ v14Routes.post('/voice/welcome-seen', async (c) => {
 v14Routes.post('/voice/explainer-seen', async (c) => {
   const player = await resolveCurrentRedditPlayer();
   if (!player) return c.json({ ok: true, persisted: false }, 200);
-  const body = await c.req.json<{ dayKey?: string; mode?: string }>().catch(() => ({
-    dayKey: undefined,
-    mode: undefined,
-  }));
+  const body = await c.req
+    .json<{ dayKey?: string; ruleId?: string; mode?: string }>()
+    .catch(() => ({
+      dayKey: undefined,
+      ruleId: undefined,
+      mode: undefined,
+    }));
   const dayKey = body.dayKey && isValidDayKey(body.dayKey) ? body.dayKey : getUtcDayKey();
-  const validModes: ExplainerChallengeKind[] = ['solo', '1v1', 'twist', 'troll', 'cup'];
-  if (!body.mode || !validModes.includes(body.mode as ExplainerChallengeKind)) {
-    return c.json({ error: 'Invalid explainer mode.' }, 400);
+  const key = (body.ruleId || body.mode || '').trim();
+  if (!key || key.length > 80) {
+    return c.json({ error: 'Invalid explainer ruleId.' }, 400);
   }
-  await markVoiceExplainerSeen(player.userId, dayKey, body.mode as ExplainerChallengeKind);
-  return c.json({ ok: true, persisted: true }, 200);
+  await markVoiceExplainerSeen(player.userId, dayKey, key);
+  return c.json({ ok: true, persisted: true, ruleId: key }, 200);
 });

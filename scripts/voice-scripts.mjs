@@ -1,7 +1,19 @@
 /**
- * AtoZ v0.0.15 — 8-Character Expressive Voice Cast Scripts (4 Male, 4 Female).
- * Every line is Reddit-safe, written for natural comedic delivery & distinct personality.
+ * AtoZ v0.0.17 — 9-Character Expressive Voice Cast Scripts (6 Daily Announcers + AURA-9 Boss + Gremlin + Friend Rival).
+ * ALL rule explainers are generated directly from src/shared/ruleDefinitions.json (single source of truth).
+ * ALL Friend Trash Talk lines are loaded directly from src/shared/friendTaunts.json.
  */
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const RULE_DEFINITIONS = JSON.parse(
+  fs.readFileSync(path.resolve(__dirname, '../src/shared/ruleDefinitions.json'), 'utf8')
+);
+const FRIEND_TAUNTS = JSON.parse(
+  fs.readFileSync(path.resolve(__dirname, '../src/shared/friendTaunts.json'), 'utf8')
+);
 
 export const CHARACTER_CONFIGS = [
   {
@@ -84,6 +96,16 @@ export const CHARACTER_CONFIGS = [
     speed: 1.05,
     dspFilter: 'asetrate=48000*1.15,aresample=48000,atempo=0.89',
   },
+  {
+    id: 'friend',
+    name: 'Rival Voice',
+    gender: 'male',
+    archetype: 'Trash-Talking Friend',
+    role: 'friend',
+    model: 'flux-cole-en',
+    speed: 1.0,
+    dspFilter: '',
+  },
 ];
 
 const SHARED_EXPLAINERS = {
@@ -95,245 +117,37 @@ const SHARED_EXPLAINERS = {
     koa: "Heyyy, welcome to AtoZ, friend! Super chill rules, super fast fingers: race A to Z solo, jump into live one-v-one duels, ride the Daily Twist, mess with the Gremlin, or cruise into the Daily Cup. Breathe easy and let it flow!",
     sunny: "Yay, welcome to AtoZ! We are so pumped you're here! Type A to Z as fast as you can in Daily Solo, live one-v-one duels, Daily Twist boss battles, Gremlin chaos mode, and the Daily Cup. You've totally got this!",
   },
-  explain_solo_beat_the_clock: {
-    kai: "Today's Solo is Beat the Clock! Type clean A to Z before that timer hits zero — first finish locks your rank, let's fly!",
-    vex: "Beat the Clock today. Just A to Z under the timer. Sounds easy until you panic on the letter P.",
-    rex: "Beat the Clock. Twenty-six letters. One unforgiving countdown. Finish before zero, and etch your name into today's board.",
-    jade: "Beat the Clock! Regular A to Z, just beat the timer — and no, the clock is not moving faster than usual, you're just slow!",
-    koa: "Beat the Clock today, nice and smooth. Cruise from A to Z before the timer runs out, and lock in your spot.",
-    sunny: "Today's Solo is Beat the Clock! Zip from A to Z before time runs out — I believe in those fast fingers!",
+  hype_tug_win: {
+    kai: "YOINK! You dragged them all the way across the tug line! Pure muscle!",
+    vex: "Look at that rope slide straight into your pocket. They had zero grip.",
+    rex: "The rope snapped in your favor! Total dominance in Tug of War!",
+    jade: "YES! Dragged 'em across the line! That's how you pull a rope!",
+    koa: "Smooth pull, friend! You hauled that tug bar all the way home!",
+    sunny: "Woohoo! What a pull! You owned that Tug of War from start to finish!",
   },
-  explain_solo_random_letters: {
-    kai: "Random Letters Solo! Same twenty-six letters, totally scrambled order — everyone gets today's exact shuffle, so lock in!",
-    vex: "Random Letters today. Someone dropped the alphabet on the floor, and now you have to type it in order. Have fun.",
-    rex: "Random Letters. Muscle memory cannot save you now. Every challenger faces the same scrambled gauntlet.",
-    jade: "Random Letters?! Great, throw out everything you know about the alphabet and hunt every key before the timer expires!",
-    koa: "Random Letters today! Same scrambled wave for everybody — keep your eyes up and surf right through it.",
-    sunny: "Today's Solo is Random Letters! Follow the highlighted letters in today's special shuffle — stay sharp, you got this!",
+  roast_tug_lose: {
+    kai: "Oof! They yanked the rope clean out of your hands! Shake it off!",
+    vex: "Well, you just got dragged across the arena. Might wanna hit the keyboard gym.",
+    rex: "The rope slipped away. Your rival pulled harder when it mattered most.",
+    jade: "Nooo! They yanked the whole bar away! That rope was totally greased!",
+    koa: "Whoa, rough tug there, dude! Catch your breath and pull back next round.",
+    sunny: "Aww, they pulled ahead on that Tug of War! You've totally got the rematch!",
   },
-  explain_solo_reverse: {
-    kai: "Reverse Solo! Start at Z and sprint all the way back to A — your brain is about to do backflips!",
-    vex: "Reverse mode. Type Z to A backward. Suddenly nobody remembers what comes before L. Good luck.",
-    rex: "Reverse. Begin at Z. Fight your way backward to A. Only true typists survive the rewind.",
-    jade: "Reverse alphabet! Z to A! Why is G suddenly impossible when you go backward?! Just beat the clock!",
-    koa: "Going backward today — Z all the way down to A. Take a chill breath and ride it in reverse!",
-    sunny: "Today's Solo is Reverse! Go from Z all the way back to A — tricky at first, super fun once you nail it!",
+  hype_steal: {
+    kai: "CLEAN STEAL! They choked and handed you free letters on a silver platter!",
+    vex: "Their typo, your free progress. Gotta love charity on the keyboard.",
+    rex: "Every mistake your rival made became your weapon. Victory stolen in style!",
+    jade: "HAHA! Thanks for the free letters! Clean typing always collects the tax!",
+    koa: "Nice steal, friend! Stay clean and let their typos do the paddling for you!",
+    sunny: "Awesome clean typing! You capitalized on every slip and stole the win!",
   },
-  explain_solo_triple_run: {
-    kai: "Triple Run! Type A to Z three whole times straight — seventy-eight letters, zero breaks, pure cardio for your fingers!",
-    vex: "Triple Run. Three full alphabets back to back. Seventy-eight letters. Hope you stretched, because your wrists are gonna complain.",
-    rex: "The Triple Run. Seventy-eight letters. Three consecutive laps from A to Z. Endurance decides the champion.",
-    jade: "Triple Run?! Seventy-eight letters without stopping?! Whoever invented this hates hands. Beat the timer anyway!",
-    koa: "Triple Run today — three smooth laps of A to Z back to back. Find your rhythm and coast to the finish!",
-    sunny: "It's Triple Run day! Three full A to Z laps in a row — pace yourself, keep smiling, and crush all seventy-eight letters!",
-  },
-  explain_duel_random_letters: {
-    kai: "One-v-one Random Letters! Best of three rounds, same scrambled alphabet for both of you — faster hands take the crown!",
-    vex: "Daily one-v-one: Random Letters, best of three. Both of you get the same cursed shuffle, so no excuses when you lose.",
-    rex: "Two rivals. One scrambled alphabet. Best of three rounds. First to two victories claims the duel.",
-    jade: "Random Letters one-v-one! Best of three! Same shuffle for both players, so if they beat you, it's definitely lag!",
-    koa: "One-v-one Random Letters, best of three! Same shuffled wave for both of you — just stay loose and out-type them.",
-    sunny: "Daily one-v-one is Random Letters! Best of three rounds with the exact same shuffle — go win two rounds, superstar!",
-  },
-  explain_duel_double_atoz: {
-    kai: "Double A to Z duel! Fifty-two letters per round, best of three — stay locked in all the way through lap two!",
-    vex: "Double A to Z one-v-one. Fifty-two letters a round, best of three. Plenty of time to choke on the second lap.",
-    rex: "Double A to Z. Two laps per round. Best of three. Stamina and speed collide head-to-head.",
-    jade: "Double A to Z best of three! Fifty-two letters every single round — don't celebrate after the first Z!",
-    koa: "Double A to Z duel today — two smooth laps each round, best of three. Keep your groove steady!",
-    sunny: "Double A to Z one-v-one! Type A to Z twice per round in a best of three — you've got the stamina for this!",
-  },
-  explain_duel_reverse: {
-    kai: "Reverse one-v-one! Z to A head-to-head, best of three — let's see whose brain short-circuits last!",
-    vex: "Reverse one-v-one, best of three. Racing backward from Z to A. May the least confused typist win.",
-    rex: "Reverse duel. Z to A. Best of three. Watch your rival's bar, and never look back.",
-    jade: "Reverse one-v-one! Z to A best of three! If you hit M instead of N, I am not hearing any excuses!",
-    koa: "Reverse one-v-one today — cruise backward from Z to A, best of three. Keep it mellow and fast!",
-    sunny: "Reverse one-v-one! Race from Z to A in a best of three — backward letters, forward momentum, let's go!",
-  },
-  explain_duel_win_streak: {
-    kai: "Win Streak one-v-one! Win three duels in a row — lose even once and you're right back to zero. High stakes!",
-    vex: "Win Streak today. Win three duels back to back. Lose one and your streak evaporates. No pressure at all.",
-    rex: "Three wins in a row. One defeat resets everything. Step into the arena and build an unbroken streak.",
-    jade: "Win Streak mode! Three wins straight, and one single loss wipes your progress! Totally fair, totally not stressful!",
-    koa: "Win Streak today! String together three chill wins in a row — drop one and you paddle back out.",
-    sunny: "It's Win Streak day! Win three one-v-one duels in a row to lock your score — one match at a time, you've got this!",
-  },
-  explain_duel_ranked: {
-    kai: "Ranked one-v-one! Classic A to Z, best of three, real Elo on the line — time to climb that ladder!",
-    vex: "Ranked one-v-one. Classic A to Z, best of three. Win for Elo, lose for emotional damage.",
-    rex: "Ranked Arena. Classic A to Z. Best of three rounds. Every millisecond shifts your place on the world ladder.",
-    jade: "Ranked one-v-one! Best of three for Elo! Win and you're a genius, lose and the matchmaking is clearly broken!",
-    koa: "Ranked one-v-one, classic A to Z, best of three. Ride the rhythm and stack up that Elo, dude.",
-    sunny: "Ranked one-v-one! Classic A to Z best of three — play your cleanest rounds and watch that Elo climb!",
-  },
-  explain_twist_reverse: {
-    kai: "Today's Twist is Reverse! Type Z to A backward and beat the Daily Boss ghost to snag that Boss badge!",
-    vex: "Daily Twist: Reverse. Z to A, plus a smug Boss ghost breathing down your neck. Try to outrun it.",
-    rex: "Today's Twist: Reverse. Race backward from Z to A and defeat the Daily Boss before the clock runs dry.",
-    jade: "Daily Twist is Reverse! Go Z to A and beat this ridiculously smug Boss — please shut them up for me!",
-    koa: "Daily Twist is Reverse today! Ride Z to A backward and beat the Boss ghost to the shore.",
-    sunny: "Today's Daily Twist is Reverse! Zip backward from Z to A and outpace the Boss — go grab that badge!",
-  },
-  explain_twist_skip: {
-    kai: "Today's Twist is Skip! Hit every second letter only — A, C, E, G all the way to Y — and smoke the Boss!",
-    vex: "Skip Twist today. Every second letter only: A, C, E, G. Your muscle memory is about to betray you hard.",
-    rex: "Today's Twist: Skip. Thirteen letters. Every second key only. Precision beats panic.",
-    jade: "Skip Twist! Only every second letter — A, C, E, G! Stop hitting B! Beat the Boss already!",
-    koa: "Skip Twist today! Hop every other letter — A, C, E, G to Y — super light, super fast, beat that Boss!",
-    sunny: "Today's Twist is Skip! Tap every second letter from A to Y — thirteen quick hops and you beat the Boss!",
-  },
-  explain_twist_sudden_death: {
-    kai: "Today's Sudden Death: one wrong key and you're dead. No pressure! Keep it spotless and beat the Boss!",
-    vex: "Today's Sudden Death: one wrong key and you're dead. No pressure. Literally zero room for fat fingers.",
-    rex: "Today's Sudden Death: one wrong key and you're dead. No pressure. Twenty-six flawless strikes, or instant defeat.",
-    jade: "Today's Sudden Death: one wrong key and you're dead. No pressure! One typo and boom, instant game over!",
-    koa: "Today's Sudden Death: one wrong key and you're dead. No pressure, dude — stay calm, stay clean, beat the Boss.",
-    sunny: "Today's Sudden Death: one wrong key and you're dead. No pressure! Take a deep breath and nail every single letter!",
-  },
-  explain_twist_vowel_free: {
-    kai: "Today's Twist is Vowel-Free! Skip A, E, I, O, U — consonants only, twenty-one letters straight past the Boss!",
-    vex: "Vowel-Free Twist. No A, E, I, O, or U allowed. Twenty-one consonants, and yes, you will accidentally press A first.",
-    rex: "Today's Twist: Vowel-Free. The vowels have been erased. Twenty-one consonants stand between you and victory.",
-    jade: "Vowel-Free Twist! Skip A, E, I, O, U! Start on B, not A — don't say I didn't warn you!",
-    koa: "Vowel-Free today — skip A, E, I, O, U and cruise straight through the consonants to beat the Boss!",
-    sunny: "Today's Twist is Vowel-Free! Skip A, E, I, O, and U — start on B and fly past the Boss!",
-  },
-  explain_twist_blackout: {
-    kai: "Blackout Twist! Click or tap only, and after three seconds the key letters vanish! Pure memory — go beat the Boss!",
-    vex: "Blackout Twist. Click or tap only, and the letters fade out after three seconds. Hope you memorized QWERTY.",
-    rex: "Today's Twist: Blackout. Click or tap only. In three seconds, the keyboard goes dark. Trust your memory.",
-    jade: "Blackout Twist?! Click only, and the letters disappear after three seconds?! Who designed this madness?! Beat the Boss!",
-    koa: "Blackout Twist today — click or tap only, and after three seconds the letters fade out. Trust the vibe and feel the keys!",
-    sunny: "Today's Twist is Blackout! Click or tap the keys — the letters fade after three seconds, so trust your memory and shine!",
-  },
-  explain_twist_mirror: {
-    kai: "Mirror Twist! Click or tap only, and the entire keyboard is flipped left to right! Brain melt incoming — beat that Boss!",
-    vex: "Mirror Twist. Click or tap only, with the whole keyboard flipped backward. Your eyes and hands are about to argue.",
-    rex: "Today's Twist: Mirror. Click or tap only. Every row is reversed left to right. Master the reflection to defeat the Boss.",
-    jade: "Mirror Twist! Click only and the whole keyboard is flipped backward! Everything is on the wrong side — beat the Boss anyway!",
-    koa: "Mirror Twist today — click or tap only, keyboard flipped left to right. Roll with the reflection and beat that Boss!",
-    sunny: "Today's Twist is Mirror! Click or tap the flipped keyboard left to right — tricky puzzle, awesome brag when you beat the Boss!",
-  },
-  explain_cup_daily: {
-    kai: "Daily Cup match time! Async tournament bracket — race your opponent's ghost live right now, win the series to advance!",
-    vex: "Daily Cup match. You're racing your opponent's ghost in an async bracket. Win the series, move on, lose and grab popcorn.",
-    rex: "The Daily Cup. Every round counts. Outrace your rival's ghost, claim the series, and march toward the Grand Final.",
-    jade: "Daily Cup! Beat your opponent's ghost in this series or you're eliminated! No pressure, don't choke!",
-    koa: "Daily Cup match! Just you versus your opponent's ghost — win the series to ride into the next round!",
-    sunny: "It's Daily Cup time! Race your opponent's ghost to win this series and advance through the bracket — go claim that trophy!",
-  },
-  explain_solo_classic_sprint: {
-    kai: "Classic A to Z Sprint today! Pure speed, twenty-six clean letters, zero gimmicks — let's fly!",
-    vex: "Classic A to Z. No tricks, no excuses. Just twenty-six letters and your questionable typing speed.",
-    rex: "Classic A to Z. The purest test of speed. Twenty-six letters stand between you and the podium.",
-    jade: "Classic A to Z! Standard alphabet, pure speed — don't choke on the easy one!",
-    koa: "Classic A to Z today — smooth, clean, pure flow from A all the way to Z.",
-    sunny: "Classic A to Z day! Pure speed, super clean, go set a sparkling time!",
-  },
-  explain_solo_every_other: {
-    kai: "Every Other Letter Solo! Skip straight through A, C, E, G to Y — thirteen letters, lightning fast!",
-    vex: "Every Other Letter. A, C, E, G, all the way to Y. Watch your muscle memory hit B immediately.",
-    rex: "Every Other Letter. Thirteen keys. Skip the even letters and fly straight to Y.",
-    jade: "Every Other Letter! A, C, E, G! Stop pressing B! Thirteen quick keys and you're done!",
-    koa: "Every Other Letter today — light hops from A to Y, skip every second key!",
-    sunny: "Every Other Letter Solo! Hop A, C, E, G to Y — thirteen snappy taps, you got this!",
-  },
-  explain_solo_double_vowels: {
-    kai: "Vowels Count Double! Every A, E, I, O, and U needs two taps — thirty-one letters, stay sharp!",
-    vex: "Vowels Count Double today. Double-tap A, E, I, O, and U. Easy until your brain forgets on U.",
-    rex: "Double Vowels. Strike every A, E, I, O, and U twice. Rhythm and focus win today.",
-    jade: "Vowels Count Double?! Tap A, E, I, O, and U twice! Don't skip the second tap!",
-    koa: "Double Vowels today — give A, E, I, O, and U a cool double tap as you cruise to Z!",
-    sunny: "Vowels Count Double! Tap A, E, I, O, and U twice — fun rhythm, go crush it!",
-  },
-  explain_solo_no_mistakes: {
-    kai: "Perfect Run Solo! Zero mistakes allowed — one wrong key ends the attempt immediately. Ice in your veins!",
-    vex: "Perfect Run. One wrong key and it's over. No stuns, no forgiveness. Try aiming.",
-    rex: "The Perfect Run. Twenty-six letters. Zero errors permitted. One slip ends everything.",
-    jade: "Perfect Run?! One single typo and it's instant game over?! Slow down one percent and nail it!",
-    koa: "Perfect Run today — zero mistakes allowed, dude. Stay calm, keep it glassy smooth!",
-    sunny: "Perfect Run Solo! Clean A to Z with zero typos — take a deep breath, you've got spotless hands!",
-  },
-  explain_solo_blind_after_5: {
-    kai: "Blind Mode Solo! After letter E, all the keycap letters vanish — pure muscle memory from F to Z!",
-    vex: "Blind Mode. You get five letters with labels, then the keyboard goes dark. Hope you actually know QWERTY.",
-    rex: "Blind Mode. After five letters, the keys fade to shadow. Trust your instincts.",
-    jade: "Blind Mode! After letter E, all the letters disappear off the keys! Don't panic!",
-    koa: "Blind Mode today — keys fade out after E, so just feel the keyboard and flow to Z!",
-    sunny: "Blind Mode Solo! After letter E the key labels hide — trust your muscle memory, you know this board!",
-  },
-  explain_solo_speed_ladder: {
-    kai: "Speed Ladder Solo! First sprint A to M, then immediately run full A to Z — thirty-nine letters, climb fast!",
-    vex: "Speed Ladder. A to M first, then full A to Z right after. Warm-up lap straight into the real sprint.",
-    rex: "The Speed Ladder. Conquer A through M, then ascend the full alphabet without pausing.",
-    jade: "Speed Ladder! A to M and then A to Z right after! Don't stop at M!",
-    koa: "Speed Ladder today — quick half-lap A to M, then ride the full A to Z wave!",
-    sunny: "Speed Ladder Solo! Zip A to M first, then cruise all the way A to Z — thirty-nine fun letters!",
-  },
-  explain_duel_mirror: {
-    kai: "Mirror Duel! Best of three one-v-one with the keyboard flipped left to right — pure brain-melt battle!",
-    vex: "Mirror Duel, best of three. Both of you type on a flipped keyboard. May the least dizzy player win.",
-    rex: "Mirror Duel. Best of three. Every key stands reversed. Conquer the reflection before your rival.",
-    jade: "Mirror Duel! Best of three with the keyboard backwards! Everything's on the wrong side — beat 'em anyway!",
-    koa: "Mirror Duel today — best of three on a flipped board. Roll with it and out-flow your rival!",
-    sunny: "Mirror Duel one-v-one! Best of three on the flipped keyboard — tricky, hilarious, go grab two rounds!",
-  },
-  explain_duel_sudden_death: {
-    kai: "Sudden Death Duel! Best of three — one wrong key costs you the entire round instantly!",
-    vex: "Sudden Death one-v-one. Best of three, and one typo hands your opponent the round. Don't flinch.",
-    rex: "Sudden Death Duel. Best of three rounds. A single misstep surrenders the round immediately.",
-    jade: "Sudden Death one-v-one! One mistake and you lose the round on the spot! Keep those fingers steady!",
-    koa: "Sudden Death Duel, best of three — clean hands take the round, one slip ends it. Breathe easy!",
-    sunny: "Sudden Death one-v-one! Best of three where clean accuracy wins every round — steady and sparkly!",
-  },
-  explain_duel_handicap: {
-    kai: "Handicap Duel! Best of three where underdogs get a slight head start — close finishes guaranteed!",
-    vex: "Handicap Duel, best of three. Underdogs get a tiny boost, favorites have zero excuses.",
-    rex: "Handicap Duel. Best of three. Every rival enters on even ground — pure clutch decides the winner.",
-    jade: "Handicap Duel! Best of three! No whining about Elo gaps, just win two rounds!",
-    koa: "Handicap Duel today — best of three keeping every match super tight and exciting!",
-    sunny: "Handicap Duel one-v-one! Best of three balanced for awesome close races — go win two rounds!",
-  },
-  explain_duel_first_to_3: {
-    kai: "First to Three Duel! Best of five marathon — first player to stack three round wins takes the match!",
-    vex: "First to Three. Best of five rounds. Plenty of room for a reverse sweep or a spectacular collapse.",
-    rex: "First to Three. A five-round epic. Three victories crown the undisputed winner.",
-    jade: "First to Three! Best of five! Long series, zero excuses — lock in and grab three rounds!",
-    koa: "First to Three today — best of five chill marathon. Stack three smooth rounds to win!",
-    sunny: "First to Three one-v-one! Best of five rounds — stay upbeat and grab three awesome round wins!",
-  },
-  explain_twist_double_vowels: {
-    kai: "Double Vowels Twist! Hit every vowel twice — A, E, I, O, U — and smoke today's Boss!",
-    vex: "Double Vowels Twist. Double-tap A, E, I, O, and U while racing a smug Boss. Don't miss a vowel.",
-    rex: "Today's Twist: Double Vowels. Strike every vowel twice and outpace the Daily Boss.",
-    jade: "Double Vowels Twist! Tap A, E, I, O, and U twice and shut this Boss up!",
-    koa: "Double Vowels Twist today — double-tap the vowels and surf right past the Boss!",
-    sunny: "Today's Twist is Double Vowels! Double-tap A, E, I, O, and U and zoom past the Boss!",
-  },
-  explain_twist_blind_5: {
-    kai: "Blindfold Twist! Click or tap only, and after letter E every key goes blank — beat the Boss from memory!",
-    vex: "Blindfold Twist. Click only, and the labels vanish after E. Time to find out if you actually know where K is.",
-    rex: "Today's Twist: Blindfold. Click or tap only. After five letters, the keys go dark. Defeat the Boss.",
-    jade: "Blindfold Twist?! Click only and the keys go blank after E?! Beat the Boss anyway!",
-    koa: "Blindfold Twist today — click or tap only, keys fade after E. Trust your memory and pass the Boss!",
-    sunny: "Today's Twist is Blindfold! Click or tap the keys — labels hide after E, trust your memory and shine!",
-  },
-  explain_twist_shuffled_sprint: {
-    kai: "Chaos Shuffle Twist! Today's alphabet is scrambled — follow the prompt fast and beat the Boss!",
-    vex: "Chaos Shuffle Twist. Completely scrambled alphabet plus a Boss ghost. Eyes on the target letter.",
-    rex: "Today's Twist: Chaos Shuffle. Twenty-six scrambled letters stand between you and the Boss.",
-    jade: "Chaos Shuffle Twist! Scrambled alphabet versus the Boss! Keep your eyes glued to the next key!",
-    koa: "Chaos Shuffle Twist today — scrambled wave from start to finish. Stay loose and beat the Boss!",
-    sunny: "Today's Twist is Chaos Shuffle! Follow each scrambled letter fast and grab that Boss badge!",
-  },
-  explain_twist_half_reverse: {
-    kai: "Split Flip Twist! Type A to M forward, then instantly flip backward Z down to N to beat the Boss!",
-    vex: "Split Flip Twist. Forward A to M, then suddenly backward Z to N. Your brain will hate the turn at M.",
-    rex: "Today's Twist: Split Flip. First half forward, second half reversed. Master the pivot and beat the Boss.",
-    jade: "Split Flip Twist! A to M forward, then Z to N backward! Don't freeze at the halfway flip!",
-    koa: "Split Flip Twist today — cruise A to M forward, then switch stance Z down to N!",
-    sunny: "Today's Twist is Split Flip! Forward A to M, then flip backward Z to N — super fun turn, beat that Boss!",
+  roast_steal: {
+    kai: "BRO STOP GIVING THEM FREE LETTERS! Every typo just fed your rival!",
+    vex: "You practically typed their alphabet for them with all those typos.",
+    rex: "Costly mistakes. Every slip handed momentum straight to your opponent.",
+    jade: "Stop gifting them free letters! Who invited your fingers to donate?!",
+    koa: "Careful on those slips, dude — every typo gave them a free boost!",
+    sunny: "Ooh, tough Steal round! Slow down one tiny beat and keep your letters safe!",
   },
   cup_ceremony_winner: {
     kai: "LADIES AND GENTLEMEN, WE HAVE A CHAMPION! You literally swept the Daily Cup! Hoist that gold trophy, absolute legend!",
@@ -1140,9 +954,6 @@ export const CHARACTER_BANKS = {
   },
 
   gremlin: {
-    explain_troll_daily: [
-      "Hehehe! Welcome to Daily Troll! Four or five secret pranks are hiding in your alphabet today — same mischief for everyone. Beat my time to steal the Gremlin Slayer badge!",
-    ],
     gremlin_intro: [
       "Hehehe! Welcome to Gremlin territory! Try not to blink!",
       "Hope you brought spare thumbs! Let's chaos-type, nerd!",
@@ -1238,13 +1049,35 @@ export function getAllCharacterScriptLines() {
     for (const [category, lines] of Object.entries(charBank)) {
       bank[category] = lines;
     }
+
     if (cfg.role === 'daily-announcer') {
       for (const [expCat, byChar] of Object.entries(SHARED_EXPLAINERS)) {
         if (byChar[cfg.id]) {
           bank[expCat] = [byChar[cfg.id]];
         }
       }
+      // Single source of truth: EVERY non-gremlin rule explainer comes verbatim from ruleDefinitions.json
+      for (const rule of RULE_DEFINITIONS) {
+        if (rule.voiceCharacter === 'gremlin') continue;
+        bank[rule.explainerClipId] = [rule.explainerScript];
+      }
     }
+
+    if (cfg.id === 'gremlin') {
+      for (const rule of RULE_DEFINITIONS) {
+        if (rule.voiceCharacter === 'gremlin') {
+          bank[rule.explainerClipId] = [rule.explainerScript];
+        }
+      }
+    }
+
+    if (cfg.id === 'friend') {
+      for (const taunt of FRIEND_TAUNTS) {
+        if (!bank[taunt.category]) bank[taunt.category] = [];
+        bank[taunt.category].push({ id: taunt.id, text: taunt.text });
+      }
+    }
+
     result[cfg.id] = bank;
   }
   return result;

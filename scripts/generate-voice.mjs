@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,6 +12,7 @@ const VOICE_ROOT = path.join(ROOT, 'public', 'audio', 'voice');
 const CAST_ROOT = path.join(VOICE_ROOT, 'cast');
 const CACHE_ROOT = path.join(os.tmpdir(), 'atoz-voice-cache-v15');
 const TRIMMED_CACHE_ROOT = path.join(os.tmpdir(), 'atoz-voice-cache-v16-trimmed');
+const V17_HASH_CACHE_ROOT = path.join(os.tmpdir(), 'atoz-voice-cache-v17-hashed');
 
 const SPRITE_SAMPLE_RATE = 24000;
 const PAD_MS = 160;
@@ -259,20 +261,43 @@ async function main() {
 
   const allScripts = getAllCharacterScriptLines();
   const tasks = [];
+  const HASHED_V17_CATEGORIES = new Set([
+    'hype_tug_win',
+    'roast_tug_lose',
+    'hype_steal',
+    'roast_steal',
+  ]);
   for (const cfg of CHARACTER_CONFIGS) {
     const bank = allScripts[cfg.id] || {};
     for (const [category, lines] of Object.entries(bank)) {
-      lines.forEach((caption, idx) => {
+      lines.forEach((rawLine, idx) => {
         const lineNum = idx + 1;
-        const id = `${cfg.id}:${category}:${lineNum}`;
-        const rawPcmPath = path.join(CACHE_ROOT, cfg.id, `${category}__${lineNum}.pcm`);
-        const pcmPath = path.join(TRIMMED_CACHE_ROOT, cfg.id, `${category}__${lineNum}.pcm`);
-        tasks.push({ cfg, category, lineNum, id, caption, rawPcmPath, pcmPath });
+        const caption = typeof rawLine === 'string' ? rawLine : rawLine.text;
+        const explicitId = typeof rawLine === 'string' ? null : rawLine.id;
+        const id = explicitId ? `${cfg.id}:${explicitId}` : `${cfg.id}:${category}:${lineNum}`;
+        const mustHash =
+          category.startsWith('explain_') ||
+          category.startsWith('friend_') ||
+          HASHED_V17_CATEGORIES.has(category);
+        const textHash = crypto
+          .createHash('sha1')
+          .update(`${cfg.model}|${cfg.speed}|${cfg.dspFilter}|${caption}`)
+          .digest('hex')
+          .slice(0, 12);
+        const rawPcmPath = mustHash
+          ? path.join(V17_HASH_CACHE_ROOT, 'raw', cfg.id, `${category}__${lineNum}__${textHash}.pcm`)
+          : path.join(CACHE_ROOT, cfg.id, `${category}__${lineNum}.pcm`);
+        const pcmPath = mustHash
+          ? path.join(V17_HASH_CACHE_ROOT, 'trim', cfg.id, `${category}__${lineNum}__${textHash}.pcm`)
+          : path.join(TRIMMED_CACHE_ROOT, cfg.id, `${category}__${lineNum}.pcm`);
+        tasks.push({ cfg, category, lineNum, id, explicitId, caption, rawPcmPath, pcmPath });
       });
     }
   }
 
-  console.log(`Total lines across 8 characters: ${tasks.length} (strict <= ${MAX_LEAD_SILENCE_MS}ms trim)`);
+  console.log(
+    `Total lines across ${CHARACTER_CONFIGS.length} characters: ${tasks.length} (strict <= ${MAX_LEAD_SILENCE_MS}ms trim)`
+  );
   let synthesized = 0;
   let cached = 0;
 
@@ -333,6 +358,7 @@ async function main() {
 
       manifestEntries.push({
         id: t.id,
+        ...(t.explicitId ? { tauntId: t.explicitId } : {}),
         characterId: cfg.id,
         characterName: cfg.name,
         category: t.category,

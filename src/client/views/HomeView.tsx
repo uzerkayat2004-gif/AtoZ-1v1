@@ -219,6 +219,10 @@ export function HomeView({
     if (tab === 'modes') setModesSub('grid');
   };
 
+  const ruleDebugEnabled =
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('ruledebug') === '1';
+
   return (
     <div className="relative z-10 flex min-h-dvh w-full overflow-x-hidden flex-col sm:h-dvh sm:flex-row sm:overflow-hidden">
       {/* Desktop / Wide Left Sidebar (>= 640px) */}
@@ -1484,6 +1488,22 @@ export function HomeView({
           );
         })}
       </nav>
+
+      {ruleDebugEnabled && (
+        <div
+          data-testid="rule-debug-overlay"
+          className="pointer-events-none fixed left-2 bottom-20 z-50 max-w-xs rounded-xl border border-indigo-400/40 bg-black/85 p-2.5 font-mono text-[10px] text-indigo-200 shadow-xl sm:bottom-2"
+        >
+          <div className="font-extrabold text-white">TODAY RULE DEBUG ({daily.dayKey})</div>
+          <div>solo: {daily.solo.ruleId ?? daily.solo.kind} → {daily.solo.explainerClipId ?? '?'}</div>
+          <div>1v1: {daily.duel.ruleId ?? daily.duel.kind} → {daily.duel.explainerClipId ?? '?'}</div>
+          <div>
+            twist: {twistStatus.twist.ruleId ?? twistStatus.twist.id} →{' '}
+            {twistStatus.twist.explainerClipId ?? '?'}
+          </div>
+          <div>troll: {'troll:gremlin'}</div>
+        </div>
+      )}
     </div>
   );
 }

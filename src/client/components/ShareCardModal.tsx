@@ -1,11 +1,14 @@
-import { Check, Copy, X } from 'lucide-react';
+import { X } from 'lucide-react';
+import { ResultImageActions } from './ResultImageActions';
+import type { ShareImageCardSpec } from '../utils/shareImage';
 
 type ShareCardModalProps = {
   open: boolean;
   previewUrl: string | null;
   statusMessage: string | null;
   copying?: boolean | undefined;
-  onCopyAgain: () => void;
+  imageSpec?: ShareImageCardSpec | null | undefined;
+  onCopyAgain?: () => void;
   onClose: () => void;
 };
 
@@ -13,8 +16,7 @@ export function ShareCardModal({
   open,
   previewUrl,
   statusMessage,
-  copying = false,
-  onCopyAgain,
+  imageSpec,
   onClose,
 }: ShareCardModalProps) {
   if (!open) return null;
@@ -26,11 +28,11 @@ export function ShareCardModal({
       aria-modal="true"
       aria-label="Share Card Preview"
     >
-      <div className="glass-bezel w-full max-w-sm">
+      <div className="glass-bezel max-h-[94dvh] w-full max-w-sm overflow-y-auto overflow-x-hidden">
         <div className="glass-chamber space-y-3 p-4 text-center">
           <div className="flex items-center justify-between gap-2">
             <span className="font-mono text-xs font-extrabold uppercase tracking-wider text-accent">
-              Story Share Card · 9:16
+              Result Card · 1080×1350
             </span>
             <button
               type="button"
@@ -46,39 +48,27 @@ export function ShareCardModal({
             <div className="flex justify-center">
               <img
                 src={previewUrl}
-                alt="AtoZ 1v1 vertical share card preview"
-                className="aspect-[9/16] max-h-[58dvh] w-auto rounded-2xl border border-line object-contain shadow-xl"
+                alt="AtoZ 1v1 1080x1350 result card preview"
+                className="aspect-[4/5] max-h-[54dvh] w-auto rounded-2xl border border-line object-contain shadow-xl"
               />
             </div>
           ) : (
-            <div className="subtile mx-auto flex aspect-[9/16] max-h-[58dvh] items-center justify-center rounded-2xl p-6 text-xs font-semibold text-ink-3">
-              Rendering 1080×1920 Story Card...
+            <div className="subtile mx-auto flex aspect-[4/5] max-h-[54dvh] items-center justify-center rounded-2xl p-6 text-xs font-semibold text-ink-3">
+              Rendering 1080×1350 Card...
             </div>
           )}
 
-          {statusMessage && (
+          {imageSpec && <ResultImageActions spec={imageSpec} compact />}
+
+          {!imageSpec && statusMessage && (
             <div className="rounded-xl bg-win/12 px-3 py-2 text-xs font-bold text-win">
-              <span className="inline-flex items-center gap-1.5">
-                <Check className="h-3.5 w-3.5 shrink-0" />
-                <span>{statusMessage}</span>
-              </span>
+              {statusMessage}
             </div>
           )}
 
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              disabled={copying}
-              onClick={onCopyAgain}
-              className="btn btn-primary btn-sm w-full"
-            >
-              <Copy className="h-3.5 w-3.5" />
-              {copying ? 'Copying...' : 'Copy Card'}
-            </button>
-            <button type="button" onClick={onClose} className="btn btn-secondary btn-sm w-full">
-              Close
-            </button>
-          </div>
+          <button type="button" onClick={onClose} className="btn btn-secondary btn-sm w-full">
+            Close
+          </button>
         </div>
       </div>
     </div>

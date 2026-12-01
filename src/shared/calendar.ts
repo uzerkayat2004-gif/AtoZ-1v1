@@ -1,13 +1,17 @@
+import { DEV_DAY_KEY_OVERRIDE, SOLO_DAILY_CONFIG } from './config';
 import {
-  DEV_DAY_KEY_OVERRIDE,
-  DUEL_DAILY_CONFIG,
-  GAME_CONFIG,
-  SOLO_DAILY_CONFIG,
-} from './config';
+  DUEL_RULES,
+  SOLO_RULES,
+  getRuleById,
+  pickNoRepeatRuleForDayNumber,
+  type LockedDailySchedule,
+  type RuleDefinition,
+} from './rules';
 import type {
   DailyMetadata,
   DuelChallengeSpec,
   DuelDailyKind,
+  SequenceMode,
   SoloChallengeSpec,
   SoloDailyKind,
 } from './types';
@@ -109,220 +113,96 @@ export function formatShortUtcDate(dayKey: string): string {
   return `${monthName} ${d.getUTCDate()}`;
 }
 
-export const SOLO_DAILY_ROTATION_COUNT = 10;
-export const DUEL_DAILY_ROTATION_COUNT = 6;
+export const SOLO_DAILY_ROTATION_COUNT = SOLO_RULES.length;
+export const DUEL_DAILY_ROTATION_COUNT = DUEL_RULES.length;
+
+function toSequenceMode(rule: RuleDefinition): SequenceMode {
+  if (rule.sequenceKind === 'reverse') return 'reverse';
+  if (rule.sequenceKind === 'shuffled') return 'shuffled';
+  return 'classic';
+}
+
+export function ruleDefinitionToSoloSpec(
+  rule: RuleDefinition,
+  dayNumber: number
+): SoloChallengeSpec {
+  const index = Math.max(0, SOLO_RULES.findIndex((r) => r.ruleId === rule.ruleId));
+  let limitMs = rule.limitMs;
+  if (rule.legacyKind === 'beat-the-clock') {
+    const targets = SOLO_DAILY_CONFIG.beatTheClock.targetsMs;
+    const cycleIndex =
+      ((Math.floor(dayNumber / SOLO_RULES.length) % targets.length) + targets.length) %
+      targets.length;
+    limitMs = targets[cycleIndex] ?? rule.limitMs;
+  }
+  return {
+    index,
+    ruleId: rule.ruleId,
+    explainerClipId: rule.explainerClipId,
+    kind: rule.legacyKind as SoloDailyKind,
+    name: rule.name,
+    description: rule.description,
+    sequenceMode: toSequenceMode(rule),
+    runs: rule.runs,
+    letterCount: rule.letterCount,
+    limitMs,
+    ...(rule.suddenDeath ? { suddenDeath: true } : {}),
+    ...(typeof rule.blindAfterIndex === 'number'
+      ? { blindAfterIndex: rule.blindAfterIndex }
+      : {}),
+    ...(rule.requireShift ? { requireShift: true } : {}),
+    ...(typeof rule.typoTaxMs === 'number' ? { typoTaxMs: rule.typoTaxMs } : {}),
+    ...(typeof rule.memoryFlashMs === 'number' ? { memoryFlashMs: rule.memoryFlashMs } : {}),
+    ...(rule.countdownSprint ? { countdownSprint: true } : {}),
+  };
+}
+
+export function ruleDefinitionToDuelSpec(rule: RuleDefinition): DuelChallengeSpec {
+  const index = Math.max(0, DUEL_RULES.findIndex((r) => r.ruleId === rule.ruleId));
+  return {
+    index,
+    ruleId: rule.ruleId,
+    explainerClipId: rule.explainerClipId,
+    kind: rule.legacyKind as DuelDailyKind,
+    name: rule.name,
+    description: rule.description,
+    sequenceMode: toSequenceMode(rule),
+    seriesFormat: rule.seriesFormat ?? 3,
+    runs: rule.runs,
+    letterCount: rule.letterCount,
+    roundLimitMs: rule.limitMs,
+    ...(rule.mirrored ? { mirrored: true } : {}),
+    ...(rule.suddenDeath ? { suddenDeath: true } : {}),
+    ...(rule.handicapEnabled ? { handicapEnabled: true } : {}),
+    ...(rule.tugOfWar ? { tugOfWar: true } : {}),
+    ...(rule.stealOnMistake ? { stealOnMistake: true } : {}),
+    ...(rule.pressureShrink ? { pressureShrink: true } : {}),
+    ...(rule.mixedBo7 ? { mixedBo7: true } : {}),
+  };
+}
+
+export function getSoloChallengeByRuleId(ruleId: string, dayKey: string): SoloChallengeSpec {
+  const found = getRuleById(ruleId);
+  const rule = found && found.mode === 'solo' ? found : SOLO_RULES[0]!;
+  return ruleDefinitionToSoloSpec(rule, getDayNumber(dayKey));
+}
+
+export function getDuelChallengeByRuleId(ruleId: string): DuelChallengeSpec {
+  const found = getRuleById(ruleId);
+  const rule = found && found.mode === '1v1' ? found : DUEL_RULES[0]!;
+  return ruleDefinitionToDuelSpec(rule);
+}
 
 export function getSoloChallengeForDay(dayKey: string): SoloChallengeSpec {
   const dayNumber = getDayNumber(dayKey);
-  const index =
-    ((dayNumber % SOLO_DAILY_ROTATION_COUNT) + SOLO_DAILY_ROTATION_COUNT) %
-    SOLO_DAILY_ROTATION_COUNT;
-
-  switch (index) {
-    case 0: {
-      const targets = SOLO_DAILY_CONFIG.beatTheClock.targetsMs;
-      const cycleIndex =
-        ((Math.floor(dayNumber / SOLO_DAILY_ROTATION_COUNT) % targets.length) + targets.length) %
-        targets.length;
-      const targetMs = targets[cycleIndex] ?? targets[0];
-      return {
-        index: 0,
-        kind: 'beat-the-clock',
-        name: SOLO_DAILY_CONFIG.beatTheClock.name,
-        description: SOLO_DAILY_CONFIG.beatTheClock.description,
-        sequenceMode: 'classic',
-        runs: SOLO_DAILY_CONFIG.beatTheClock.runs,
-        letterCount: GAME_CONFIG.alphabetLength,
-        limitMs: targetMs,
-      };
-    }
-    case 1:
-      return {
-        index: 1,
-        kind: 'classic-sprint',
-        name: SOLO_DAILY_CONFIG.classicSprint.name,
-        description: SOLO_DAILY_CONFIG.classicSprint.description,
-        sequenceMode: 'classic',
-        runs: 1,
-        letterCount: 26,
-        limitMs: SOLO_DAILY_CONFIG.classicSprint.limitMs,
-      };
-    case 2:
-      return {
-        index: 2,
-        kind: 'reverse',
-        name: SOLO_DAILY_CONFIG.reverse.name,
-        description: SOLO_DAILY_CONFIG.reverse.description,
-        sequenceMode: 'reverse',
-        runs: 1,
-        letterCount: 26,
-        limitMs: SOLO_DAILY_CONFIG.reverse.limitMs,
-      };
-    case 3:
-      return {
-        index: 3,
-        kind: 'every-other',
-        name: SOLO_DAILY_CONFIG.everyOther.name,
-        description: SOLO_DAILY_CONFIG.everyOther.description,
-        sequenceMode: 'classic',
-        runs: 1,
-        letterCount: 13,
-        limitMs: SOLO_DAILY_CONFIG.everyOther.limitMs,
-      };
-    case 4:
-      return {
-        index: 4,
-        kind: 'double-vowels',
-        name: SOLO_DAILY_CONFIG.doubleVowels.name,
-        description: SOLO_DAILY_CONFIG.doubleVowels.description,
-        sequenceMode: 'classic',
-        runs: 1,
-        letterCount: 31,
-        limitMs: SOLO_DAILY_CONFIG.doubleVowels.limitMs,
-      };
-    case 5:
-      return {
-        index: 5,
-        kind: 'no-mistakes',
-        name: SOLO_DAILY_CONFIG.noMistakes.name,
-        description: SOLO_DAILY_CONFIG.noMistakes.description,
-        sequenceMode: 'classic',
-        runs: 1,
-        letterCount: 26,
-        limitMs: SOLO_DAILY_CONFIG.noMistakes.limitMs,
-        suddenDeath: true,
-      };
-    case 6:
-      return {
-        index: 6,
-        kind: 'blind-after-5',
-        name: SOLO_DAILY_CONFIG.blindAfter5.name,
-        description: SOLO_DAILY_CONFIG.blindAfter5.description,
-        sequenceMode: 'classic',
-        runs: 1,
-        letterCount: 26,
-        limitMs: SOLO_DAILY_CONFIG.blindAfter5.limitMs,
-        blindAfterIndex: 5,
-      };
-    case 7:
-      return {
-        index: 7,
-        kind: 'random-letters',
-        name: SOLO_DAILY_CONFIG.randomLetters.name,
-        description: SOLO_DAILY_CONFIG.randomLetters.description,
-        sequenceMode: 'shuffled',
-        runs: 1,
-        letterCount: 26,
-        limitMs: SOLO_DAILY_CONFIG.randomLetters.limitMs,
-      };
-    case 8:
-      return {
-        index: 8,
-        kind: 'speed-ladder',
-        name: SOLO_DAILY_CONFIG.speedLadder.name,
-        description: SOLO_DAILY_CONFIG.speedLadder.description,
-        sequenceMode: 'classic',
-        runs: 1,
-        letterCount: 39,
-        limitMs: SOLO_DAILY_CONFIG.speedLadder.limitMs,
-      };
-    default:
-      return {
-        index: 9,
-        kind: 'triple-run',
-        name: SOLO_DAILY_CONFIG.tripleRun.name,
-        description: SOLO_DAILY_CONFIG.tripleRun.description,
-        sequenceMode: 'classic',
-        runs: SOLO_DAILY_CONFIG.tripleRun.runs,
-        letterCount: GAME_CONFIG.alphabetLength * SOLO_DAILY_CONFIG.tripleRun.runs,
-        limitMs: SOLO_DAILY_CONFIG.tripleRun.limitMs,
-      };
-  }
+  const rule = pickNoRepeatRuleForDayNumber('solo', SOLO_RULES, dayNumber);
+  return ruleDefinitionToSoloSpec(rule, dayNumber);
 }
 
 export function getDuelChallengeForDay(dayKey: string): DuelChallengeSpec {
   const dayNumber = getDayNumber(dayKey);
-  const index =
-    ((dayNumber % DUEL_DAILY_ROTATION_COUNT) + DUEL_DAILY_ROTATION_COUNT) %
-    DUEL_DAILY_ROTATION_COUNT;
-
-  switch (index) {
-    case 0:
-      return {
-        index: 0,
-        kind: 'random-letters',
-        name: DUEL_DAILY_CONFIG.randomLetters.name,
-        description: DUEL_DAILY_CONFIG.randomLetters.description,
-        sequenceMode: 'shuffled',
-        seriesFormat: DUEL_DAILY_CONFIG.randomLetters.seriesFormat,
-        runs: DUEL_DAILY_CONFIG.randomLetters.runs,
-        letterCount: 26,
-        roundLimitMs: DUEL_DAILY_CONFIG.randomLetters.roundLimitMs,
-      };
-    case 1:
-      return {
-        index: 1,
-        kind: 'mirror-duel',
-        name: DUEL_DAILY_CONFIG.mirrorDuel.name,
-        description: DUEL_DAILY_CONFIG.mirrorDuel.description,
-        sequenceMode: 'classic',
-        seriesFormat: DUEL_DAILY_CONFIG.mirrorDuel.seriesFormat,
-        runs: 1,
-        letterCount: 26,
-        roundLimitMs: DUEL_DAILY_CONFIG.mirrorDuel.roundLimitMs,
-        mirrored: true,
-      };
-    case 2:
-      return {
-        index: 2,
-        kind: 'sudden-death',
-        name: DUEL_DAILY_CONFIG.suddenDeath.name,
-        description: DUEL_DAILY_CONFIG.suddenDeath.description,
-        sequenceMode: 'classic',
-        seriesFormat: DUEL_DAILY_CONFIG.suddenDeath.seriesFormat,
-        runs: 1,
-        letterCount: 26,
-        roundLimitMs: DUEL_DAILY_CONFIG.suddenDeath.roundLimitMs,
-        suddenDeath: true,
-      };
-    case 3:
-      return {
-        index: 3,
-        kind: 'handicap',
-        name: DUEL_DAILY_CONFIG.handicap.name,
-        description: DUEL_DAILY_CONFIG.handicap.description,
-        sequenceMode: 'classic',
-        seriesFormat: DUEL_DAILY_CONFIG.handicap.seriesFormat,
-        runs: 1,
-        letterCount: 26,
-        roundLimitMs: DUEL_DAILY_CONFIG.handicap.roundLimitMs,
-        handicapEnabled: true,
-      };
-    case 4:
-      return {
-        index: 4,
-        kind: 'relay',
-        name: DUEL_DAILY_CONFIG.relay.name,
-        description: DUEL_DAILY_CONFIG.relay.description,
-        sequenceMode: 'classic',
-        seriesFormat: DUEL_DAILY_CONFIG.relay.seriesFormat,
-        runs: 2,
-        letterCount: 52,
-        roundLimitMs: DUEL_DAILY_CONFIG.relay.roundLimitMs,
-      };
-    default:
-      return {
-        index: 5,
-        kind: 'first-to-3',
-        name: DUEL_DAILY_CONFIG.firstTo3.name,
-        description: DUEL_DAILY_CONFIG.firstTo3.description,
-        sequenceMode: 'classic',
-        seriesFormat: DUEL_DAILY_CONFIG.firstTo3.seriesFormat,
-        runs: 1,
-        letterCount: 26,
-        roundLimitMs: DUEL_DAILY_CONFIG.firstTo3.roundLimitMs,
-      };
-  }
+  const rule = pickNoRepeatRuleForDayNumber('1v1', DUEL_RULES, dayNumber);
+  return ruleDefinitionToDuelSpec(rule);
 }
 
 export const SOLO_TROLL_BANK: Record<SoloDailyKind, readonly [string, string, string]> = {
@@ -376,6 +256,36 @@ export const SOLO_TROLL_BANK: Record<SoloDailyKind, readonly [string, string, st
     'A to Z three times. Your fingers will file a complaint.',
     'Three runs, zero breaks, one crown.',
   ],
+  'alphabet-sandwich': [
+    'A, Z, B, Y, C, X... pinch both ends to the middle.',
+    'Alphabet Sandwich: your brain is going to zig when it should zag.',
+    'Outside-in A to Z. Meet at M and N without crashing.',
+  ],
+  'skip-two': [
+    'A, D, G, J, M, P, S, V, Y. Nine letters, pure reflexes.',
+    'Skip Two: every third letter only. Blink and you overshoot.',
+    'Nine letters. Zero room for hesitation.',
+  ],
+  'capitals-only': [
+    'HOLD SHIFT OR CAPS LOCK. EVERY LETTER MUST SCREAM.',
+    'Capitals Only: lowercase keys will bounce right off.',
+    'ALL CAPS SPRINT. YOUR PINKY IS ABOUT TO EARN ITS KEEP.',
+  ],
+  'typo-tax': [
+    'No stun, just a brutal +0.5s tax on every single typo.',
+    'Typo Tax day: fast and sloppy loses to clean and lethal.',
+    'Every slip costs half a second. Keep it spotless.',
+  ],
+  'memory-flash': [
+    'Three seconds to memorize the shuffle, then the letters vanish.',
+    'Memory Flash: photographic brains eat today.',
+    'Look fast. After 3 seconds you type in the dark.',
+  ],
+  'countdown-sprint': [
+    '10 seconds on the clock. Mash through as many letters as you can.',
+    'Countdown Sprint: pure 10-second keyboard blitz.',
+    'Ten seconds. How deep into the alphabet can you get?',
+  ],
 };
 
 export const DUEL_HOOK_BANK: Record<DuelDailyKind, string> = {
@@ -385,6 +295,10 @@ export const DUEL_HOOK_BANK: Record<DuelDailyKind, string> = {
   handicap: 'Elo-balanced 1v1. No excuses, pure clutch.',
   relay: '52-letter Relay: A to Z forward, Z to A back.',
   'first-to-3': 'First to 3 rounds wins the crown. Bring stamina.',
+  'tug-of-war': 'Every correct key pulls the rope your way. Drag them across.',
+  steal: 'Every typo gifts your rival a free letter. Do not blink.',
+  pressure: 'Fall behind and your target shrinks. Stay ahead or fold.',
+  'bo7-mixed': 'Best of 7 chaos: brand new alphabet rule every single round.',
   'double-atoz': '52 letters. Loser types in silence.',
   reverse: 'Backwards duel. Who folds first?',
   'win-streak': "3 wins in a row or you're bot food.",
@@ -410,9 +324,17 @@ export function buildDailyPostTitle(params: {
   return `${full.slice(0, 297)}...`;
 }
 
-export function getDailyMetadata(dayKey: string, postNumber?: number | undefined): DailyMetadata {
-  const solo = getSoloChallengeForDay(dayKey);
-  const duel = getDuelChallengeForDay(dayKey);
+export function getDailyMetadataFromLockedSchedule(
+  dayKey: string,
+  schedule: LockedDailySchedule | null,
+  postNumber?: number | undefined
+): DailyMetadata {
+  const solo = schedule
+    ? getSoloChallengeByRuleId(schedule.soloRuleId, dayKey)
+    : getSoloChallengeForDay(dayKey);
+  const duel = schedule
+    ? getDuelChallengeByRuleId(schedule.duelRuleId)
+    : getDuelChallengeForDay(dayKey);
   const formattedDate = formatUtcPostDate(dayKey);
   const dayNumber = getDayNumber(dayKey);
   const resolvedPostNumber =
@@ -438,6 +360,10 @@ export function getDailyMetadata(dayKey: string, postNumber?: number | undefined
     solo,
     duel,
   };
+}
+
+export function getDailyMetadata(dayKey: string, postNumber?: number | undefined): DailyMetadata {
+  return getDailyMetadataFromLockedSchedule(dayKey, null, postNumber);
 }
 
 export const DAILY_RESET_UTC_HOUR = 0;
