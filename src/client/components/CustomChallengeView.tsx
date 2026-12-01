@@ -21,11 +21,16 @@ import { copyTextToClipboard } from '../engine/shareCard';
 import { formatLimitSeconds, formatMs } from '../engine/typingEngine';
 import { AvatarCircle } from './AvatarBadge';
 import { CountryFlag } from './CountryFlag';
+import { TopAudioControls } from './TopAudioControls';
 
 type CustomChallengeViewPanelProps = {
   view: CustomChallengeView;
   profile: PlayerProfile | null;
   loggedIn: boolean;
+  musicEnabled: boolean;
+  onToggleMusic: () => void;
+  soundMuted: boolean;
+  onToggleSound: () => void;
   onUpdateView: (next: CustomChallengeView) => void;
   onPlayRun: (challengeId: string, isHostSetup: boolean) => void;
   onJoinedLiveRoom: (roomCode: string) => void;
@@ -36,6 +41,10 @@ type CustomChallengeViewPanelProps = {
 export function CustomChallengeViewPanel({
   view,
   loggedIn,
+  musicEnabled,
+  onToggleMusic,
+  soundMuted,
+  onToggleSound,
   onUpdateView,
   onPlayRun,
   onJoinedLiveRoom,
@@ -158,15 +167,24 @@ export function CustomChallengeViewPanel({
           Back
         </button>
 
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => void handleRefresh()}
-          className="btn btn-ghost btn-sm px-2 text-xs"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />
-          Refresh
-        </button>
+        <div className="flex items-center gap-1">
+          <TopAudioControls
+            musicEnabled={musicEnabled}
+            onToggleMusic={onToggleMusic}
+            soundMuted={soundMuted}
+            onToggleSound={onToggleSound}
+            compact
+          />
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleRefresh()}
+            className="btn btn-ghost btn-sm px-2 text-xs"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />
+            Refresh
+          </button>
+        </div>
       </div>
 
       {/* Main Challenge Header Card */}

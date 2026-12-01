@@ -101,6 +101,7 @@ import {
   getTrollStatus,
   getTwistBossTargetForDay,
   getTwistStatus,
+  getVoiceSessionState,
   issueRaceToken,
   issueTwistRaceToken,
   markPlayerRacedToday,
@@ -211,6 +212,7 @@ api.get('/init', async (c) => {
     activity,
     rankedStanding,
     customChallenge,
+    voiceState,
   ] = await Promise.all([
     getOrAssignPostNumber(todayKey, false),
     activePostDayKey === todayKey
@@ -233,9 +235,11 @@ api.get('/init', async (c) => {
           nowMs,
         })
       : Promise.resolve(null),
+    getVoiceSessionState(viewerId, activePostDayKey),
   ]);
 
-  const postNumber = readPostNumberFromPostData(context.postData) ?? postDayNumber;
+  const rawPostNum = readPostNumberFromPostData(context.postData);
+  const postNumber = Math.max(rawPostNum ?? postDayNumber, postDayNumber);
   const [daily, postDaily, postedCommentLock] = await Promise.all([
     getEffectiveDailyMetadata(todayKey, todayPostNumber),
     getEffectiveDailyMetadata(activePostDayKey, postNumber),
@@ -275,6 +279,7 @@ api.get('/init', async (c) => {
     inviteRoomCode,
     customChallenge,
     postedResultToday: Boolean(postedCommentLock),
+    voiceState,
     boards,
   };
 

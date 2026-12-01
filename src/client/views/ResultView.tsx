@@ -282,6 +282,10 @@ export function ResultView({
     if (result.kind === 'solo') {
       const { data } = result;
       const soloFailed = !data.passed || !data.completed;
+      const closeSoloLoss =
+        soloFailed &&
+        data.reachedIndex >= Math.max(1, data.totalLetters - 4) &&
+        data.reachedIndex < data.totalLetters;
       if (data.isNewPb && data.passed) {
         window.setTimeout(() => setPbShake(false), 750);
       }
@@ -292,18 +296,21 @@ export function ResultView({
           tookRank1: data.tookRank1Today,
           enteredTop5: data.enteredTop5Today,
           isNewPb: data.isNewPb,
-          soloFailed,
+          closeLoss: closeSoloLoss,
+          soloFailed: soloFailed && !closeSoloLoss,
           keptStreak: data.streak,
         },
         gapMs: 300,
         resumeLobbyAfter: true,
       });
     } else if (result.kind === 'dojo') {
+      const closeDojoLoss = !result.won && result.opponentScore - result.playerScore === 1;
       void soundEngine.playResultAudioSequence({
         sting: audioProfile === 'mute' ? null : result.won ? 'win' : 'lose',
         voice: {
           wonDuel: result.won,
-          lostToBot: !result.won,
+          closeLoss: closeDojoLoss,
+          lostToBot: !result.won && !closeDojoLoss,
         },
         gapMs: 300,
         resumeLobbyAfter: true,
@@ -312,6 +319,9 @@ export function ResultView({
       const { response, viewer } = result;
       const m = response.match;
       const opp = m.p1?.userId === viewer.userId ? m.p2 : m.p1;
+      const myScore = m.scores?.[viewer.userId] ?? 0;
+      const oppScore = opp ? (m.scores?.[opp.userId] ?? 0) : 0;
+      const closeCupLoss = response.seriesWon === false && oppScore - myScore === 1;
       const sting =
         audioProfile === 'mute'
           ? null
@@ -329,36 +339,34 @@ export function ResultView({
             : response.seriesWon === true
               ? { wonDuel: true }
               : response.seriesWon === false
-                ? { lostToBot: Boolean(opp?.isBot), lostToHuman: !opp?.isBot }
+                ? closeCupLoss
+                  ? { closeLoss: true }
+                  : { lostToBot: Boolean(opp?.isBot), lostToHuman: !opp?.isBot }
                 : { isNewPb: false },
         gapMs: 300,
         resumeLobbyAfter: true,
       });
     } else if (result.kind === 'twist') {
       const { data } = result;
-      const bossLine = data.beatBoss
-        ? `${data.boss.name}: "${data.boss.playerWinLine}"`
-        : `${data.boss.name}: "${data.boss.playerLoseLine}"`;
       const sting =
         audioProfile === 'mute' ? null : data.beatBoss ? 'pb' : data.passed ? 'win' : 'lose';
       void soundEngine.playResultAudioSequence({
         sting,
         voice: data.beatBoss
-          ? { wonDuel: true, captionOverride: bossLine }
-          : { lostToBot: true, captionOverride: bossLine },
+          ? { beatBoss: true }
+          : data.deadAtLetter
+            ? { suddenDeathDied: true }
+            : { lostToBoss: true },
         gapMs: 300,
         resumeLobbyAfter: true,
       });
     } else if (result.kind === 'troll') {
       const { data } = result;
-      const gremlinCaption = `The Gremlin: "${data.gremlinLine}"`;
       const sting =
         audioProfile === 'mute' ? null : data.beatGremlin ? 'pb' : data.passed ? 'win' : 'lose';
       void soundEngine.playResultAudioSequence({
         sting,
-        voice: data.beatGremlin
-          ? { beatGremlin: true, captionOverride: gremlinCaption }
-          : { lostToGremlin: true, captionOverride: gremlinCaption },
+        voice: data.beatGremlin ? { beatGremlin: true } : { lostToGremlin: true },
         gapMs: 300,
         resumeLobbyAfter: true,
       });
@@ -366,7 +374,11 @@ export function ResultView({
       const won = result.data.isHostSetup ? result.data.passed : result.data.beatHost;
       void soundEngine.playResultAudioSequence({
         sting: audioProfile === 'mute' ? null : won ? 'win' : 'lose',
-        voice: won ? { wonDuel: true } : { lostToHuman: true },
+        voice: won
+          ? { wonDuel: true }
+          : result.data.deadAtLetter
+            ? { suddenDeathDied: true }
+            : { lostToHuman: true },
         gapMs: 300,
         resumeLobbyAfter: true,
       });
@@ -385,6 +397,9 @@ export function ResultView({
       const won = match.winnerUserId === selfP.userId;
       const eloChange = match.eloChanges?.[selfP.userId];
       const streakTotal = match.streakUpdate?.streak ?? streakAfter;
+      const myScore = match.scores?.[selfP.userId] ?? 0;
+      const oppScore = match.scores?.[oppP.userId] ?? 0;
+      const closeMatchLoss = !won && oppScore - myScore === 1 && myScore > 0;
 
       void soundEngine.playResultAudioSequence({
         sting: audioProfile === 'mute' ? null : won ? 'win' : 'lose',
@@ -392,8 +407,9 @@ export function ResultView({
           promotedTier: eloChange?.promoted ? eloChange.tierAfter : undefined,
           demoted: eloChange?.demoted,
           wonDuel: won,
-          lostToBot: !won && oppP.isBot,
-          lostToHuman: !won && !oppP.isBot,
+          closeLoss: closeMatchLoss,
+          lostToBot: !won && !closeMatchLoss && oppP.isBot,
+          lostToHuman: !won && !closeMatchLoss && !oppP.isBot,
           keptStreak: streakTotal,
         },
         gapMs: 300,

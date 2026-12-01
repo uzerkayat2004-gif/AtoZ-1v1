@@ -62,8 +62,11 @@ import {
   getTrollGremlinTargetForDay,
   issueTrollRaceToken,
   markPlayerRacedToday,
+  markVoiceExplainerSeen,
+  markVoiceWelcomeSeen,
   recordTrollDailyFinish,
 } from '../core/redisStore';
+import type { ExplainerChallengeKind } from '../../shared/voices';
 
 export const v14Routes = new Hono();
 
@@ -715,4 +718,29 @@ v14Routes.post('/custom/request-live', async (c) => {
   });
 
   return c.json({ roomCode: room.code, view }, 200);
+});
+
+// ---------- Voice Welcome & Daily Explainer Persistence (v0.0.15) ----------
+
+v14Routes.post('/voice/welcome-seen', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) return c.json({ ok: true, persisted: false }, 200);
+  await markVoiceWelcomeSeen(player.userId);
+  return c.json({ ok: true, persisted: true }, 200);
+});
+
+v14Routes.post('/voice/explainer-seen', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) return c.json({ ok: true, persisted: false }, 200);
+  const body = await c.req.json<{ dayKey?: string; mode?: string }>().catch(() => ({
+    dayKey: undefined,
+    mode: undefined,
+  }));
+  const dayKey = body.dayKey && isValidDayKey(body.dayKey) ? body.dayKey : getUtcDayKey();
+  const validModes: ExplainerChallengeKind[] = ['solo', '1v1', 'twist', 'troll', 'cup'];
+  if (!body.mode || !validModes.includes(body.mode as ExplainerChallengeKind)) {
+    return c.json({ error: 'Invalid explainer mode.' }, 400);
+  }
+  await markVoiceExplainerSeen(player.userId, dayKey, body.mode as ExplainerChallengeKind);
+  return c.json({ ok: true, persisted: true }, 200);
 });

@@ -1,36 +1,20 @@
 import type { AudioProfile, GameSettings, TierName } from '../../shared/types';
+import {
+  getDailyAnnouncerForDay,
+  type DailyAnnouncerId,
+  type VoiceCategory,
+  type VoiceCharacterId,
+} from '../../shared/voices';
 
-export type VoiceCategory =
-  | 'taunt_start'
-  | 'roast_solo_fail'
-  | 'roast_lost_bot'
-  | 'roast_lost_player'
-  | 'hype_win'
-  | 'hype_pb'
-  | 'hype_top5'
-  | 'hype_rank1'
-  | 'hype_streak'
-  | 'rank_up'
-  | 'rank_down'
-  | 'countdown_5'
-  | 'countdown_4'
-  | 'countdown_3'
-  | 'countdown_2'
-  | 'countdown_1'
-  | 'countdown_go'
-  | 'gremlin_intro'
-  | 'gremlin_fake_go'
-  | 'gremlin_rewind'
-  | 'gremlin_detour'
-  | 'gremlin_freeze'
-  | 'gremlin_shuffle'
-  | 'gremlin_upside_down'
-  | 'gremlin_win'
-  | 'gremlin_lose';
+export type { VoiceCategory };
 
 export type VoiceManifestEntry = {
+  id?: string | undefined;
+  characterId?: VoiceCharacterId | undefined;
+  characterName?: string | undefined;
   category: VoiceCategory;
   file: string;
+  startMs?: number | undefined;
   caption: string;
   model?: string | undefined;
   gender?: string | undefined;
@@ -43,6 +27,8 @@ export type ActiveVoiceCaption = {
   id: number;
   category: VoiceCategory;
   caption: string;
+  characterName?: string | undefined;
+  skippable?: boolean | undefined;
 };
 
 export type ResultVoiceParams = {
@@ -55,6 +41,10 @@ export type ResultVoiceParams = {
   soloFailed?: boolean | undefined;
   lostToBot?: boolean | undefined;
   lostToHuman?: boolean | undefined;
+  closeLoss?: boolean | undefined;
+  suddenDeathDied?: boolean | undefined;
+  beatBoss?: boolean | undefined;
+  lostToBoss?: boolean | undefined;
   beatGremlin?: boolean | undefined;
   lostToGremlin?: boolean | undefined;
   keptStreak?: number | undefined;
@@ -65,6 +55,9 @@ export type VoicePlayOutcome = {
   ok: boolean;
   category: VoiceCategory;
   file: string;
+  lineId?: string | undefined;
+  characterId?: VoiceCharacterId | undefined;
+  characterName?: string | undefined;
   caption?: string | undefined;
   error?: string | undefined;
 };
@@ -72,16 +65,22 @@ export type VoicePlayOutcome = {
 type AudioMixSettings = Pick<
   GameSettings,
   'sfxVolume' | 'voiceVolume' | 'musicVolume' | 'masterMuted' | 'voiceEnabled' | 'captionsEnabled'
->;
+> & {
+  musicEnabled?: boolean | undefined;
+};
 
 const DEFAULT_MIX: AudioMixSettings = {
   sfxVolume: 0.85,
   voiceVolume: 0.9,
   musicVolume: 0.35,
+  musicEnabled: true,
   masterMuted: false,
   voiceEnabled: true,
   captionsEnabled: true,
 };
+
+const RECENT_LINES_STORAGE_KEY = 'atoz:audio:recentLines';
+const RECENT_LINES_LIMIT = 5;
 
 const SFX_FILES: Record<string, string> = {
   key_correct_1: 'audio/sfx/key_correct_1.mp3',
@@ -140,7 +139,11 @@ export function resolveResultVoicePriority(
   if (params.isNewPb) return { category: 'hype_pb' };
   if (params.beatGremlin) return { category: 'gremlin_win' };
   if (params.lostToGremlin) return { category: 'gremlin_lose' };
+  if (params.beatBoss) return { category: 'boss_win' };
+  if (params.lostToBoss) return { category: 'boss_lose' };
+  if (params.suddenDeathDied) return { category: 'roast_sudden_death' };
   if (params.wonDuel) return { category: 'hype_win' };
+  if (params.closeLoss) return { category: 'roast_close_loss' };
   if (params.soloFailed) return { category: 'roast_solo_fail' };
   if (params.lostToBot) return { category: 'roast_lost_bot' };
   if (params.lostToHuman) return { category: 'roast_lost_player' };
@@ -189,7 +192,8 @@ export class SoundEngine {
   private voicePreloading = false;
   private voiceManifest: VoiceManifestEntry[] | null = null;
   private voiceLoadPromise: Promise<void> | null = null;
-  private lastVoiceFileByCategory = new Map<string, string>();
+  private activeAnnouncerId: DailyAnnouncerId = 'kai';
+  private recentLineIds: string[] = [];
 
   private currentMusicSource: AudioBufferSourceNode | null = null;
   private currentLobbySource: AudioBufferSourceNode | null = null;
@@ -199,17 +203,101 @@ export class SoundEngine {
   private lobbyStarting = false;
   private lobbyFadeTimer: ReturnType<typeof setTimeout> | null = null;
   private voiceDuckActive = false;
+  private voicePlaying = false;
 
   private voicePlaySeq = 0;
   private resultSeqToken = 0;
   private captionSeq = 0;
   private captionListeners = new Set<(caption: ActiveVoiceCaption | null) => void>();
+  private voicePlayingListeners = new Set<(playing: boolean) => void>();
   private mix: AudioMixSettings = { ...DEFAULT_MIX };
 
+  constructor() {
+    this.loadRecentLineHistory();
+  }
+
+  private loadRecentLineHistory(): void {
+    try {
+      const raw =
+        typeof window !== 'undefined' && window.localStorage
+          ? window.localStorage.getItem(RECENT_LINES_STORAGE_KEY)
+          : null;
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          this.recentLineIds = parsed
+            .filter((x): x is string => typeof x === 'string')
+            .slice(-RECENT_LINES_LIMIT);
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  private recordPlayedLine(lineKey: string): void {
+    const filtered = this.recentLineIds.filter((id) => id !== lineKey);
+    filtered.push(lineKey);
+    this.recentLineIds = filtered.slice(-RECENT_LINES_LIMIT);
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem(RECENT_LINES_STORAGE_KEY, JSON.stringify(this.recentLineIds));
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  getRecentLineIds(): readonly string[] {
+    return this.recentLineIds;
+  }
+
+  setActiveAnnouncer(announcerId: DailyAnnouncerId): void {
+    this.activeAnnouncerId = announcerId;
+  }
+
+  setActiveDayKey(dayKey: string): void {
+    const char = getDailyAnnouncerForDay(dayKey);
+    if (char.id !== 'aura9' && char.id !== 'gremlin') {
+      this.activeAnnouncerId = char.id;
+    }
+  }
+
+  getActiveAnnouncerId(): DailyAnnouncerId {
+    return this.activeAnnouncerId;
+  }
+
+  isVoicePlaying(): boolean {
+    return this.voicePlaying;
+  }
+
+  subscribeVoicePlaying(fn: (playing: boolean) => void): () => void {
+    this.voicePlayingListeners.add(fn);
+    return () => {
+      this.voicePlayingListeners.delete(fn);
+    };
+  }
+
+  private setVoicePlaying(playing: boolean): void {
+    if (this.voicePlaying === playing) return;
+    this.voicePlaying = playing;
+    for (const fn of this.voicePlayingListeners) {
+      fn(playing);
+    }
+  }
+
+  private isMusicAudible(): boolean {
+    return (
+      !this.mix.masterMuted &&
+      this.mix.musicEnabled !== false &&
+      this.mix.musicVolume > 0.01
+    );
+  }
+
   configureMix(mix: AudioMixSettings): void {
-    this.mix = { ...mix };
+    this.mix = { ...DEFAULT_MIX, ...mix, musicEnabled: mix.musicEnabled ?? true };
     this.syncGains();
-    if (this.mix.masterMuted || this.mix.musicVolume <= 0.01) {
+    if (!this.isMusicAudible()) {
       this.stopLobbyImmediate();
     } else if (this.unlocked && this.lobbyWanted && !this.currentLobbySource) {
       void this.ensureLobbyPlaying();
@@ -231,10 +319,21 @@ export class SoundEngine {
     };
   }
 
-  private emitCaption(category: VoiceCategory, caption: string, holdMs = 2600): void {
+  private emitCaption(
+    category: VoiceCategory,
+    caption: string,
+    holdMs = 2600,
+    meta?: { characterName?: string | undefined; skippable?: boolean | undefined }
+  ): void {
     if (!this.mix.captionsEnabled) return;
     const seq = ++this.captionSeq;
-    const payload: ActiveVoiceCaption = { id: seq, category, caption };
+    const payload: ActiveVoiceCaption = {
+      id: seq,
+      category,
+      caption,
+      ...(meta?.characterName ? { characterName: meta.characterName } : {}),
+      ...(meta?.skippable ? { skippable: true } : {}),
+    };
     for (const fn of this.captionListeners) {
       fn(payload);
     }
@@ -298,7 +397,7 @@ export class SoundEngine {
   }
 
   private getEffectiveMusicVolume(): number {
-    if (this.mix.masterMuted) return 0;
+    if (!this.isMusicAudible()) return 0;
     const base = Math.max(0, Math.min(1, this.mix.musicVolume));
     return this.voiceDuckActive ? base * 0.2 : base;
   }
@@ -432,14 +531,31 @@ export class SoundEngine {
   private async preloadAllVoices(ctx: AudioContext): Promise<void> {
     const entries = await this.ensureVoiceManifestLoaded();
     const avail = entries.filter((e) => e.available);
+    const hasCharacterTags = avail.some((e) => Boolean(e.characterId));
+    const priorityChars = new Set<VoiceCharacterId>([this.activeAnnouncerId, 'aura9', 'gremlin']);
+
+    // Deduplicate audio sprite files and preload today's announcer + Boss + Gremlin immediately
+    const uniqueFiles = new Map<string, boolean>();
+    for (const entry of avail) {
+      if (hasCharacterTags && entry.characterId && !priorityChars.has(entry.characterId)) {
+        continue;
+      }
+      if (!uniqueFiles.has(entry.file)) {
+        // Never trim silence from a packed audio sprite (startMs offsets depend on original timeline)
+        const isSprite = typeof entry.startMs === 'number';
+        uniqueFiles.set(entry.file, !isSprite);
+      }
+    }
+
+    const fileList = Array.from(uniqueFiles.entries());
     const batchSize = 6;
-    for (let i = 0; i < avail.length; i += batchSize) {
+    for (let i = 0; i < fileList.length; i += batchSize) {
       await Promise.all(
-        avail.slice(i, i + batchSize).map(async (entry) => {
-          if (this.voiceBuffers.has(entry.file)) return;
-          const res = await this.fetchDecodeBuffer(ctx, entry.file, true);
+        fileList.slice(i, i + batchSize).map(async ([relFile, trimSilence]) => {
+          if (this.voiceBuffers.has(relFile)) return;
+          const res = await this.fetchDecodeBuffer(ctx, relFile, trimSilence);
           if (res.buffer) {
-            this.voiceBuffers.set(entry.file, res.buffer);
+            this.voiceBuffers.set(relFile, res.buffer);
           }
         })
       );
@@ -454,7 +570,7 @@ export class SoundEngine {
     }
 
     if (wanted) {
-      if (this.unlocked && !this.mix.masterMuted && this.mix.musicVolume > 0.01) {
+      if (this.unlocked && this.isMusicAudible()) {
         void this.ensureLobbyPlaying(fadeMs);
       }
       return;
@@ -495,7 +611,7 @@ export class SoundEngine {
 
   private async ensureLobbyPlaying(fadeMs = 550): Promise<void> {
     if (!this.unlocked || !this.lobbyWanted) return;
-    if (this.mix.masterMuted || this.mix.musicVolume <= 0.01) return;
+    if (!this.isMusicAudible()) return;
     if (this.currentLobbySource || this.lobbyStarting) return;
 
     this.lobbyStarting = true;
@@ -732,6 +848,7 @@ export class SoundEngine {
     }
     this.currentVoiceSource = null;
     this.voiceDuckActive = false;
+    this.setVoicePlaying(false);
     this.syncGains();
     this.clearActiveCaption();
   }
@@ -747,7 +864,7 @@ export class SoundEngine {
    * playback completes (via onended or buffer duration fallback).
    */
   async playMusicJingle(kind: 'win' | 'lose' | 'pb'): Promise<void> {
-    if (this.mix.masterMuted || this.mix.musicVolume <= 0.01) return;
+    if (!this.isMusicAudible()) return;
     const ctx = await this.ensureResumedContext();
     if (!ctx || !this.musicGain) return;
 
@@ -819,16 +936,26 @@ export class SoundEngine {
     return this.voiceManifest ?? [];
   }
 
+  private resolveCharacterForCategory(category: VoiceCategory): VoiceCharacterId {
+    if (category === 'boss_win' || category === 'boss_lose') return 'aura9';
+    if (category.startsWith('gremlin_') || category === 'explain_troll_daily') return 'gremlin';
+    return this.activeAnnouncerId;
+  }
+
   async playVoiceLine(
     category: VoiceCategory,
     opts?: {
       promotedTier?: TierName | undefined;
       suppressCaption?: boolean | undefined;
       captionOverride?: string | undefined;
+      characterIdOverride?: VoiceCharacterId | undefined;
+      skippable?: boolean | undefined;
     }
   ): Promise<VoicePlayOutcome> {
     const mySeq = ++this.voicePlaySeq;
     const isCountdownLine = category.startsWith('countdown_');
+    const isLongExplainer =
+      category === 'welcome_first_visit' || category.startsWith('explain_');
 
     if (!this.mix.voiceEnabled && (!this.mix.captionsEnabled || opts?.suppressCaption)) {
       if (!isCountdownLine) {
@@ -850,6 +977,13 @@ export class SoundEngine {
       return { ok: false, category, file: 'none', error: 'no_manifest_entries' };
     }
 
+    // Lock daily announcer (or dedicated Boss/Gremlin voice) when character metadata is present
+    const targetChar = opts?.characterIdOverride ?? this.resolveCharacterForCategory(category);
+    const charPool = pool.filter((e) => e.characterId === targetChar);
+    if (charPool.length > 0) {
+      pool = charPool;
+    }
+
     const spokenPool = pool.filter((e) => e.available);
     if (spokenPool.length > 0 && this.mix.voiceEnabled && !this.mix.masterMuted) {
       pool = spokenPool;
@@ -861,58 +995,118 @@ export class SoundEngine {
       if (matched.length > 0) pool = matched;
     }
 
-    const lastFile = this.lastVoiceFileByCategory.get(category);
-    const filtered = pool.length > 1 ? pool.filter((e) => e.file !== lastFile) : pool;
-    const pick = filtered[Math.floor(Math.random() * filtered.length)] ?? pool[0];
+    // Never repeat one of the last 5 lines the player heard (skip tracking for countdown ticks)
+    const entryKey = (e: VoiceManifestEntry): string =>
+      e.id ?? `${e.file}#${e.startMs ?? 0}`;
+    let candidates = pool;
+    if (!isCountdownLine && pool.length > 1) {
+      const recentSet = new Set(this.recentLineIds);
+      const fresh = pool.filter((e) => !recentSet.has(entryKey(e)));
+      if (fresh.length > 0) {
+        candidates = fresh;
+      } else {
+        // Every item in a tiny pool was in recent 5 -> pick least recently heard
+        const leastRecent = [...pool].sort(
+          (a, b) => this.recentLineIds.indexOf(entryKey(a)) - this.recentLineIds.indexOf(entryKey(b))
+        );
+        candidates = [leastRecent[0]!];
+      }
+    }
+
+    const pick = candidates[Math.floor(Math.random() * candidates.length)] ?? pool[0];
     if (!pick) {
       return { ok: false, category, file: 'none', error: 'empty_pick' };
     }
 
-    this.lastVoiceFileByCategory.set(category, pick.file);
+    const pickKey = entryKey(pick);
+    if (!isCountdownLine) {
+      this.recordPlayedLine(pickKey);
+    }
     const captionText = opts?.captionOverride ?? pick.caption;
+    const skippable = opts?.skippable ?? isLongExplainer;
 
     if (!this.mix.voiceEnabled) {
       if (!opts?.suppressCaption) {
-        this.emitCaption(category, captionText, (pick.durationMs ?? 2400) + 450);
+        this.emitCaption(category, captionText, (pick.durationMs ?? 2400) + 450, {
+          characterName: pick.characterName,
+          skippable,
+        });
       }
       console.info(`[voice] category=${category} file=${pick.file} ok=false error=voice_toggle_off`);
-      return { ok: false, category, file: pick.file, caption: captionText, error: 'voice_toggle_off' };
+      return {
+        ok: false,
+        category,
+        file: pick.file,
+        lineId: pickKey,
+        characterId: pick.characterId,
+        characterName: pick.characterName,
+        caption: captionText,
+        error: 'voice_toggle_off',
+      };
     }
     if (this.mix.masterMuted || this.mix.voiceVolume <= 0.01) {
       if (!opts?.suppressCaption) {
-        this.emitCaption(category, captionText, (pick.durationMs ?? 2400) + 450);
+        this.emitCaption(category, captionText, (pick.durationMs ?? 2400) + 450, {
+          characterName: pick.characterName,
+          skippable,
+        });
       }
       console.info(`[voice] category=${category} file=${pick.file} ok=false error=muted_or_zero_volume`);
       return {
         ok: false,
         category,
         file: pick.file,
+        lineId: pickKey,
+        characterId: pick.characterId,
+        characterName: pick.characterName,
         caption: captionText,
         error: 'muted_or_zero_volume',
       };
     }
     if (!pick.available) {
       if (!opts?.suppressCaption) {
-        this.emitCaption(category, captionText, (pick.durationMs ?? 2400) + 450);
+        this.emitCaption(category, captionText, (pick.durationMs ?? 2400) + 450, {
+          characterName: pick.characterName,
+          skippable,
+        });
       }
       console.info(`[voice] category=${category} file=${pick.file} ok=false error=clip_unavailable`);
-      return { ok: false, category, file: pick.file, caption: captionText, error: 'clip_unavailable' };
+      return {
+        ok: false,
+        category,
+        file: pick.file,
+        lineId: pickKey,
+        characterId: pick.characterId,
+        characterName: pick.characterName,
+        caption: captionText,
+        error: 'clip_unavailable',
+      };
     }
 
     const ctx = await this.ensureResumedContext();
     if (mySeq !== this.voicePlaySeq) {
-      return { ok: false, category, file: pick.file, error: 'superseded' };
+      return { ok: false, category, file: pick.file, lineId: pickKey, error: 'superseded' };
     }
     if (!ctx || !this.voiceGain) {
       console.info(`[voice] category=${category} file=${pick.file} ok=false error=audiocontext_locked`);
-      return { ok: false, category, file: pick.file, caption: captionText, error: 'audiocontext_locked' };
+      return {
+        ok: false,
+        category,
+        file: pick.file,
+        lineId: pickKey,
+        characterId: pick.characterId,
+        characterName: pick.characterName,
+        caption: captionText,
+        error: 'audiocontext_locked',
+      };
     }
 
+    const isSprite = typeof pick.startMs === 'number';
     let buf = this.voiceBuffers.get(pick.file) ?? null;
     if (!buf) {
-      const res = await this.fetchDecodeBuffer(ctx, pick.file, true);
+      const res = await this.fetchDecodeBuffer(ctx, pick.file, !isSprite);
       if (mySeq !== this.voicePlaySeq) {
-        return { ok: false, category, file: pick.file, error: 'superseded' };
+        return { ok: false, category, file: pick.file, lineId: pickKey, error: 'superseded' };
       }
       buf = res.buffer;
       if (buf) {
@@ -920,7 +1114,16 @@ export class SoundEngine {
       } else {
         const errMsg = res.error ?? 'decode_failed';
         console.info(`[voice] category=${category} file=${pick.file} ok=false error=${errMsg}`);
-        return { ok: false, category, file: pick.file, caption: captionText, error: errMsg };
+        return {
+          ok: false,
+          category,
+          file: pick.file,
+          lineId: pickKey,
+          characterId: pick.characterId,
+          characterName: pick.characterName,
+          caption: captionText,
+          error: errMsg,
+        };
       }
     }
 
@@ -934,16 +1137,21 @@ export class SoundEngine {
       // Ignore already stopped voice source
     }
 
-    const decodedDurMs =
-      typeof buf.duration === 'number' && Number.isFinite(buf.duration) && buf.duration > 0
+    const decodedDurMs = isSprite
+      ? (pick.durationMs ?? 2400)
+      : typeof buf.duration === 'number' && Number.isFinite(buf.duration) && buf.duration > 0
         ? Math.round(buf.duration * 1000)
         : pick.durationMs ?? 2200;
 
     if (!opts?.suppressCaption) {
-      this.emitCaption(category, captionText, decodedDurMs + 450);
+      this.emitCaption(category, captionText, decodedDurMs + 500, {
+        characterName: pick.characterName,
+        skippable,
+      });
     }
 
     this.voiceDuckActive = true;
+    this.setVoicePlaying(true);
     this.syncGains();
 
     const src = ctx.createBufferSource();
@@ -961,30 +1169,56 @@ export class SoundEngine {
         }
         if (mySeq === this.voicePlaySeq) {
           this.voiceDuckActive = false;
+          this.setVoicePlaying(false);
           this.syncGains();
         }
         resolve();
       };
-      const timer = globalThis.setTimeout(done, decodedDurMs + 100);
+      const timer = globalThis.setTimeout(done, decodedDurMs + 120);
       src.onended = () => {
         globalThis.clearTimeout(timer);
         done();
       };
-      src.start(0);
+      if (isSprite && pick.startMs !== undefined) {
+        const offsetSec = Math.max(0, pick.startMs / 1000);
+        const durSec = Math.max(0.15, (pick.durationMs ?? 2400) / 1000);
+        src.start(0, offsetSec, durSec);
+      } else {
+        src.start(0);
+      }
       if (!isCountdownLine) {
-        console.info(`[voice] category=${category} file=${pick.file} ok=true`);
+        console.info(
+          `[voice] category=${category} file=${pick.file} ok=true`
+        );
       }
     });
 
-    return { ok: true, category, file: pick.file, caption: captionText };
+    return {
+      ok: true,
+      category,
+      file: pick.file,
+      lineId: pickKey,
+      characterId: pick.characterId,
+      characterName: pick.characterName,
+      caption: captionText,
+    };
   }
 
   async playTestVoice(): Promise<VoicePlayOutcome> {
     this.unlockFromGesture();
     const entries = await this.ensureVoiceManifestLoaded();
-    const nonCountdown = entries.filter((e) => !e.category.startsWith('countdown_'));
-    const spoken = nonCountdown.filter((e) => e.available);
-    const pool = spoken.length > 0 ? spoken : nonCountdown;
+    const nonCountdown = entries.filter(
+      (e) =>
+        !e.category.startsWith('countdown_') &&
+        !e.category.startsWith('explain_') &&
+        e.category !== 'welcome_first_visit'
+    );
+    const charFiltered = nonCountdown.filter(
+      (e) => !e.characterId || e.characterId === this.activeAnnouncerId
+    );
+    const basePool = charFiltered.length > 0 ? charFiltered : nonCountdown;
+    const spoken = basePool.filter((e) => e.available);
+    const pool = spoken.length > 0 ? spoken : basePool;
     const pick = pool[Math.floor(Math.random() * pool.length)];
     const cat: VoiceCategory = pick?.category ?? 'taunt_start';
     return this.playVoiceLine(cat);
@@ -1026,7 +1260,7 @@ export class SoundEngine {
     this.setLobbyMusicWanted(false, 120);
 
     let stingPlayed = false;
-    if (params.sting && !this.mix.masterMuted && this.mix.musicVolume > 0.01) {
+    if (params.sting && this.isMusicAudible()) {
       await this.playMusicJingle(params.sting);
       stingPlayed = true;
     }

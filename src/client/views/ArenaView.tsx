@@ -8,9 +8,9 @@ import {
   Moon,
   Play,
   RotateCcw,
+  SkipForward,
   Sun,
   Volume2,
-  VolumeX,
 } from 'lucide-react';
 import { generatePresetBotSchedule } from '../../shared/bots';
 import { LIVE_MATCH_CONFIG, MATCH_EMOTES, getMatchRealtimeChannel } from '../../shared/config';
@@ -18,7 +18,6 @@ import { computeGhostCursorAtElapsed } from '../../shared/ghosts';
 import { getCountdownNumber } from '../../shared/readyStateMachine';
 import { generateSequence } from '../../shared/sequences';
 import {
-  pickGremlinIntroLine,
   scrambleQwertyRows,
   TROLL_FAKE_GO_HOLD_MS,
   TROLL_FAKE_GO_PENALTY_MS,
@@ -27,6 +26,13 @@ import {
   TROLL_UPSIDE_DOWN_MS,
 } from '../../shared/troll';
 import { isTwistDesktopKeyboardDisabled } from '../../shared/twists';
+import {
+  resolveDuelExplainerCategory,
+  resolveSoloExplainerCategory,
+  resolveTwistExplainerCategory,
+  type ExplainerChallengeKind,
+  type VoiceCategory,
+} from '../../shared/voices';
 import type {
   AudioProfile,
   BotPreset,
@@ -34,6 +40,7 @@ import type {
   CupStartMatchResponse,
   CustomChallengeRuleId,
   CustomChallengeView,
+  DuelDailyKind,
   GameSettings,
   GhostRun,
   KeyLogEntry,
@@ -44,6 +51,7 @@ import type {
   RealtimeMatchEvent,
   SequenceMode,
   SeriesFormat,
+  SoloDailyKind,
   SoloFinishResponse,
   ThemeMode,
   TrollFinishResponse,
@@ -54,6 +62,7 @@ import type {
 } from '../../shared/types';
 import { AvatarBadge, AvatarCircle } from '../components/AvatarBadge';
 import { KeyRibbon } from '../components/KeyRibbon';
+import { TopAudioControls } from '../components/TopAudioControls';
 import { apiClient, getServerNowMs } from '../engine/apiClient';
 import { soundEngine } from '../engine/soundEngine';
 import {
@@ -164,6 +173,14 @@ type ArenaViewProps = {
   onToggleTheme: () => void;
   audioProfile: AudioProfile;
   onChangeAudio: (audio: AudioProfile) => void;
+  musicEnabled: boolean;
+  onToggleMusic: () => void;
+  soundMuted: boolean;
+  onToggleSound: () => void;
+  dailySoloKind?: SoloDailyKind | undefined;
+  dailyDuelKind?: DuelDailyKind | undefined;
+  seenExplainersToday?: Partial<Record<ExplainerChallengeKind, boolean>> | undefined;
+  onMarkExplainerSeen?: ((mode: ExplainerChallengeKind) => void) | undefined;
   showFirstRaceHint: boolean;
   onDismissHint: () => void;
   onSoloComplete: (
@@ -267,7 +284,14 @@ function ArenaRoundRunner({
   theme,
   onToggleTheme,
   audioProfile,
-  onChangeAudio,
+  musicEnabled,
+  onToggleMusic,
+  soundMuted,
+  onToggleSound,
+  dailySoloKind,
+  dailyDuelKind,
+  seenExplainersToday,
+  onMarkExplainerSeen,
   showFirstRaceHint,
   onDismissHint,
   onSoloComplete,
@@ -407,35 +431,78 @@ function ArenaRoundRunner({
     }
   }, [typingState.phase]);
 
-  // Play optional taunt line once during pre-countdown ready-check (never during countdown ticks)
+  // Voice rule explainer resolution for READY screens (Solo, 1v1, Twist, Troll, Cup)
+  const explainerSpec = useMemo<{
+    mode: ExplainerChallengeKind;
+    category: VoiceCategory;
+  } | null>(() => {
+    if (session.kind === 'solo' && session.race.mode === 'solo-daily') {
+      return {
+        mode: 'solo',
+        category: resolveSoloExplainerCategory(dailySoloKind ?? 'beat-the-clock'),
+      };
+    }
+    if (session.kind === 'live-match') {
+      const m = liveMatch ?? session.match;
+      const duelCat =
+        m.mode === 'duel-daily'
+          ? resolveDuelExplainerCategory(dailyDuelKind ?? 'random-letters')
+          : resolveDuelExplainerCategory('ranked');
+      return { mode: '1v1', category: duelCat };
+    }
+    if (session.kind === 'twist') {
+      return {
+        mode: 'twist',
+        category: resolveTwistExplainerCategory(session.twistSession.twist.id),
+      };
+    }
+    if (session.kind === 'troll') {
+      return { mode: 'troll', category: 'explain_troll_daily' };
+    }
+    if (session.kind === 'cup-match' && cupRound === 1) {
+      return { mode: 'cup', category: 'explain_cup_daily' };
+    }
+    return null;
+  }, [cupRound, dailyDuelKind, dailySoloKind, liveMatch, session]);
+
+  const [voicePlaying, setVoicePlaying] = useState(() => soundEngine.isVoicePlaying());
   useEffect(() => {
-    if (
-      session.kind === 'live-match' &&
-      initialMatchStatus === 'ready-check' &&
-      !tauntPlayedRef.current
-    ) {
-      tauntPlayedRef.current = true;
-      if (Math.random() < 0.5) {
-        void soundEngine.playVoiceLine('taunt_start');
-      }
-      return;
-    }
-    if (session.kind === 'twist' && !tauntPlayedRef.current) {
-      tauntPlayedRef.current = true;
-      const boss = session.twistSession.boss;
-      void soundEngine.playVoiceLine('taunt_start', {
-        captionOverride: `${boss.name}: "${boss.introLine}"`,
-      });
-      return;
-    }
-    if (session.kind === 'troll' && !tauntPlayedRef.current) {
-      tauntPlayedRef.current = true;
-      const introLine = pickGremlinIntroLine(session.trollSession.dayKey);
-      void soundEngine.playVoiceLine('gremlin_intro', {
-        captionOverride: `The Gremlin: "${introLine}"`,
-      });
-    }
-  }, [initialMatchStatus, session]);
+    return soundEngine.subscribeVoicePlaying(setVoicePlaying);
+  }, []);
+
+  // Auto-play challenge explainer ONCE per player per challenge per day on READY screen;
+  // later plays of the same challenge today stay silent (replayable via "Hear rules").
+  useEffect(() => {
+    if (!explainerSpec || tauntPlayedRef.current) return;
+    const isOnReadyScreen =
+      typingState.phase === 'ready' ||
+      (session.kind === 'live-match' && initialMatchStatus === 'ready-check');
+    if (!isOnReadyScreen) return;
+
+    const alreadySeen = Boolean(seenExplainersToday?.[explainerSpec.mode]);
+    tauntPlayedRef.current = true;
+    if (alreadySeen) return;
+
+    onMarkExplainerSeen?.(explainerSpec.mode);
+    void soundEngine.playVoiceLine(explainerSpec.category, { skippable: true });
+  }, [
+    explainerSpec,
+    initialMatchStatus,
+    onMarkExplainerSeen,
+    seenExplainersToday,
+    session.kind,
+    typingState.phase,
+  ]);
+
+  const handleHearRules = useCallback(() => {
+    if (!explainerSpec) return;
+    soundEngine.unlockFromGesture();
+    void soundEngine.playVoiceLine(explainerSpec.category, { skippable: true });
+  }, [explainerSpec]);
+
+  const handleSkipVoice = useCallback(() => {
+    soundEngine.stopActiveVoice();
+  }, []);
 
   useEffect(() => {
     soloStartRef.current = soloStartAtMs;
@@ -750,6 +817,7 @@ function ArenaRoundRunner({
 
   const triggerStartGo = useCallback(async () => {
     soundEngine.unlockFromGesture();
+    soundEngine.stopActiveVoice();
     if (typingRef.current.phase !== 'ready' || startingGoRef.current) return;
 
     if (session.kind === 'solo') {
@@ -792,6 +860,7 @@ function ArenaRoundRunner({
 
   const triggerLiveReady = useCallback(async () => {
     soundEngine.unlockFromGesture();
+    soundEngine.stopActiveVoice();
     if (session.kind !== 'live-match' || !liveMatch || readyActionPending) return;
     if (liveMatch.status !== 'ready-check' || liveMatch.readyBy?.[viewerUserId]) return;
 
@@ -1595,6 +1664,7 @@ function ArenaRoundRunner({
   }, [liveMatch, session.kind]);
 
   const handleLeaveClick = async () => {
+    soundEngine.stopActiveVoice();
     if (
       session.kind === 'live-match' &&
       liveMatch &&
@@ -1792,18 +1862,13 @@ function ArenaRoundRunner({
         </div>
 
         <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => onChangeAudio(audioProfile === 'mute' ? 'thock' : 'mute')}
-            className="btn btn-ghost btn-sm px-2"
-            title={audioProfile === 'mute' ? 'Unmute audio' : 'Mute audio'}
-          >
-            {audioProfile === 'mute' ? (
-              <VolumeX className="h-4 w-4" />
-            ) : (
-              <Volume2 className="h-4 w-4" />
-            )}
-          </button>
+          <TopAudioControls
+            musicEnabled={musicEnabled}
+            onToggleMusic={onToggleMusic}
+            soundMuted={soundMuted}
+            onToggleSound={onToggleSound}
+            compact
+          />
 
           <button
             type="button"
@@ -2045,15 +2110,39 @@ function ArenaRoundRunner({
                 ? 'Tap START or press Space / Enter · Click keys below once GO! appears'
                 : 'Ready when you are · Press Space / Enter or tap START'}
             </div>
-            <button
-              type="button"
-              disabled={startingGo}
-              onClick={() => void triggerStartGo()}
-              className="btn btn-primary btn-lg px-8"
-            >
-              <Play className="h-4 w-4 fill-current" />
-              {startingGo ? 'Starting...' : 'START'}
-            </button>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                disabled={startingGo}
+                onClick={() => void triggerStartGo()}
+                className="btn btn-primary btn-lg px-8"
+              >
+                <Play className="h-4 w-4 fill-current" />
+                {startingGo ? 'Starting...' : 'START'}
+              </button>
+              {explainerSpec && (
+                <button
+                  type="button"
+                  onClick={handleHearRules}
+                  className="btn btn-ghost btn-sm text-xs text-ink-2"
+                  data-testid="hear-rules-btn"
+                >
+                  <Volume2 className="h-3.5 w-3.5 text-accent" />
+                  Hear rules
+                </button>
+              )}
+              {voicePlaying && (
+                <button
+                  type="button"
+                  onClick={handleSkipVoice}
+                  className="btn btn-ghost btn-sm text-xs text-danger"
+                  data-testid="skip-voice-btn"
+                >
+                  <SkipForward className="h-3.5 w-3.5" />
+                  Skip
+                </button>
+              )}
+            </div>
           </div>
         )}
 
@@ -2137,6 +2226,32 @@ function ArenaRoundRunner({
             ) : (
               <div className="font-mono text-xs font-bold text-win">
                 You are ready! Waiting for opponent...
+              </div>
+            )}
+            {(explainerSpec || voicePlaying) && (
+              <div className="flex items-center justify-center gap-2 pt-0.5">
+                {explainerSpec && (
+                  <button
+                    type="button"
+                    onClick={handleHearRules}
+                    className="btn btn-ghost btn-sm text-xs text-ink-2"
+                    data-testid="hear-rules-btn"
+                  >
+                    <Volume2 className="h-3.5 w-3.5 text-accent" />
+                    Hear rules
+                  </button>
+                )}
+                {voicePlaying && (
+                  <button
+                    type="button"
+                    onClick={handleSkipVoice}
+                    className="btn btn-ghost btn-sm text-xs text-danger"
+                    data-testid="skip-voice-btn"
+                  >
+                    <SkipForward className="h-3.5 w-3.5" />
+                    Skip
+                  </button>
+                )}
               </div>
             )}
           </div>

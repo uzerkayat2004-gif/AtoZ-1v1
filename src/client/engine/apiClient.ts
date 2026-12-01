@@ -562,4 +562,21 @@ export const apiClient = {
       body: JSON.stringify({ challengeId }),
     });
   },
+  markVoiceWelcomeSeen(): Promise<{ ok: boolean; persisted: boolean }> {
+    return fetchJson('/api/voice/welcome-seen', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+  },
+  markVoiceExplainerSeen(
+    dayKey: string,
+    mode: 'solo' | '1v1' | 'twist' | 'troll' | 'cup'
+  ): Promise<{ ok: boolean; persisted: boolean }> {
+    return fetchJson('/api/voice/explainer-seen', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dayKey, mode }),
+    });
+  },
 };

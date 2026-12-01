@@ -68,6 +68,7 @@ export type GameSettings = {
   sfxVolume: number;
   voiceVolume: number;
   musicVolume: number;
+  musicEnabled: boolean;
   masterMuted: boolean;
   voiceEnabled: boolean;
   captionsEnabled: boolean;
@@ -727,6 +728,20 @@ export type CustomChallengeView = {
   remainingDailyQuota: number;
 };
 
+export type VoiceSessionState = {
+  announcerId: 'kai' | 'vex' | 'rex' | 'jade' | 'koa' | 'sunny';
+  announcerName: string;
+  announcerArchetype: string;
+  welcomeSeen: boolean;
+  seenExplainersToday: {
+    solo: boolean;
+    '1v1': boolean;
+    twist: boolean;
+    troll: boolean;
+    cup: boolean;
+  };
+};
+
 export type InitPayload = {
   loggedIn: boolean;
   serverNow: number;
@@ -753,6 +768,7 @@ export type InitPayload = {
   inviteRoomCode?: string | null | undefined;
   customChallenge?: CustomChallengeView | null | undefined;
   postedResultToday?: boolean | undefined;
+  voiceState?: VoiceSessionState | undefined;
   boards: Record<BoardTabId, LeaderboardResponse>;
 };
 

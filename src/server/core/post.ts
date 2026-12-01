@@ -1,5 +1,10 @@
 import { context, reddit, redis } from '@devvit/web/server';
-import { getDailyMetadata, getUtcDayKey, getYesterdayDayKey } from '../../shared/calendar';
+import {
+  getAtoZDayIndex,
+  getDailyMetadata,
+  getUtcDayKey,
+  getYesterdayDayKey,
+} from '../../shared/calendar';
 import {
   applyCommunityChallengeToMetadata,
   type CommunityChallengeSpec,
@@ -26,26 +31,30 @@ export async function getOrAssignPostNumber(
   dayKey: string,
   createIfMissing = false
 ): Promise<number> {
+  const calendarDay = getAtoZDayIndex(dayKey);
   const dayNumKey = REDIS_KEYS.dayPostNumber(dayKey);
   const existing = await redis.get(dayNumKey);
   if (existing) {
     const parsed = Number.parseInt(existing, 10);
     if (Number.isFinite(parsed) && parsed >= 1) {
-      return parsed;
+      return Math.max(parsed, calendarDay);
     }
   }
 
   const counterRaw = await redis.get(REDIS_KEYS.postNumberCounter);
   if (!createIfMissing && !counterRaw) {
-    return 1;
+    return calendarDay;
   }
 
   if (!createIfMissing) {
-    const parsedCounter = counterRaw ? Number.parseInt(counterRaw, 10) : 1;
-    return Number.isFinite(parsedCounter) && parsedCounter >= 1 ? parsedCounter : 1;
+    const parsedCounter = counterRaw ? Number.parseInt(counterRaw, 10) : calendarDay;
+    return Math.max(
+      Number.isFinite(parsedCounter) && parsedCounter >= 1 ? parsedCounter : calendarDay,
+      calendarDay
+    );
   }
 
-  const nextNum = await redis.incrBy(REDIS_KEYS.postNumberCounter, 1);
+  const nextNum = Math.max(await redis.incrBy(REDIS_KEYS.postNumberCounter, 1), calendarDay);
   await redis.set(dayNumKey, String(nextNum));
   return nextNum;
 }

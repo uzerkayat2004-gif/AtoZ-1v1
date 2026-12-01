@@ -31,6 +31,7 @@ import {
   isTrollKeyboardDay,
   TROLL_LIMIT_MS,
 } from '../../shared/troll';
+import { getDailyAnnouncerForDay, type ExplainerChallengeKind } from '../../shared/voices';
 import type {
   BoardTabId,
   DuelDailyStatus,
@@ -46,6 +47,7 @@ import type {
   TrollPrankSpec,
   TrollStatus,
   TwistStatus,
+  VoiceSessionState,
 } from '../../shared/types';
 
 export const REDIS_KEYS = {
@@ -112,6 +114,9 @@ export const REDIS_KEYS = {
   ) => `share:${dayKey}:${kind}:${userId}`,
   flaggedIds: 'flagged:runs:ids',
   flaggedRun: (id: string) => `flagged:run:${id}`,
+  voiceWelcomeSeen: (userId: string) => `voice:welcome:${userId}`,
+  voiceExplainerSeen: (dayKey: string, userId: string, mode: ExplainerChallengeKind) =>
+    `voice:explainer:${dayKey}:${userId}:${mode}`,
 };
 
 export function createRandomId(prefix: string): string {
@@ -2131,4 +2136,66 @@ export async function recordTrollDailyFinish(params: {
     beatenByCount: Number.isFinite(beatenByCount) ? beatenByCount : 0,
     badgeNewlyUnlocked,
   };
+}
+
+export async function getVoiceSessionState(
+  userId: string | null,
+  dayKey: string
+): Promise<VoiceSessionState> {
+  const announcer = getDailyAnnouncerForDay(dayKey);
+  const announcerId =
+    announcer.id === 'aura9' || announcer.id === 'gremlin' ? 'kai' : announcer.id;
+
+  if (!userId) {
+    return {
+      announcerId,
+      announcerName: announcer.name,
+      announcerArchetype: announcer.archetype,
+      welcomeSeen: false,
+      seenExplainersToday: {
+        solo: false,
+        '1v1': false,
+        twist: false,
+        troll: false,
+        cup: false,
+      },
+    };
+  }
+
+  const [welcomeRaw, soloRaw, duelRaw, twistRaw, trollRaw, cupRaw] = await Promise.all([
+    redis.get(REDIS_KEYS.voiceWelcomeSeen(userId)),
+    redis.get(REDIS_KEYS.voiceExplainerSeen(dayKey, userId, 'solo')),
+    redis.get(REDIS_KEYS.voiceExplainerSeen(dayKey, userId, '1v1')),
+    redis.get(REDIS_KEYS.voiceExplainerSeen(dayKey, userId, 'twist')),
+    redis.get(REDIS_KEYS.voiceExplainerSeen(dayKey, userId, 'troll')),
+    redis.get(REDIS_KEYS.voiceExplainerSeen(dayKey, userId, 'cup')),
+  ]);
+
+  return {
+    announcerId,
+    announcerName: announcer.name,
+    announcerArchetype: announcer.archetype,
+    welcomeSeen: Boolean(welcomeRaw),
+    seenExplainersToday: {
+      solo: Boolean(soloRaw),
+      '1v1': Boolean(duelRaw),
+      twist: Boolean(twistRaw),
+      troll: Boolean(trollRaw),
+      cup: Boolean(cupRaw),
+    },
+  };
+}
+
+export async function markVoiceWelcomeSeen(userId: string): Promise<void> {
+  await redis.set(REDIS_KEYS.voiceWelcomeSeen(userId), '1');
+}
+
+export async function markVoiceExplainerSeen(
+  userId: string,
+  dayKey: string,
+  mode: ExplainerChallengeKind
+): Promise<void> {
+  await redis.set(REDIS_KEYS.voiceExplainerSeen(dayKey, userId, mode), '1', {
+    expiration: new Date(Date.now() + BOARD_CONFIG.dailyKeyTtlSec * 1000),
+  });
 }

@@ -22,11 +22,15 @@ import {
   Zap,
 } from 'lucide-react';
 import { BOT_PRESETS } from '../../shared/bots';
-import { formatLocalAndUtcTime, formatUtcResetCountdown } from '../../shared/calendar';
+import {
+  formatLocalResetTimeShort,
+  formatShortUtcDate,
+} from '../../shared/calendar';
 import { formatRemainingTimeShort } from '../../shared/cup';
 import { getCountryByCode } from '../../shared/countries';
 import { formatPlacementLabel, getTierInfo, isPlaced } from '../../shared/elo';
 import { SEQUENCE_LABELS } from '../../shared/sequences';
+import { getDailyAnnouncerForDay } from '../../shared/voices';
 import type {
   BotPreset,
   CupMatch,
@@ -43,6 +47,7 @@ import { CountryFlag } from '../components/CountryFlag';
 import { CupView } from '../components/CupView';
 import { Logo } from '../components/Logo';
 import { TierBadge } from '../components/TierBadge';
+import { TopAudioControls } from '../components/TopAudioControls';
 import { getServerNowMs } from '../engine/apiClient';
 import { soundEngine } from '../engine/soundEngine';
 import { formatLimitSeconds, formatMs } from '../engine/typingEngine';
@@ -59,6 +64,10 @@ type HomeViewProps = {
   onSelectTab: (tab: ShellNavTab) => void;
   theme: ThemeMode;
   onToggleTheme: () => void;
+  musicEnabled: boolean;
+  onToggleMusic: () => void;
+  soundMuted: boolean;
+  onToggleSound: () => void;
   onOpenSettings: () => void;
   onOpenCountryPicker: () => void;
   onRefreshBoards: () => void;
@@ -97,6 +106,10 @@ export function HomeView({
   onSelectTab,
   theme,
   onToggleTheme,
+  musicEnabled,
+  onToggleMusic,
+  soundMuted,
+  onToggleSound,
   onOpenSettings,
   onOpenCountryPicker,
   onRefreshBoards,
@@ -137,17 +150,19 @@ export function HomeView({
     loggedIn,
     rankedStanding,
     cupSummary,
+    voiceState,
   } = init;
-  const resetLabel = formatUtcResetCountdown(nowMs);
+  const resetShortLabel = formatLocalResetTimeShort(nowMs);
+  const shortDateLabel = formatShortUtcDate(daily.dayKey);
+  const displayDayNumber = Math.max(daily.postNumber, profile?.streak ?? 1);
+  const activeAnnouncer = getDailyAnnouncerForDay(init.postDayKey);
+  const announcerName = voiceState?.announcerName ?? activeAnnouncer.name;
+  const announcerArchetype = voiceState?.announcerArchetype ?? activeAnnouncer.archetype;
   const elo = profile?.rating ?? 1000;
   const rankedPlayed = (profile?.rankedWins ?? 0) + (profile?.rankedLosses ?? 0);
   const placed = isPlaced(rankedPlayed);
   const tierInfo = getTierInfo(elo);
   const playerCountry = getCountryByCode(profile?.countryCode);
-  const top3Solo = init.boards['today-solo'].rows.slice(0, 3);
-  const top3Duel = init.boards['today-1v1'].rows.slice(0, 3);
-  const top3Twist = init.boards['today-twist'].rows.slice(0, 3);
-  const top3Cup = cupSummary.topPodium ?? [];
 
   const cupActiveMatch = cup?.viewerActiveMatch ?? null;
   const cupPlayableMatch =
@@ -161,10 +176,31 @@ export function HomeView({
       ? cupActiveMatch
       : null;
   const cupFinalMatch = cup?.playoffMatches.find((m) => m.roundKind === 'final') ?? null;
+  const cupDecided = Boolean(
+    cupSummary.grandFinalReadyToWatch ||
+      cupSummary.phase === 'finished' ||
+      cupSummary.champion
+  );
   const cupBotsWon = Boolean(
     cupSummary.champion?.isBot ||
       (cupFinalMatch && cupFinalMatch.p1?.isBot && cupFinalMatch.p2?.isBot)
   );
+  const cupStatusPill = cupDecided
+    ? 'Cup Decided'
+    : `${cupSummary.phaseLabel} · ${formatRemainingTimeShort(cupSummary.windowEndAt - nowMs)}`;
+
+  const cupYourRankLabel = (() => {
+    if (cupSummary.champion && profile && cupSummary.champion.userId === profile.userId) {
+      return '🏆 #1';
+    }
+    const podiumHit = profile
+      ? (cupSummary.topPodium ?? []).find((p) => p.userId === profile.userId)
+      : undefined;
+    if (podiumHit) return podiumHit.placeLabel;
+    if (cup?.viewerEliminated) return 'Out';
+    if (cupSummary.joined) return 'In';
+    return '—';
+  })();
 
   const switchTab = (tab: ShellNavTab) => {
     soundEngine.unlockFromGesture();
@@ -173,10 +209,10 @@ export function HomeView({
   };
 
   return (
-    <div className="relative z-10 flex min-h-dvh flex-col sm:h-dvh sm:flex-row sm:overflow-hidden">
+    <div className="relative z-10 flex min-h-dvh w-full overflow-x-hidden flex-col sm:h-dvh sm:flex-row sm:overflow-hidden">
       {/* Desktop / Wide Left Sidebar (>= 640px) */}
       <aside className="hidden sm:flex sm:h-full sm:w-60 lg:w-64 sm:shrink-0 sm:flex-col sm:p-3">
-        <div className="glass-dock flex h-full flex-col justify-between rounded-3xl p-3.5">
+        <div className="glass-dock flex h-full flex-col justify-between overflow-y-auto rounded-3xl p-3.5">
           <div className="space-y-4">
             <div className="px-1 pt-1">
               <button
@@ -289,20 +325,20 @@ export function HomeView({
       <header className="glass-dock mx-2 mt-2 flex items-center justify-between gap-2 rounded-2xl px-3 py-2 sm:hidden">
         <Logo compact />
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1">
           {profile && profile.streak > 0 && (
             <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-amber-400/40 bg-amber-500/12 px-2 py-0.5 font-mono text-[11px] font-extrabold text-amber-700 dark:text-[#F5DFC9]">
               <Flame className="h-3 w-3 text-amber-500" />
               {profile.streak}
             </span>
           )}
-          {profile && (
-            <AvatarCircle
-              username={profile.username}
-              snoovatarUrl={profile.snoovatarUrl}
-              size="xs"
-            />
-          )}
+          <TopAudioControls
+            musicEnabled={musicEnabled}
+            onToggleMusic={onToggleMusic}
+            soundMuted={soundMuted}
+            onToggleSound={onToggleSound}
+            compact
+          />
           <button
             type="button"
             onClick={onToggleTheme}
@@ -322,89 +358,139 @@ export function HomeView({
         </div>
       </header>
 
-      {/* Main Content Area */}
-      <main className="flex-1 overflow-y-auto px-3 pt-3 pb-20 sm:px-6 sm:pt-5 sm:pb-0 lg:px-8">
-        {/* TAB 1: TODAY (Default) */}
-        {activeTab === 'today' && (
-          <div className="flex w-full flex-col gap-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <div className="eyebrow">
-                  AtoZ Day {daily.postNumber} · {daily.formattedDate}
-                </div>
-                <h1 className="text-xl font-extrabold tracking-tight text-ink sm:text-2xl">
-                  Today&apos;s Challenges
-                </h1>
-                {daily.communityAuthorUsername && (
-                  <div className="mt-1 inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 font-mono text-[11px] font-extrabold text-amber-700 dark:text-amber-300">
-                    💡 Today&apos;s challenge by u/{daily.communityAuthorUsername}
-                  </div>
-                )}
-              </div>
+      {/* Right Column: Persistent Desktop Top Bar + Scrollable Main Content */}
+      <div className="flex min-w-0 flex-1 flex-col overflow-x-hidden sm:h-full">
+        {/* Desktop Persistent Top Bar (>= 640px) — Music & Sound toggles always visible */}
+        <div
+          className="hidden items-center justify-between gap-3 border-b border-line/60 px-6 py-2 sm:flex lg:px-8"
+          data-testid="desktop-top-bar"
+        >
+          <div className="flex min-w-0 items-center gap-2 text-xs font-semibold text-ink-3">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-line bg-white/70 px-2.5 py-0.5 font-mono text-[11px] font-bold text-ink-2 dark:bg-[#1E1D1B]">
+              <span>🎙️</span>
+              <span className="truncate">
+                {announcerName} · {announcerArchetype}
+              </span>
+            </span>
+          </div>
 
+          <div className="flex shrink-0 items-center gap-1.5">
+            <TopAudioControls
+              musicEnabled={musicEnabled}
+              onToggleMusic={onToggleMusic}
+              soundMuted={soundMuted}
+              onToggleSound={onToggleSound}
+            />
+            <button
+              type="button"
+              onClick={onToggleTheme}
+              className="btn btn-ghost btn-sm px-2"
+              aria-label="Toggle theme"
+              title="Toggle theme"
+            >
+              {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="btn btn-ghost btn-sm px-2"
+              aria-label="Open settings"
+              title="Settings"
+            >
+              <Settings className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Main Content Area */}
+        <main className="min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-3 pt-3 pb-20 sm:px-6 sm:pt-4 sm:pb-0 lg:px-8">
+        {/* TAB 1: TODAY (Default) — Clean single-column layout */}
+        {activeTab === 'today' && (
+          <div className="mx-auto flex w-full max-w-3xl flex-col gap-3.5" data-testid="today-clean-layout">
+            {/* a) One compact line: "Day N · Dec 1" + streak + "Resets 5:30 AM IST" */}
+            <div
+              className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-0.5"
+              data-testid="today-header-line"
+            >
               <div className="flex flex-wrap items-center gap-2">
-                {profile && (
-                  <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-amber-400/40 bg-amber-500/12 px-2.5 py-1 font-mono text-xs font-extrabold text-amber-700 dark:text-[#F5DFC9]">
-                    <Flame className="h-3.5 w-3.5 text-amber-500" />
+                <h1 className="text-base font-extrabold tracking-tight text-ink sm:text-lg">
+                  Day {displayDayNumber} · {shortDateLabel}
+                </h1>
+                {profile && profile.streak > 0 && (
+                  <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-amber-400/40 bg-amber-500/12 px-2 py-0.5 font-mono text-[11px] font-extrabold text-amber-700 dark:text-[#F5DFC9]">
+                    <Flame className="h-3 w-3 text-amber-500" />
                     {profile.streak}d streak
                   </span>
                 )}
-                <span className="inline-flex items-center gap-1 rounded-full border border-line bg-white/80 px-2.5 py-1 font-mono text-[11px] font-bold text-ink-2 sm:text-xs dark:bg-[#1E1D1B]">
-                  <Clock className="h-3.5 w-3.5 shrink-0 text-accent" />
-                  <span>{resetLabel}</span>
-                </span>
               </div>
+
+              <span
+                className="inline-flex items-center gap-1 font-mono text-xs font-bold text-ink-2"
+                data-testid="today-reset-label"
+              >
+                <Clock className="h-3.5 w-3.5 shrink-0 text-accent" />
+                <span>{resetShortLabel}</span>
+              </span>
             </div>
 
-            {/* 2x2 Daily Grid: Row 1 = Solo | 1v1, Row 2 = Twist | Cup (1-per-row same order on mobile) */}
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2" data-testid="today-2x2-grid">
-              {/* Cell 1: Today's Solo */}
-              <div className="flex flex-col gap-2.5" data-testid="today-card-solo">
-                <div className="glass-bezel flex-1">
-                  <div className="glass-chamber dot-matrix flex h-full flex-col justify-between gap-3 p-4">
-                    <div>
-                      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
-                        <span className="inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-accent">
-                          <Timer className="h-3.5 w-3.5" />
-                          TODAY&apos;S SOLO
-                        </span>
-                        <span className="shrink-0 whitespace-nowrap rounded-full bg-black/5 px-2.5 py-0.5 font-mono text-[11px] font-bold text-ink-2 dark:bg-white/8">
-                          {formatLimitSeconds(daily.solo.limitMs)} limit
-                        </span>
-                      </div>
+            {daily.communityAuthorUsername && (
+              <div className="inline-flex w-fit items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 font-mono text-[11px] font-extrabold text-amber-700 dark:text-amber-300">
+                💡 Today&apos;s challenge by u/{daily.communityAuthorUsername}
+              </div>
+            )}
 
-                      <h2 className="mt-1.5 text-xl font-extrabold text-ink">{daily.solo.name}</h2>
-                      <p className="mt-0.5 truncate text-xs font-semibold italic text-ink-2">
-                        &ldquo;{daily.trollLine}&rdquo;
-                      </p>
-                    </div>
+            {/* b) Hero card: Today's Solo with big button INSIDE the card */}
+            <div className="glass-bezel" data-testid="today-card-solo">
+              <div className="glass-chamber dot-matrix flex flex-col gap-3 p-4 sm:p-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-accent">
+                    <Timer className="h-3.5 w-3.5" />
+                    TODAY&apos;S SOLO
+                  </span>
+                  <span className="rounded-full bg-black/5 px-2.5 py-0.5 font-mono text-[11px] font-bold text-ink-2 dark:bg-white/8">
+                    {daily.solo.letterCount} letters · {formatLimitSeconds(daily.solo.limitMs)} limit
+                  </span>
+                </div>
 
-                    {soloStatus.completed && soloStatus.officialTimeMs !== null ? (
-                      <div className="subtile flex items-center justify-between rounded-xl px-3 py-2 text-xs">
-                        <span className="inline-flex items-center gap-1.5 font-bold text-win">
-                          <CheckCircle2 className="h-4 w-4" />
-                          {formatMs(soloStatus.officialTimeMs)}
-                        </span>
-                        <span className="font-mono font-bold text-ink-2">
-                          {soloStatus.unverified
-                            ? 'Pending review'
-                            : soloStatus.rank !== null
-                              ? `#${soloStatus.rank} today`
-                              : 'Locked'}
-                        </span>
-                      </div>
-                    ) : (
-                      <div className="subtile rounded-xl px-3 py-2 text-xs font-semibold text-ink-2">
-                        {daily.solo.letterCount} letters · First finish locks rank
-                      </div>
-                    )}
-                  </div>
+                <div className="space-y-1">
+                  <h2 className="text-xl font-extrabold tracking-tight text-ink sm:text-2xl">
+                    {daily.solo.name}
+                  </h2>
+                  <p className="whitespace-normal break-words text-xs font-semibold italic leading-relaxed text-ink-2 sm:text-sm">
+                    &ldquo;{daily.trollLine}&rdquo;
+                  </p>
+                </div>
+
+                <div className="subtile flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs">
+                  {soloStatus.completed && soloStatus.officialTimeMs !== null ? (
+                    <>
+                      <span className="inline-flex items-center gap-1.5 font-bold text-win">
+                        <CheckCircle2 className="h-4 w-4 shrink-0" />
+                        {formatMs(soloStatus.officialTimeMs)}
+                      </span>
+                      <span className="font-mono font-bold text-ink-2">
+                        {soloStatus.unverified
+                          ? 'Pending review'
+                          : soloStatus.rank !== null
+                            ? `#${soloStatus.rank} of ${soloStatus.totalPlayers} today`
+                            : 'Locked'}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="font-semibold text-ink-2">First finish locks your rank</span>
+                      <span className="font-mono font-bold text-ink-3">
+                        {soloStatus.totalPlayers} played today
+                      </span>
+                    </>
+                  )}
                 </div>
 
                 <button
                   type="button"
                   onClick={loggedIn ? onStartSoloDaily : onRequireLogin}
                   className="btn btn-primary btn-lg w-full"
+                  data-testid="today-solo-btn"
                 >
                   <Timer className="h-4 w-4" />
                   {!loggedIn
@@ -415,110 +501,92 @@ export function HomeView({
                   <ArrowRight className="h-4 w-4" />
                 </button>
               </div>
+            </div>
 
-              {/* Cell 2: Today's 1v1 */}
-              <div className="flex flex-col gap-2.5" data-testid="today-card-1v1">
-                <div className="glass-bezel flex-1">
-                  <div className="glass-chamber dot-matrix flex h-full flex-col justify-between gap-3 p-4">
-                    <div>
-                      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
-                        <span className="inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-accent">
-                          <Swords className="h-3.5 w-3.5" />
-                          TODAY&apos;S 1V1
-                        </span>
-                        <span className="shrink-0 whitespace-nowrap rounded-full bg-black/5 px-2.5 py-0.5 font-mono text-[11px] font-bold text-ink-2 dark:bg-white/8">
-                          {daily.duel.kind === 'win-streak' ? '3 Wins' : 'Bo3'} ·{' '}
-                          {formatLimitSeconds(daily.duel.roundLimitMs)} limit
-                        </span>
-                      </div>
-
-                      <h2 className="mt-1.5 text-xl font-extrabold text-ink">{daily.duel.name}</h2>
-                      <p className="mt-0.5 truncate text-xs font-semibold italic text-ink-2">
-                        &ldquo;{daily.duelHook}&rdquo;
-                      </p>
+            {/* c) Compact rows — one per mode (1v1, Twist, Troll, Cup), buttons INSIDE card */}
+            <div className="flex flex-col gap-2.5" data-testid="today-mode-rows">
+              {/* Row 1: Today's 1v1 */}
+              <div
+                className="card flex flex-col gap-3 rounded-2xl p-3.5 sm:flex-row sm:items-center sm:justify-between"
+                data-testid="today-card-1v1"
+              >
+                <div className="flex min-w-0 flex-1 items-start gap-3">
+                  <span className="subtile mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-accent">
+                    <Swords className="h-4 w-4" />
+                  </span>
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <span className="text-sm font-extrabold text-ink">
+                        1v1 · {daily.duel.name}
+                      </span>
+                      <span className="rounded-full bg-black/5 px-2 py-0.5 font-mono text-[10px] font-bold text-ink-2 dark:bg-white/8">
+                        {daily.duel.kind === 'win-streak' ? '3 Wins' : 'Bo3'} ·{' '}
+                        {formatLimitSeconds(daily.duel.roundLimitMs)}
+                      </span>
                     </div>
-
-                    {duelStatus.completed && duelStatus.officialTimeMs !== null ? (
-                      <div className="subtile flex items-center justify-between rounded-xl px-3 py-2 text-xs">
-                        <span className="inline-flex items-center gap-1.5 font-bold text-win">
-                          <CheckCircle2 className="h-4 w-4" />
-                          {formatMs(duelStatus.officialTimeMs)}
+                    <p className="whitespace-normal break-words text-xs font-medium leading-snug text-ink-2">
+                      {daily.duelHook}
+                    </p>
+                    <div className="pt-0.5 font-mono text-[11px] font-bold text-ink-3">
+                      {duelStatus.completed && duelStatus.officialTimeMs !== null ? (
+                        <span className="text-win">
+                          ✓ {formatMs(duelStatus.officialTimeMs)}
+                          {duelStatus.rank !== null ? ` · #${duelStatus.rank} today` : ''}
                         </span>
-                        <span className="font-mono font-bold text-ink-2">
-                          {duelStatus.rank !== null ? `#${duelStatus.rank} today` : 'Locked'}
+                      ) : daily.duel.kind === 'win-streak' && duelStatus.streakCount > 0 ? (
+                        <span className="text-accent">
+                          Streak {duelStatus.streakCount}/3 wins
                         </span>
-                      </div>
-                    ) : daily.duel.kind === 'win-streak' && duelStatus.streakCount > 0 ? (
-                      <div className="subtile flex items-center justify-between rounded-xl px-3 py-2 text-xs">
-                        <span className="font-bold text-accent">
-                          Streak: {duelStatus.streakCount} / 3 wins
-                        </span>
-                        <span className="font-mono text-ink-2">
-                          {duelStatus.streakClean ? 'Clean run' : 'Retry'}
-                        </span>
-                      </div>
-                    ) : (
-                      <div className="subtile rounded-xl px-3 py-2 text-xs font-semibold text-ink-2">
-                        Find an opponent
-                      </div>
-                    )}
+                      ) : (
+                        'Head-to-head live duel'
+                      )}
+                    </div>
                   </div>
                 </div>
 
                 <button
                   type="button"
                   onClick={loggedIn ? onStartDuelDaily : onRequireLogin}
-                  className="btn btn-secondary btn-lg w-full"
+                  className="btn btn-secondary btn-sm w-full shrink-0 sm:w-auto"
+                  data-testid="today-1v1-btn"
                 >
-                  <Swords className="h-4 w-4" />
-                  {!loggedIn ? 'Log in for 1v1' : '1v1 Me'}
-                  <ArrowRight className="h-4 w-4" />
+                  {!loggedIn ? 'Log in' : '1v1 Me'}
+                  <ArrowRight className="h-3.5 w-3.5" />
                 </button>
               </div>
 
-              {/* Cell 3: Daily Twist */}
-              <div className="flex flex-col gap-2.5" data-testid="today-twist-card">
-                <div className="glass-bezel flex-1">
-                  <div className="glass-chamber dot-matrix flex h-full flex-col justify-between gap-3 p-4">
-                    <div>
-                      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
-                        <span className="inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-purple-600 dark:text-purple-300">
-                          <Zap className="h-3.5 w-3.5" />
-                          DAILY TWIST
-                        </span>
-                        <span className="shrink-0 whitespace-nowrap rounded-full bg-black/5 px-2.5 py-0.5 font-mono text-[11px] font-bold text-ink-2 dark:bg-white/8">
-                          {formatLimitSeconds(twistStatus.twist.limitMs)} limit
-                        </span>
-                      </div>
-
-                      <h2 className="mt-1.5 text-xl font-extrabold text-ink">
-                        {twistStatus.twist.name}
-                      </h2>
-                      <p className="mt-0.5 truncate text-xs font-semibold italic text-ink-2">
-                        {twistStatus.twist.rule}
-                      </p>
+              {/* Row 2: Daily Twist */}
+              <div
+                className="card flex flex-col gap-3 rounded-2xl p-3.5 sm:flex-row sm:items-center sm:justify-between"
+                data-testid="today-twist-card"
+              >
+                <div className="flex min-w-0 flex-1 items-start gap-3">
+                  <span className="subtile mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-purple-600 dark:text-purple-300">
+                    <Zap className="h-4 w-4" />
+                  </span>
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <span className="text-sm font-extrabold text-ink">
+                        Twist · {twistStatus.twist.name}
+                      </span>
+                      <span className="rounded-full bg-black/5 px-2 py-0.5 font-mono text-[10px] font-bold text-ink-2 dark:bg-white/8">
+                        Boss: {twistStatus.boss.name} ({formatMs(twistStatus.bossTargetMs)})
+                      </span>
                     </div>
-
-                    <div className="subtile flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs">
-                      <span className="inline-flex min-w-0 items-center gap-1.5 font-semibold text-ink-2">
-                        <Bot className="h-3.5 w-3.5 shrink-0 text-accent" />
-                        <span className="truncate">
-                          Boss: <strong className="text-ink">{twistStatus.boss.name}</strong> ·{' '}
-                          <span className="font-mono">{formatMs(twistStatus.bossTargetMs)}</span>
+                    <p className="whitespace-normal break-words text-xs font-medium leading-snug text-ink-2">
+                      {twistStatus.twist.rule}
+                    </p>
+                    <div className="pt-0.5 font-mono text-[11px] font-bold text-ink-3">
+                      {twistStatus.completed && twistStatus.officialTimeMs !== null ? (
+                        <span className="text-win">
+                          ✓ {formatMs(twistStatus.officialTimeMs)}
+                          {twistStatus.rank ? ` · #${twistStatus.rank} today` : ''}
                         </span>
-                      </span>
-                      <span className="shrink-0 font-mono font-bold text-ink-2">
-                        {twistStatus.completed && twistStatus.officialTimeMs !== null ? (
-                          <span className="text-win">
-                            ✓ {formatMs(twistStatus.officialTimeMs)}
-                            {twistStatus.rank ? ` #${twistStatus.rank}` : ''}
-                          </span>
-                        ) : twistStatus.beatenByCount >= 5 ? (
-                          `${twistStatus.beatenByCount} beat boss`
-                        ) : (
-                          'Beat boss'
-                        )}
-                      </span>
+                      ) : twistStatus.beatenByCount >= 5 ? (
+                        `${twistStatus.beatenByCount} beat boss today`
+                      ) : (
+                        `Beat ${twistStatus.boss.name} for the Boss badge`
+                      )}
                     </div>
                   </div>
                 </div>
@@ -526,64 +594,105 @@ export function HomeView({
                 <button
                   type="button"
                   onClick={loggedIn ? onStartTwistDaily : onRequireLogin}
-                  className="btn btn-secondary btn-lg w-full"
+                  className="btn btn-secondary btn-sm w-full shrink-0 sm:w-auto"
                   data-testid="play-twist-btn"
                 >
-                  <Zap className="h-4 w-4 text-purple-500" />
-                  {loggedIn ? 'Play Twist' : 'Log in for Twist'}
-                  <ArrowRight className="h-4 w-4" />
+                  {loggedIn ? 'Play Twist' : 'Log in'}
+                  <ArrowRight className="h-3.5 w-3.5" />
                 </button>
               </div>
 
-              {/* Cell 4: Daily Cup */}
-              <div className="flex flex-col gap-2.5" data-testid="today-cup-card">
-                <div className="glass-bezel flex-1">
-                  <div className="glass-chamber dot-matrix flex h-full flex-col justify-between gap-3 p-4">
-                    <div>
-                      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
-                        <span className="inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-amber-600 dark:text-amber-300">
-                          <Trophy className="h-3.5 w-3.5" />
-                          DAILY CUP
+              {/* Row 3: Daily Troll ("The Gremlin") */}
+              {trollStatus && (
+                <div
+                  className="card flex flex-col gap-3 rounded-2xl p-3.5 sm:flex-row sm:items-center sm:justify-between"
+                  data-testid="today-troll-card"
+                >
+                  <div className="flex min-w-0 flex-1 items-start gap-3">
+                    <span className="subtile mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-base">
+                      👹
+                    </span>
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <span className="text-sm font-extrabold text-ink">
+                          Troll · The Gremlin
                         </span>
-                        <span className="shrink-0 whitespace-nowrap rounded-full bg-black/5 px-2.5 py-0.5 font-mono text-[11px] font-bold text-ink-2 dark:bg-white/8">
-                          {cupSummary.phaseLabel} · {formatRemainingTimeShort(cupSummary.windowEndAt - nowMs)}
+                        <span className="rounded-full bg-black/5 px-2 py-0.5 font-mono text-[10px] font-bold text-ink-2 dark:bg-white/8">
+                          Target {formatMs(trollStatus.gremlinTargetMs)} · No Elo
                         </span>
                       </div>
-
-                      <h2 className="mt-1.5 text-xl font-extrabold text-ink">
-                        {cupSummary.grandFinalReadyToWatch
-                          ? cupBotsWon
-                            ? 'Bots Reigned Today'
-                            : `u/${cupSummary.champion?.username ?? 'Champion'} Won!`
-                          : 'Async 1v1 Tournament'}
-                      </h2>
-                      <p className="mt-0.5 truncate text-xs font-semibold italic text-ink-2">
-                        {cupSummary.grandFinalReadyToWatch && cupBotsWon
-                          ? "Bots won today's Cup, beat them tomorrow"
-                          : cupSummary.grandFinalReadyToWatch
-                            ? 'Grand Final replay is ready — watch the decider.'
-                            : cup?.viewerEliminated
-                              ? "You're out — watch the rest of the bracket."
-                              : 'GSL 4-player groups into single-elimination playoffs.'}
+                      <p className="whitespace-normal break-words text-xs font-medium leading-snug text-ink-2">
+                        3 secret pranks seeded for everyone today — beat The Gremlin for Gremlin Slayer.
                       </p>
+                      <div className="pt-0.5 font-mono text-[11px] font-bold text-ink-3">
+                        {trollStatus.completed && trollStatus.officialTimeMs !== null ? (
+                          <span className="text-win">
+                            ✓ {formatMs(trollStatus.officialTimeMs)}
+                            {trollStatus.rank ? ` · #${trollStatus.rank}` : ''}
+                            {trollStatus.beatGremlin ? ' · Slayer' : ''}
+                          </span>
+                        ) : trollStatus.trollStreak > 0 ? (
+                          `${trollStatus.trollStreak}d troll streak`
+                        ) : (
+                          'Face today’s pranks'
+                        )}
+                      </div>
                     </div>
+                  </div>
 
-                    <div className="subtile flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs">
-                      <span className="truncate font-semibold text-ink-2">
-                        {cupPlayableMatch
-                          ? `Next: ${cupPlayableMatch.roundLabel} (Bo${cupPlayableMatch.seriesFormat})`
-                          : cupSummary.joined
-                            ? 'Entered · Async windows'
-                            : `${cupSummary.entrantCount} entered today`}
+                  <button
+                    type="button"
+                    onClick={loggedIn ? onStartTrollDaily : onRequireLogin}
+                    className="btn btn-secondary btn-sm w-full shrink-0 sm:w-auto"
+                    data-testid="play-troll-btn"
+                  >
+                    {!loggedIn ? 'Log in' : trollStatus.completed ? 'Replay Troll' : 'Play Troll'}
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {/* Row 4: Daily Cup */}
+              <div
+                className="card flex flex-col gap-3 rounded-2xl p-3.5 sm:flex-row sm:items-center sm:justify-between"
+                data-testid="today-cup-card"
+              >
+                <div className="flex min-w-0 flex-1 items-start gap-3">
+                  <span className="subtile mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-amber-600 dark:text-amber-300">
+                    <Trophy className="h-4 w-4" />
+                  </span>
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <span className="text-sm font-extrabold text-ink">
+                        Daily Cup
                       </span>
-                      <span className="shrink-0 font-mono text-[11px] font-bold text-ink-2">
-                        {formatLocalAndUtcTime(cupSummary.windowEndAt)}
+                      <span
+                        className="rounded-full bg-black/5 px-2 py-0.5 font-mono text-[10px] font-bold text-ink-2 dark:bg-white/8"
+                        data-testid="today-cup-status-pill"
+                      >
+                        {cupStatusPill}
                       </span>
+                    </div>
+                    <p className="whitespace-normal break-words text-xs font-medium leading-snug text-ink-2">
+                      {cupDecided && cupBotsWon
+                        ? "Bots won today's Cup, beat them tomorrow."
+                        : cupDecided
+                          ? `u/${cupSummary.champion?.username ?? 'Champion'} won today's Cup — Grand Final replay ready.`
+                          : cup?.viewerEliminated
+                            ? "You're out — watch the rest of the bracket."
+                            : 'Async 1v1 tournament: 4-player groups into single-elimination playoffs.'}
+                    </p>
+                    <div className="pt-0.5 font-mono text-[11px] font-bold text-ink-3">
+                      {cupPlayableMatch
+                        ? `Next: ${cupPlayableMatch.roundLabel} (Bo${cupPlayableMatch.seriesFormat})`
+                        : cupSummary.joined
+                          ? `Entered · ${cupSummary.entrantCount} players`
+                          : `${cupSummary.entrantCount} entered today`}
                     </div>
                   </div>
                 </div>
 
-                {cupPlayableMatch || (cupSummary.viewerHasPlayableMatch && !cupSummary.grandFinalReadyToWatch) ? (
+                {cupPlayableMatch || (cupSummary.viewerHasPlayableMatch && !cupDecided) ? (
                   <button
                     type="button"
                     disabled={cupStartingMatch}
@@ -596,23 +705,21 @@ export function HomeView({
                         switchTab('cup');
                       }
                     }}
-                    className="btn btn-primary btn-lg w-full"
+                    className="btn btn-primary btn-sm w-full shrink-0 sm:w-auto"
                     data-testid="today-cup-action-btn"
                   >
-                    <Play className="h-4 w-4 fill-current" />
-                    {cupStartingMatch ? 'Starting...' : 'Play your match'}
-                    <ArrowRight className="h-4 w-4" />
+                    <Play className="h-3.5 w-3.5 fill-current" />
+                    {cupStartingMatch ? 'Starting...' : 'Play Match'}
                   </button>
-                ) : cupSummary.grandFinalReadyToWatch ? (
+                ) : cupDecided ? (
                   <button
                     type="button"
                     onClick={() => switchTab('cup')}
-                    className="btn btn-primary btn-lg w-full"
+                    className="btn btn-secondary btn-sm w-full shrink-0 sm:w-auto"
                     data-testid="today-cup-action-btn"
                   >
-                    <Play className="h-4 w-4 fill-current" />
-                    Watch the Final
-                    <ArrowRight className="h-4 w-4" />
+                    <Play className="h-3.5 w-3.5 fill-current" />
+                    Watch Final
                   </button>
                 ) : cupSummary.canJoin && !cupSummary.joined ? (
                   <button
@@ -622,286 +729,85 @@ export function HomeView({
                       if (!loggedIn) onRequireLogin();
                       else onJoinCup();
                     }}
-                    className="btn btn-primary btn-lg w-full"
+                    className="btn btn-primary btn-sm w-full shrink-0 sm:w-auto"
                     data-testid="today-cup-action-btn"
                   >
-                    <Trophy className="h-4 w-4" />
-                    {!loggedIn ? 'Log in to Join Cup' : cupJoining ? 'Joining...' : 'Join Cup'}
-                    <ArrowRight className="h-4 w-4" />
+                    {!loggedIn ? 'Log in' : cupJoining ? 'Joining...' : 'Join Cup'}
+                    <ArrowRight className="h-3.5 w-3.5" />
                   </button>
                 ) : (
                   <button
                     type="button"
                     onClick={() => switchTab('cup')}
-                    className="btn btn-secondary btn-lg w-full"
+                    className="btn btn-secondary btn-sm w-full shrink-0 sm:w-auto"
                     data-testid="today-cup-action-btn"
                   >
-                    <Trophy className="h-4 w-4" />
                     View Cup
-                    <ArrowRight className="h-4 w-4" />
+                    <ArrowRight className="h-3.5 w-3.5" />
                   </button>
                 )}
               </div>
             </div>
 
-            {/* 5th Daily Full-Width Card: Daily Troll ("The Gremlin") */}
-            {trollStatus && (
-              <div className="flex flex-col gap-2.5" data-testid="today-troll-card">
-                <div className="glass-bezel">
-                  <div className="glass-chamber dot-matrix flex flex-col justify-between gap-3 p-4">
-                    <div>
-                      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
-                        <span className="inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-lime-700 dark:text-lime-300">
-                          👹 DAILY TROLL
-                        </span>
-                        <span className="shrink-0 whitespace-nowrap rounded-full bg-black/5 px-2.5 py-0.5 font-mono text-[11px] font-bold text-ink-2 dark:bg-white/8">
-                          {formatLimitSeconds(trollStatus.limitMs)} limit · {trollStatus.trollStreak}d streak
-                        </span>
-                      </div>
-
-                      <h2 className="mt-1.5 text-xl font-extrabold text-ink">The Gremlin</h2>
-                      <p className="mt-0.5 text-xs font-semibold italic text-ink-2">
-                        3 secret pranks seeded for everyone today · Beat The Gremlin for Gremlin Slayer
-                      </p>
-                    </div>
-
-                    <div className="subtile flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs">
-                      <span className="inline-flex items-center gap-1.5 font-semibold text-ink-2">
-                        <Bot className="h-3.5 w-3.5 shrink-0 text-lime-600 dark:text-lime-300" />
-                        <span>
-                          Target:{' '}
-                          <strong className="text-ink">
-                            {formatMs(trollStatus.gremlinTargetMs)}
-                          </strong>{' '}
-                          · Own board, no Elo
-                        </span>
-                      </span>
-                      <span className="shrink-0 font-mono font-bold text-ink-2">
-                        {trollStatus.completed && trollStatus.officialTimeMs !== null ? (
-                          <span className="text-win">
-                            ✓ {formatMs(trollStatus.officialTimeMs)}
-                            {trollStatus.rank ? ` #${trollStatus.rank}` : ''}
-                            {trollStatus.beatGremlin ? ' · Slayer' : ''}
-                          </span>
-                        ) : (
-                          'Face the chaos'
-                        )}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
+            {/* d) "Your day": compact rank strip across all modes */}
+            <div className="card space-y-2 rounded-2xl p-3.5" data-testid="today-your-day-strip">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono text-[11px] font-extrabold uppercase tracking-wider text-ink-3">
+                  Your day
+                </span>
                 <button
                   type="button"
-                  onClick={loggedIn ? onStartTrollDaily : onRequireLogin}
-                  className="btn btn-secondary btn-lg w-full"
-                  data-testid="play-troll-btn"
+                  onClick={() => switchTab('rankings')}
+                  className="cursor-pointer font-mono text-[11px] font-bold text-accent hover:underline"
+                  data-testid="today-all-rankings-btn"
                 >
-                  <Zap className="h-4 w-4 text-lime-600 dark:text-lime-300" />
-                  {!loggedIn
-                    ? 'Log in for Daily Troll'
-                    : trollStatus.completed
-                      ? 'Replay Daily Troll'
-                      : 'Play Daily Troll'}
-                  <ArrowRight className="h-4 w-4" />
+                  All Rankings →
                 </button>
               </div>
-            )}
-
-            {/* 4 Top-3 Boxes in a 2x2 Grid (Solo, 1v1, Twist, Cup), 1 per row on mobile */}
-            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2" data-testid="today-top3-grid">
-              {/* Top 3 Solo */}
-              <div className="card space-y-2.5 rounded-2xl p-4">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 font-mono text-xs font-extrabold uppercase tracking-wider text-accent">
-                    <Trophy className="h-3.5 w-3.5" />
-                    Today&apos;s Top 3 · Solo
-                  </span>
+              <div className="grid grid-cols-5 gap-1.5 text-center">
+                {[
+                  {
+                    label: 'Solo',
+                    value: soloStatus.rank !== null ? `#${soloStatus.rank}` : '—',
+                    done: soloStatus.completed,
+                  },
+                  {
+                    label: '1v1',
+                    value: duelStatus.rank !== null ? `#${duelStatus.rank}` : '—',
+                    done: duelStatus.completed,
+                  },
+                  {
+                    label: 'Twist',
+                    value: twistStatus.rank !== null ? `#${twistStatus.rank}` : '—',
+                    done: twistStatus.completed,
+                  },
+                  {
+                    label: 'Troll',
+                    value: trollStatus?.rank != null ? `#${trollStatus.rank}` : '—',
+                    done: Boolean(trollStatus?.completed),
+                  },
+                  {
+                    label: 'Cup',
+                    value: cupYourRankLabel,
+                    done: cupSummary.joined,
+                  },
+                ].map((item) => (
                   <button
+                    key={item.label}
                     type="button"
-                    onClick={() => switchTab('rankings')}
-                    className="cursor-pointer font-mono text-[11px] font-bold text-ink-2 hover:text-accent"
+                    onClick={() => switchTab(item.label === 'Cup' ? 'cup' : 'rankings')}
+                    className="subtile flex min-w-0 cursor-pointer flex-col items-center rounded-xl px-1.5 py-2 transition hover:border-accent"
                   >
-                    All Rankings →
+                    <span className="text-[10px] font-bold text-ink-3">{item.label}</span>
+                    <span
+                      className={`mt-0.5 truncate font-mono text-xs font-extrabold ${
+                        item.done ? 'text-accent' : 'text-ink-2'
+                      }`}
+                    >
+                      {item.value}
+                    </span>
                   </button>
-                </div>
-                {top3Solo.length === 0 ? (
-                  <div className="subtile rounded-xl px-3 py-3 text-xs font-semibold text-ink-2">
-                    No solo runs yet today — set the first mark!
-                  </div>
-                ) : (
-                  <div className="space-y-1.5">
-                    {top3Solo.map((row) => (
-                      <div
-                        key={row.userId}
-                        className="subtile flex items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-xs"
-                      >
-                        <div className="flex min-w-0 items-center gap-2">
-                          <span className="w-5 shrink-0 font-mono font-extrabold text-amber-500">
-                            #{row.rank}
-                          </span>
-                          <CountryFlag code={row.countryCode} size="inline" />
-                          <AvatarCircle
-                            username={row.username}
-                            snoovatarUrl={row.snoovatarUrl}
-                            size="xs"
-                          />
-                          <span className="truncate font-bold text-ink">u/{row.username}</span>
-                        </div>
-                        <span className="shrink-0 font-mono font-extrabold text-ink">
-                          {row.displayValue}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Top 3 1v1 */}
-              <div className="card space-y-2.5 rounded-2xl p-4">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 font-mono text-xs font-extrabold uppercase tracking-wider text-accent">
-                    <Swords className="h-3.5 w-3.5" />
-                    Today&apos;s Top 3 · 1v1
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => switchTab('rankings')}
-                    className="cursor-pointer font-mono text-[11px] font-bold text-ink-2 hover:text-accent"
-                  >
-                    All Rankings →
-                  </button>
-                </div>
-                {top3Duel.length === 0 ? (
-                  <div className="subtile rounded-xl px-3 py-3 text-xs font-semibold text-ink-2">
-                    No 1v1 winners yet today — challenge someone!
-                  </div>
-                ) : (
-                  <div className="space-y-1.5">
-                    {top3Duel.map((row) => (
-                      <div
-                        key={row.userId}
-                        className="subtile flex items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-xs"
-                      >
-                        <div className="flex min-w-0 items-center gap-2">
-                          <span className="w-5 shrink-0 font-mono font-extrabold text-amber-500">
-                            #{row.rank}
-                          </span>
-                          <CountryFlag code={row.countryCode} size="inline" />
-                          <AvatarCircle
-                            username={row.username}
-                            snoovatarUrl={row.snoovatarUrl}
-                            size="xs"
-                          />
-                          <span className="truncate font-bold text-ink">u/{row.username}</span>
-                        </div>
-                        <span className="shrink-0 font-mono font-extrabold text-ink">
-                          {row.displayValue}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Top 3 Twist */}
-              <div className="card space-y-2.5 rounded-2xl p-4">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 font-mono text-xs font-extrabold uppercase tracking-wider text-purple-600 dark:text-purple-300">
-                    <Zap className="h-3.5 w-3.5" />
-                    Today&apos;s Top 3 · Twist
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => switchTab('rankings')}
-                    className="cursor-pointer font-mono text-[11px] font-bold text-ink-2 hover:text-accent"
-                  >
-                    All Rankings →
-                  </button>
-                </div>
-                {top3Twist.length === 0 ? (
-                  <div className="subtile rounded-xl px-3 py-3 text-xs font-semibold text-ink-2">
-                    No Twist finishes yet today — face {twistStatus.boss.name}!
-                  </div>
-                ) : (
-                  <div className="space-y-1.5">
-                    {top3Twist.map((row) => (
-                      <div
-                        key={row.userId}
-                        className="subtile flex items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-xs"
-                      >
-                        <div className="flex min-w-0 items-center gap-2">
-                          <span className="w-5 shrink-0 font-mono font-extrabold text-amber-500">
-                            #{row.rank}
-                          </span>
-                          <CountryFlag code={row.countryCode} size="inline" />
-                          <AvatarCircle
-                            username={row.username}
-                            snoovatarUrl={row.snoovatarUrl}
-                            size="xs"
-                          />
-                          <span className="truncate font-bold text-ink">u/{row.username}</span>
-                        </div>
-                        <span className="shrink-0 font-mono font-extrabold text-ink">
-                          {row.displayValue}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Top 3 Cup (Champion + Runner-up + Semi-finalists with BOT labels) */}
-              <div className="card space-y-2.5 rounded-2xl p-4">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 font-mono text-xs font-extrabold uppercase tracking-wider text-amber-600 dark:text-amber-300">
-                    <Trophy className="h-3.5 w-3.5" />
-                    Today&apos;s Top 3 · Cup
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => switchTab('rankings')}
-                    className="cursor-pointer font-mono text-[11px] font-bold text-ink-2 hover:text-accent"
-                  >
-                    All Rankings →
-                  </button>
-                </div>
-                {top3Cup.length === 0 ? (
-                  <div className="subtile rounded-xl px-3 py-3 text-xs font-semibold text-ink-2">
-                    Cup podium unlocks during Semifinals &amp; Grand Final!
-                  </div>
-                ) : (
-                  <div className="space-y-1.5">
-                    {top3Cup.map((entry, idx) => (
-                      <div
-                        key={`${entry.userId}-${idx}`}
-                        className="subtile flex items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-xs"
-                      >
-                        <div className="flex min-w-0 items-center gap-2">
-                          <span className="w-6 shrink-0 font-mono font-extrabold text-amber-500">
-                            {entry.placeLabel}
-                          </span>
-                          <AvatarCircle
-                            username={entry.username}
-                            snoovatarUrl={entry.snoovatarUrl}
-                            size="xs"
-                          />
-                          <span className="truncate font-bold text-ink">
-                            {entry.isBot ? entry.username : `u/${entry.username}`}
-                          </span>
-                          {entry.isBot && (
-                            <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-slate-500/15 px-1.5 py-0.5 font-mono text-[9px] font-extrabold uppercase text-ink-2">
-                              BOT
-                            </span>
-                          )}
-                        </div>
-                        <span className="shrink-0 font-mono text-[11px] font-bold text-ink-2">
-                          {entry.displayValue}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
+                ))}
               </div>
             </div>
           </div>
@@ -1231,6 +1137,7 @@ export function HomeView({
         {activeTab === 'rankings' && (
           <BoardsView
             boards={init.boards}
+            cupSummary={cupSummary}
             dayKey={init.postDayKey}
             profile={profile}
             rankedStanding={rankedStanding}
@@ -1267,7 +1174,8 @@ export function HomeView({
           )
         )}
         <div className="hidden h-5 shrink-0 sm:block" aria-hidden="true" />
-      </main>
+        </main>
+      </div>
 
       {/* Phone Bottom Tab Bar (< 640px) */}
       <nav className="glass-dock fixed inset-x-2 bottom-2 z-30 grid grid-cols-6 gap-0.5 rounded-2xl p-1 sm:hidden">

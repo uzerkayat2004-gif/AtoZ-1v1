@@ -242,7 +242,7 @@ export function SettingsModal({
                 <VolumeRow
                   label="Music"
                   value={settings.musicVolume}
-                  disabled={settings.masterMuted}
+                  disabled={settings.masterMuted || !settings.musicEnabled}
                   onChange={(v) => onUpdateSetting('musicVolume', v)}
                 />
               </div>
@@ -266,6 +266,11 @@ export function SettingsModal({
             </div>
 
             <div className="space-y-1 rounded-xl border border-line p-2">
+              <CreamySwitch
+                label="Background music"
+                checked={settings.musicEnabled}
+                onChange={(v) => onUpdateSetting('musicEnabled', v)}
+              />
               <CreamySwitch
                 label="Voice lines"
                 checked={settings.voiceEnabled}

@@ -75,6 +75,17 @@ export function getDayNumber(dayKey: string): number {
   return Math.floor(parseDayKeyToUtcMs(dayKey) / 86_400_000);
 }
 
+/**
+ * Anchor date for AtoZ Day numbering so Day N progresses monotonically with
+ * UTC calendar days and never shows "Day 1" alongside multi-day streaks.
+ */
+export const ATOZ_EPOCH_DAY_KEY = '2026-11-26';
+
+export function getAtoZDayIndex(dayKey: string): number {
+  const diff = getDayNumber(dayKey) - getDayNumber(ATOZ_EPOCH_DAY_KEY) + 1;
+  return Math.max(1, diff);
+}
+
 export function getYesterdayDayKey(dayKey: string): string {
   const prevMs = parseDayKeyToUtcMs(dayKey) - 86_400_000;
   return formatUtcDayKeyFromDate(new Date(prevMs));
@@ -89,6 +100,13 @@ export function formatUtcPostDate(dayKey: string): string {
   const d = new Date(utcMs);
   const monthName = MONTHS_SHORT[d.getUTCMonth()] ?? 'Jan';
   return `${monthName} ${d.getUTCDate()}, ${d.getUTCFullYear()}`;
+}
+
+export function formatShortUtcDate(dayKey: string): string {
+  const utcMs = parseDayKeyToUtcMs(dayKey);
+  const d = new Date(utcMs);
+  const monthName = MONTHS_SHORT[d.getUTCMonth()] ?? 'Jan';
+  return `${monthName} ${d.getUTCDate()}`;
 }
 
 export function getSoloChallengeForDay(dayKey: string): SoloChallengeSpec {
@@ -311,25 +329,201 @@ export function formatUtcTimeOnly(ms: number): string {
   return `${hh}:${mm} UTC`;
 }
 
-/**
- * Formats an instant in the viewer's local time WITH its zone name plus UTC in brackets,
- * e.g. "8:30 PM IST (15:00 UTC)".
- */
-export function formatLocalAndUtcTime(ms: number): string {
-  const utcStr = formatUtcTimeOnly(ms);
+type ZoneMapping = { standard: string; dst?: string | undefined; stdOffsetMin: number };
+
+const IANA_ZONE_NAMES: Record<string, ZoneMapping> = {
+  'UTC': { standard: 'UTC', stdOffsetMin: 0 },
+  'Etc/UTC': { standard: 'UTC', stdOffsetMin: 0 },
+  'Etc/GMT': { standard: 'GMT', stdOffsetMin: 0 },
+  'Asia/Kolkata': { standard: 'IST', stdOffsetMin: 330 },
+  'Asia/Calcutta': { standard: 'IST', stdOffsetMin: 330 },
+  'Asia/Colombo': { standard: 'IST', stdOffsetMin: 330 },
+  'Asia/Karachi': { standard: 'PKT', stdOffsetMin: 300 },
+  'Asia/Dubai': { standard: 'GST', stdOffsetMin: 240 },
+  'Asia/Riyadh': { standard: 'AST', stdOffsetMin: 180 },
+  'Asia/Tehran': { standard: 'IRST', stdOffsetMin: 210 },
+  'Asia/Dhaka': { standard: 'BST', stdOffsetMin: 360 },
+  'Asia/Kathmandu': { standard: 'NPT', stdOffsetMin: 345 },
+  'Asia/Bangkok': { standard: 'ICT', stdOffsetMin: 420 },
+  'Asia/Jakarta': { standard: 'WIB', stdOffsetMin: 420 },
+  'Asia/Singapore': { standard: 'SGT', stdOffsetMin: 480 },
+  'Asia/Kuala_Lumpur': { standard: 'MYT', stdOffsetMin: 480 },
+  'Asia/Manila': { standard: 'PHT', stdOffsetMin: 480 },
+  'Asia/Shanghai': { standard: 'CST', stdOffsetMin: 480 },
+  'Asia/Hong_Kong': { standard: 'HKT', stdOffsetMin: 480 },
+  'Asia/Taipei': { standard: 'CST', stdOffsetMin: 480 },
+  'Asia/Tokyo': { standard: 'JST', stdOffsetMin: 540 },
+  'Asia/Seoul': { standard: 'KST', stdOffsetMin: 540 },
+  'Australia/Perth': { standard: 'AWST', stdOffsetMin: 480 },
+  'Australia/Adelaide': { standard: 'ACST', dst: 'ACDT', stdOffsetMin: 570 },
+  'Australia/Brisbane': { standard: 'AEST', stdOffsetMin: 600 },
+  'Australia/Sydney': { standard: 'AEST', dst: 'AEDT', stdOffsetMin: 600 },
+  'Australia/Melbourne': { standard: 'AEST', dst: 'AEDT', stdOffsetMin: 600 },
+  'Pacific/Auckland': { standard: 'NZST', dst: 'NZDT', stdOffsetMin: 720 },
+  'Europe/London': { standard: 'GMT', dst: 'BST', stdOffsetMin: 0 },
+  'Europe/Dublin': { standard: 'GMT', dst: 'IST', stdOffsetMin: 0 },
+  'Europe/Lisbon': { standard: 'WET', dst: 'WEST', stdOffsetMin: 0 },
+  'Europe/Paris': { standard: 'CET', dst: 'CEST', stdOffsetMin: 60 },
+  'Europe/Berlin': { standard: 'CET', dst: 'CEST', stdOffsetMin: 60 },
+  'Europe/Madrid': { standard: 'CET', dst: 'CEST', stdOffsetMin: 60 },
+  'Europe/Rome': { standard: 'CET', dst: 'CEST', stdOffsetMin: 60 },
+  'Europe/Amsterdam': { standard: 'CET', dst: 'CEST', stdOffsetMin: 60 },
+  'Europe/Warsaw': { standard: 'CET', dst: 'CEST', stdOffsetMin: 60 },
+  'Europe/Stockholm': { standard: 'CET', dst: 'CEST', stdOffsetMin: 60 },
+  'Europe/Zurich': { standard: 'CET', dst: 'CEST', stdOffsetMin: 60 },
+  'Europe/Athens': { standard: 'EET', dst: 'EEST', stdOffsetMin: 120 },
+  'Europe/Helsinki': { standard: 'EET', dst: 'EEST', stdOffsetMin: 120 },
+  'Europe/Istanbul': { standard: 'TRT', stdOffsetMin: 180 },
+  'Europe/Moscow': { standard: 'MSK', stdOffsetMin: 180 },
+  'Africa/Cairo': { standard: 'EET', dst: 'EEST', stdOffsetMin: 120 },
+  'Africa/Johannesburg': { standard: 'SAST', stdOffsetMin: 120 },
+  'Africa/Lagos': { standard: 'WAT', stdOffsetMin: 60 },
+  'America/New_York': { standard: 'EST', dst: 'EDT', stdOffsetMin: -300 },
+  'America/Toronto': { standard: 'EST', dst: 'EDT', stdOffsetMin: -300 },
+  'America/Detroit': { standard: 'EST', dst: 'EDT', stdOffsetMin: -300 },
+  'America/Chicago': { standard: 'CST', dst: 'CDT', stdOffsetMin: -360 },
+  'America/Mexico_City': { standard: 'CST', stdOffsetMin: -360 },
+  'America/Denver': { standard: 'MST', dst: 'MDT', stdOffsetMin: -420 },
+  'America/Phoenix': { standard: 'MST', stdOffsetMin: -420 },
+  'America/Los_Angeles': { standard: 'PST', dst: 'PDT', stdOffsetMin: -480 },
+  'America/Vancouver': { standard: 'PST', dst: 'PDT', stdOffsetMin: -480 },
+  'America/Anchorage': { standard: 'AKST', dst: 'AKDT', stdOffsetMin: -540 },
+  'Pacific/Honolulu': { standard: 'HST', stdOffsetMin: -600 },
+  'America/Halifax': { standard: 'AST', dst: 'ADT', stdOffsetMin: -240 },
+  'America/St_Johns': { standard: 'NST', dst: 'NDT', stdOffsetMin: -210 },
+  'America/Sao_Paulo': { standard: 'BRT', stdOffsetMin: -180 },
+  'America/Argentina/Buenos_Aires': { standard: 'ART', stdOffsetMin: -180 },
+};
+
+const UNIQUE_OFFSET_FALLBACKS: Record<number, string> = {
+  330: 'IST',
+  345: 'NPT',
+  540: 'JST',
+  300: 'PKT',
+};
+
+function getTimeZoneOffsetMinutesAt(ms: number, timeZone: string): number | null {
   try {
-    const localWithZone = new Intl.DateTimeFormat(undefined, {
-      hour: 'numeric',
-      minute: '2-digit',
-      timeZoneName: 'short',
-    }).format(new Date(ms));
-    return `${localWithZone} (${utcStr})`;
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      timeZoneName: 'shortOffset',
+    }).formatToParts(new Date(ms));
+    const tzPart = parts.find((p) => p.type === 'timeZoneName')?.value ?? '';
+    if (tzPart === 'GMT' || tzPart === 'UTC') return 0;
+    const m = tzPart.match(/^(?:GMT|UTC)([+-])(\d{1,2})(?::?(\d{2}))?$/);
+    if (!m) return null;
+    const sign = m[1] === '-' ? -1 : 1;
+    const h = Number.parseInt(m[2] ?? '0', 10);
+    const min = Number.parseInt(m[3] ?? '0', 10);
+    return sign * (h * 60 + min);
   } catch {
-    return utcStr;
+    return null;
   }
 }
 
-export function formatUtcResetCountdown(nowMs: number, includeZone = true): string {
+function formatUtcOffsetLabel(offsetMin: number): string {
+  if (offsetMin === 0) return 'UTC';
+  const sign = offsetMin > 0 ? '+' : '-';
+  const abs = Math.abs(offsetMin);
+  const h = Math.floor(abs / 60);
+  const m = abs % 60;
+  return m === 0 ? `UTC${sign}${h}` : `UTC${sign}${h}:${String(m).padStart(2, '0')}`;
+}
+
+/**
+ * Resolves a friendly short time zone name (e.g. "IST", "EST", "EDT", "PST", "PDT", "GMT", "BST", "CET", "JST")
+ * instead of raw "GMT+5:30", falling back to UTC offset only for unknown zones.
+ */
+export function resolveFriendlyTimeZoneName(
+  ms: number,
+  explicitTimeZone?: string | undefined
+): string {
+  try {
+    const resolvedTz =
+      explicitTimeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'UTC';
+    const mapped = IANA_ZONE_NAMES[resolvedTz];
+    const offsetMin = getTimeZoneOffsetMinutesAt(ms, resolvedTz);
+
+    if (mapped) {
+      if (mapped.dst && offsetMin !== null && offsetMin !== mapped.stdOffsetMin) {
+        return mapped.dst;
+      }
+      return mapped.standard;
+    }
+
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: resolvedTz,
+      timeZoneName: 'short',
+    }).formatToParts(new Date(ms));
+    const rawShort = parts.find((p) => p.type === 'timeZoneName')?.value?.trim() ?? '';
+    if (rawShort && /^[A-Z]{2,5}$/.test(rawShort)) {
+      return rawShort;
+    }
+
+    if (offsetMin !== null) {
+      const unique = UNIQUE_OFFSET_FALLBACKS[offsetMin];
+      if (unique) return unique;
+      return formatUtcOffsetLabel(offsetMin);
+    }
+    return rawShort.replace(/^GMT/, 'UTC') || 'UTC';
+  } catch {
+    return 'UTC';
+  }
+}
+
+/**
+ * Formats an instant in the viewer's local clock with friendly zone name, e.g. "5:30 AM IST".
+ */
+export function formatLocalTimeWithZone(
+  ms: number,
+  explicitTimeZone?: string | undefined
+): string {
+  try {
+    const tz = explicitTimeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const clock = new Intl.DateTimeFormat('en-US', {
+      hour: 'numeric',
+      minute: '2-digit',
+      ...(tz ? { timeZone: tz } : {}),
+    }).format(new Date(ms));
+    const zoneName = resolveFriendlyTimeZoneName(ms, tz);
+    return `${clock} ${zoneName}`;
+  } catch {
+    return formatUtcTimeOnly(ms);
+  }
+}
+
+/**
+ * Formats an instant in the viewer's local time WITH its friendly zone name plus UTC in brackets,
+ * e.g. "5:30 AM IST (00:00 UTC)".
+ */
+export function formatLocalAndUtcTime(
+  ms: number,
+  explicitTimeZone?: string | undefined
+): string {
+  const utcStr = formatUtcTimeOnly(ms);
+  const localStr = formatLocalTimeWithZone(ms, explicitTimeZone);
+  if (localStr.endsWith(' UTC')) {
+    return utcStr;
+  }
+  return `${localStr} (${utcStr})`;
+}
+
+/**
+ * Compact Today header reset label, e.g. "Resets 5:30 AM IST".
+ */
+export function formatLocalResetTimeShort(
+  nowMs: number = Date.now(),
+  explicitTimeZone?: string | undefined
+): string {
+  const nextResetMs = getNextUtcResetMs(nowMs);
+  return `Resets ${formatLocalTimeWithZone(nextResetMs, explicitTimeZone)}`;
+}
+
+export function formatUtcResetCountdown(
+  nowMs: number,
+  includeZone = true,
+  explicitTimeZone?: string | undefined
+): string {
   const nextResetMs = getNextUtcResetMs(nowMs);
   const diffMs = Math.max(0, nextResetMs - nowMs);
   const totalMinutes = Math.floor(diffMs / 60_000);
@@ -338,5 +532,5 @@ export function formatUtcResetCountdown(nowMs: number, includeZone = true): stri
   if (!includeZone) {
     return `Resets in ${hours}h ${minutes}m`;
   }
-  return `Resets in ${hours}h ${minutes}m · ${formatLocalAndUtcTime(nextResetMs)}`;
+  return `Resets in ${hours}h ${minutes}m · ${formatLocalAndUtcTime(nextResetMs, explicitTimeZone)}`;
 }

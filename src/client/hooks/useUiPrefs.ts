@@ -66,6 +66,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   sfxVolume: 0.85,
   voiceVolume: 0.9,
   musicVolume: 0.35,
+  musicEnabled: true,
   masterMuted: false,
   voiceEnabled: true,
   captionsEnabled: true,
@@ -122,6 +123,7 @@ export function useUiPrefs() {
       sfxVolume: settings.sfxVolume,
       voiceVolume: settings.voiceVolume,
       musicVolume: settings.musicVolume,
+      musicEnabled: settings.musicEnabled,
       masterMuted: settings.masterMuted,
       voiceEnabled: settings.voiceEnabled,
       captionsEnabled: settings.captionsEnabled,
@@ -129,6 +131,7 @@ export function useUiPrefs() {
   }, [
     settings.captionsEnabled,
     settings.masterMuted,
+    settings.musicEnabled,
     settings.musicVolume,
     settings.sfxVolume,
     settings.voiceEnabled,
@@ -160,6 +163,19 @@ export function useUiPrefs() {
     []
   );
 
+  const toggleMusic = useCallback(() => {
+    setSettingsState((prev) => {
+      const nextEnabled = !prev.musicEnabled;
+      const next: GameSettings = {
+        ...prev,
+        musicEnabled: nextEnabled,
+        musicVolume: nextEnabled && prev.musicVolume <= 0.01 ? 0.35 : prev.musicVolume,
+      };
+      writeStorage(KEYS.settings, JSON.stringify(next));
+      return next;
+    });
+  }, []);
+
   const dismissFirstRaceHint = useCallback(() => {
     setFirstRaceHintSeen(true);
     writeStorage(KEYS.firstRaceHintSeen, '1');
@@ -174,6 +190,7 @@ export function useUiPrefs() {
     setKeyLayout,
     settings,
     updateSetting,
+    toggleMusic,
     firstRaceHintSeen,
     dismissFirstRaceHint,
   };

@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeft, Crown, Globe, MapPin, Medal, RefreshCw, Trophy } from 'lucide-react';
+import { ArrowLeft, Crown, Globe, MapPin, Medal, RefreshCw, Swords, Trophy, Zap } from 'lucide-react';
 import { CONTINENTS, COUNTRIES, getCountryByCode } from '../../shared/countries';
 import { TIERS, formatPlacementLabel, getTierInfo, isPlaced } from '../../shared/elo';
 import type {
   BoardTabId,
   ContinentCode,
+  CupSummary,
   LeaderboardResponse,
   LeaderboardRow,
   PlayerProfile,
@@ -20,6 +21,7 @@ type TopTab = 'daily' | 'ranked' | 'records';
 
 type BoardsViewProps = {
   boards: Record<BoardTabId, LeaderboardResponse>;
+  cupSummary?: CupSummary | undefined;
   dayKey: string;
   profile: PlayerProfile | null;
   rankedStanding: RankedStanding | null;
@@ -212,6 +214,7 @@ function RankedPodium({ rows }: { rows: LeaderboardRow[] }) {
 
 export function BoardsView({
   boards,
+  cupSummary,
   dayKey,
   profile,
   rankedStanding,
@@ -379,6 +382,144 @@ export function BoardsView({
           </button>
         ))}
       </div>
+
+      {/* Daily Top-3 Summary Boxes (moved from Today to keep Today clean) */}
+      {topTab === 'daily' && !archiveDateLabel && (
+        <div
+          className="grid grid-cols-1 gap-2.5 sm:grid-cols-2"
+          data-testid="rankings-top3-grid"
+        >
+          {(
+            [
+              {
+                id: 'today-solo' as const,
+                label: 'Solo Top 3',
+                icon: Trophy,
+                accentClass: 'text-accent',
+                rows: boards['today-solo'].rows.slice(0, 3),
+                empty: 'No solo runs yet today',
+              },
+              {
+                id: 'today-1v1' as const,
+                label: '1v1 Top 3',
+                icon: Swords,
+                accentClass: 'text-accent',
+                rows: boards['today-1v1'].rows.slice(0, 3),
+                empty: 'No 1v1 winners yet today',
+              },
+              {
+                id: 'today-twist' as const,
+                label: 'Twist Top 3',
+                icon: Zap,
+                accentClass: 'text-purple-600 dark:text-purple-300',
+                rows: boards['today-twist'].rows.slice(0, 3),
+                empty: 'No Twist runs yet today',
+              },
+            ] as const
+          ).map((box) => {
+            const Icon = box.icon;
+            return (
+              <div
+                key={box.id}
+                className="card space-y-1.5 rounded-2xl p-3"
+                onClick={() => setDailySub(box.id)}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span
+                    className={`inline-flex items-center gap-1.5 font-mono text-[11px] font-extrabold uppercase tracking-wider ${box.accentClass}`}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    {box.label}
+                  </span>
+                  <span className="font-mono text-[10px] font-semibold text-ink-3">
+                    {boards[box.id].totalPlayers} played
+                  </span>
+                </div>
+                {box.rows.length === 0 ? (
+                  <div className="subtile rounded-xl px-2.5 py-2 text-[11px] font-semibold text-ink-3">
+                    {box.empty}
+                  </div>
+                ) : (
+                  <div className="space-y-1">
+                    {box.rows.map((row) => (
+                      <div
+                        key={row.userId}
+                        className="subtile flex items-center justify-between gap-2 rounded-xl px-2.5 py-1 text-xs"
+                      >
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <span className="w-5 shrink-0 font-mono font-extrabold text-amber-500">
+                            #{row.rank}
+                          </span>
+                          <AvatarCircle
+                            username={row.username}
+                            snoovatarUrl={row.snoovatarUrl}
+                            size="xs"
+                          />
+                          <span className="min-w-0 truncate font-bold text-ink">
+                            u/{row.username}
+                          </span>
+                        </div>
+                        <span className="shrink-0 font-mono text-[11px] font-extrabold text-ink">
+                          {row.displayValue}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+
+          {/* Cup Top 3 */}
+          <div className="card space-y-1.5 rounded-2xl p-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-amber-600 dark:text-amber-300">
+                <Trophy className="h-3.5 w-3.5" />
+                Cup Top 3
+              </span>
+              <span className="font-mono text-[10px] font-semibold text-ink-3">
+                {cupSummary?.phaseLabel ?? 'Daily Cup'}
+              </span>
+            </div>
+            {(cupSummary?.topPodium ?? []).length === 0 ? (
+              <div className="subtile rounded-xl px-2.5 py-2 text-[11px] font-semibold text-ink-3">
+                Cup podium unlocks in Semis &amp; Final
+              </div>
+            ) : (
+              <div className="space-y-1">
+                {(cupSummary?.topPodium ?? []).slice(0, 3).map((entry, idx) => (
+                  <div
+                    key={`${entry.userId}-${idx}`}
+                    className="subtile flex items-center justify-between gap-2 rounded-xl px-2.5 py-1 text-xs"
+                  >
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span className="w-6 shrink-0 font-mono font-extrabold text-amber-500">
+                        {entry.placeLabel}
+                      </span>
+                      <AvatarCircle
+                        username={entry.username}
+                        snoovatarUrl={entry.snoovatarUrl}
+                        size="xs"
+                      />
+                      <span className="min-w-0 truncate font-bold text-ink">
+                        {entry.isBot ? entry.username : `u/${entry.username}`}
+                      </span>
+                      {entry.isBot && (
+                        <span className="shrink-0 rounded-full bg-slate-500/15 px-1.5 py-0.5 font-mono text-[9px] font-extrabold uppercase text-ink-2">
+                          BOT
+                        </span>
+                      )}
+                    </div>
+                    <span className="shrink-0 font-mono text-[11px] font-bold text-ink-2">
+                      {entry.displayValue}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Daily Sub-Toggle */}
       {topTab === 'daily' && (

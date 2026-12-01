@@ -10,8 +10,9 @@ import {
   showToast,
 } from '@devvit/web/client';
 import { isT3 } from '@devvit/shared-types/tid.js';
-import { Loader2, MessageSquareQuote, Play, RefreshCw, Swords } from 'lucide-react';
+import { Loader2, MessageSquareQuote, Play, RefreshCw, SkipForward, Swords } from 'lucide-react';
 import { generateSequence } from '../shared/sequences';
+import type { ExplainerChallengeKind } from '../shared/voices';
 import type {
   BotPreset,
   CupFinishMatchResponse,
@@ -44,6 +45,7 @@ import { CreateCustomChallengeModal } from './components/CreateCustomChallengeMo
 import { CustomChallengeViewPanel } from './components/CustomChallengeView';
 import { FriendDuelModal, QueueOverlay } from './components/QueueAndFriendModal';
 import { SettingsModal } from './components/SettingsModal';
+import { TopAudioControls } from './components/TopAudioControls';
 import { apiClient, syncServerClock } from './engine/apiClient';
 import { soundEngine, type ActiveVoiceCaption } from './engine/soundEngine';
 import { useUiPrefs } from './hooks/useUiPrefs';
@@ -152,9 +154,14 @@ export function App() {
     setAudioProfile,
     settings,
     updateSetting,
+    toggleMusic,
     firstRaceHintSeen,
     dismissFirstRaceHint,
   } = useUiPrefs();
+
+  const toggleSound = useCallback(() => {
+    updateSetting('masterMuted', !settings.masterMuted);
+  }, [settings.masterMuted, updateSetting]);
 
   const [initialLaunchIntent] = useState<LaunchIntent | null>(() => consumeLaunchIntent());
   const [homeTab, setHomeTab] = useState<ShellNavTab>(() =>
@@ -204,6 +211,95 @@ export function App() {
   const [resultSeq, setResultSeq] = useState(0);
 
   const autoLaunchRanRef = useRef(false);
+  const welcomeTriggeredRef = useRef(false);
+  const [localSeenExplainers, setLocalSeenExplainers] = useState<
+    Partial<Record<ExplainerChallengeKind, boolean>>
+  >({});
+
+  const markWelcomeSeenEverywhere = useCallback(() => {
+    try {
+      window.localStorage.setItem('atoz:voice:welcomeSeen', '1');
+    } catch {
+      // ignore storage errors
+    }
+    setInit((prev) =>
+      prev?.voiceState
+        ? { ...prev, voiceState: { ...prev.voiceState, welcomeSeen: true } }
+        : prev
+    );
+    void apiClient.markVoiceWelcomeSeen().catch(() => undefined);
+  }, []);
+
+  const handleMarkExplainerSeen = useCallback(
+    (mode: ExplainerChallengeKind) => {
+      const dayKey = init?.postDayKey;
+      setLocalSeenExplainers((prev) => ({ ...prev, [mode]: true }));
+      if (dayKey) {
+        try {
+          window.localStorage.setItem(`atoz:voice:explainer:${dayKey}:${mode}`, '1');
+        } catch {
+          // ignore storage errors
+        }
+        void apiClient.markVoiceExplainerSeen(dayKey, mode).catch(() => undefined);
+      }
+      setInit((prev) =>
+        prev?.voiceState
+          ? {
+              ...prev,
+              voiceState: {
+                ...prev.voiceState,
+                seenExplainersToday: {
+                  ...prev.voiceState.seenExplainersToday,
+                  [mode]: true,
+                },
+              },
+            }
+          : prev
+      );
+    },
+    [init?.postDayKey]
+  );
+
+  // Sync active daily announcer whenever init loads or changes day
+  useEffect(() => {
+    if (!init) return;
+    if (init.voiceState?.announcerId) {
+      soundEngine.setActiveAnnouncer(init.voiceState.announcerId);
+    } else {
+      soundEngine.setActiveDayKey(init.postDayKey);
+    }
+  }, [init]);
+
+  // First-ever visit: play the 10-second welcome explaining AtoZ once ever on first gesture
+  useEffect(() => {
+    if (!init || screen.kind !== 'home' || welcomeTriggeredRef.current) return;
+    const seenInServer = Boolean(init.voiceState?.welcomeSeen);
+    let seenLocal: boolean;
+    try {
+      seenLocal = window.localStorage.getItem('atoz:voice:welcomeSeen') === '1';
+    } catch {
+      seenLocal = false;
+    }
+    if (seenInServer || seenLocal) {
+      welcomeTriggeredRef.current = true;
+      return;
+    }
+
+    const triggerOnce = () => {
+      if (welcomeTriggeredRef.current) return;
+      welcomeTriggeredRef.current = true;
+      soundEngine.unlockFromGesture();
+      markWelcomeSeenEverywhere();
+      void soundEngine.playVoiceLine('welcome_first_visit', { skippable: true });
+    };
+
+    window.addEventListener('pointerdown', triggerOnce, { capture: true, once: true, passive: true });
+    window.addEventListener('keydown', triggerOnce, { capture: true, once: true });
+    return () => {
+      window.removeEventListener('pointerdown', triggerOnce, { capture: true });
+      window.removeEventListener('keydown', triggerOnce, { capture: true });
+    };
+  }, [init, markWelcomeSeenEverywhere, screen.kind]);
 
   const refreshCup = useCallback(async (dayKey?: string) => {
     setCupLoading(true);
@@ -950,11 +1046,21 @@ export function App() {
 
   if (init.isPastDayPost) {
     return (
-      <div className="dot-matrix min-h-dvh bg-[var(--color-bg)] text-ink">
+      <div className="dot-matrix min-h-dvh overflow-x-hidden bg-[var(--color-bg)] text-ink">
         <AmbientAlphabetBg theme={theme} hidden={!settings.showAmbientBg} />
         <div className="relative z-10">
+          <div className="flex items-center justify-end px-3 pt-2 sm:px-6">
+            <TopAudioControls
+              musicEnabled={settings.musicEnabled}
+              onToggleMusic={toggleMusic}
+              soundMuted={settings.masterMuted}
+              onToggleSound={toggleSound}
+              compact
+            />
+          </div>
           <BoardsView
             boards={init.boards}
+            cupSummary={init.cupSummary}
             dayKey={init.postDayKey}
             profile={init.profile}
             rankedStanding={init.rankedStanding}
@@ -981,24 +1087,61 @@ export function App() {
     );
   }
 
+  const mergedSeenExplainers: Record<ExplainerChallengeKind, boolean> = (() => {
+    const dayKey = init.postDayKey;
+    const readLocal = (m: ExplainerChallengeKind): boolean => {
+      try {
+        return window.localStorage.getItem(`atoz:voice:explainer:${dayKey}:${m}`) === '1';
+      } catch {
+        return false;
+      }
+    };
+    const srv = init.voiceState?.seenExplainersToday;
+    return {
+      solo: Boolean(srv?.solo || localSeenExplainers.solo || readLocal('solo')),
+      '1v1': Boolean(srv?.['1v1'] || localSeenExplainers['1v1'] || readLocal('1v1')),
+      twist: Boolean(srv?.twist || localSeenExplainers.twist || readLocal('twist')),
+      troll: Boolean(srv?.troll || localSeenExplainers.troll || readLocal('troll')),
+      cup: Boolean(srv?.cup || localSeenExplainers.cup || readLocal('cup')),
+    };
+  })();
+
   const showFriendDialog = Boolean(init.profile) && friendOpen;
 
   return (
-    <div className="dot-matrix relative min-h-dvh bg-[var(--color-bg)] text-ink">
+    <div className="dot-matrix relative min-h-dvh overflow-x-hidden bg-[var(--color-bg)] text-ink">
       {screen.kind === 'arena' && (
         <AmbientAlphabetBg theme={theme} hidden={!settings.showAmbientBg} dimmed />
       )}
 
-      {/* 2s Voice / Roast / Hype Caption Speech Bubble */}
+      {/* Voice / Explainer / Roast / Hype Caption Speech Bubble (with Skip when skippable) */}
       {voiceCaption && settings.captionsEnabled && (
         <div
-          className={`pointer-events-none fixed left-1/2 z-50 w-full max-w-sm -translate-x-1/2 px-3 ${
+          className={`pointer-events-none fixed left-1/2 z-50 w-full max-w-md -translate-x-1/2 px-3 ${
             screen.kind === 'arena' ? 'bottom-56 sm:bottom-auto sm:top-3' : 'top-3'
           }`}
         >
-          <div className="flex items-center gap-2 rounded-2xl border border-accent/35 bg-[var(--color-surface)]/95 px-3.5 py-2 text-xs font-bold text-ink shadow-xl backdrop-blur-md">
+          <div className="pointer-events-auto flex items-center gap-2 rounded-2xl border border-accent/35 bg-[var(--color-surface)]/95 px-3.5 py-2 text-xs font-bold text-ink shadow-xl backdrop-blur-md">
             <MessageSquareQuote className="h-4 w-4 shrink-0 text-accent" />
-            <span>{voiceCaption.caption}</span>
+            <div className="min-w-0 flex-1 leading-snug">
+              {voiceCaption.characterName && (
+                <span className="mr-1.5 font-mono text-[10px] font-extrabold uppercase tracking-wider text-accent">
+                  {voiceCaption.characterName}:
+                </span>
+              )}
+              <span>{voiceCaption.caption}</span>
+            </div>
+            {voiceCaption.skippable && (
+              <button
+                type="button"
+                onClick={() => soundEngine.stopActiveVoice()}
+                className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-black/8 px-2 py-1 font-mono text-[10px] font-extrabold text-ink-2 transition hover:bg-danger/15 hover:text-danger dark:bg-white/10"
+                data-testid="caption-skip-btn"
+              >
+                <SkipForward className="h-3 w-3" />
+                Skip
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -1018,6 +1161,10 @@ export function App() {
             }}
             theme={theme}
             onToggleTheme={toggleTheme}
+            musicEnabled={settings.musicEnabled}
+            onToggleMusic={toggleMusic}
+            soundMuted={settings.masterMuted}
+            onToggleSound={toggleSound}
             onOpenSettings={() => setSettingsOpen(true)}
             onOpenCountryPicker={() => setCountryPickerOpen(true)}
             onRefreshBoards={() => void handleRefreshBoards()}
@@ -1046,6 +1193,10 @@ export function App() {
             view={screen.view}
             profile={init.profile}
             loggedIn={Boolean(init.profile)}
+            musicEnabled={settings.musicEnabled}
+            onToggleMusic={toggleMusic}
+            soundMuted={settings.masterMuted}
+            onToggleSound={toggleSound}
             onUpdateView={(nextView) => setScreen({ kind: 'custom-challenge', view: nextView })}
             onPlayRun={(challengeId, isHostSetup) =>
               void launchCustomChallengeRun(challengeId, isHostSetup)
@@ -1070,6 +1221,14 @@ export function App() {
             onToggleTheme={toggleTheme}
             audioProfile={audioProfile}
             onChangeAudio={setAudioProfile}
+            musicEnabled={settings.musicEnabled}
+            onToggleMusic={toggleMusic}
+            soundMuted={settings.masterMuted}
+            onToggleSound={toggleSound}
+            dailySoloKind={init.daily.solo.kind}
+            dailyDuelKind={init.daily.duel.kind}
+            seenExplainersToday={mergedSeenExplainers}
+            onMarkExplainerSeen={handleMarkExplainerSeen}
             showFirstRaceHint={!firstRaceHintSeen}
             onDismissHint={dismissFirstRaceHint}
             onSoloComplete={handleSoloComplete}
@@ -1100,85 +1259,98 @@ export function App() {
         )}
 
         {screen.kind === 'result' && (
-          <ResultView
-            key={resultSeq}
-            result={screen.payload}
-            theme={theme}
-            audioProfile={audioProfile}
-            postedResultToday={Boolean(init.postedResultToday)}
-            onResultPostedToday={() =>
-              setInit((prev) => (prev ? { ...prev, postedResultToday: true } : prev))
-            }
-            onRematchReady={(newMatch) => void handleLiveMatchFound(newMatch)}
-            onOpenCustomChallenge={(nextView) =>
-              setScreen({ kind: 'custom-challenge', view: nextView })
-            }
-            onPlayAgain={() => {
-              if (screen.payload.kind === 'solo') {
-                void launchSoloRace(screen.payload.mode);
-              } else if (screen.payload.kind === 'dojo') {
-                if (lastDojo) {
-                  handleStartBotDojo(lastDojo.bot, lastDojo.sequenceMode, lastDojo.seriesFormat);
-                } else {
-                  setScreen({ kind: 'home' });
+          <div className="flex min-h-dvh flex-col">
+            <div className="mx-auto flex w-full max-w-2xl items-center justify-end px-3 pt-2 sm:px-5">
+              <TopAudioControls
+                musicEnabled={settings.musicEnabled}
+                onToggleMusic={toggleMusic}
+                soundMuted={settings.masterMuted}
+                onToggleSound={toggleSound}
+                compact
+              />
+            </div>
+            <div className="flex-1">
+              <ResultView
+                key={resultSeq}
+                result={screen.payload}
+                theme={theme}
+                audioProfile={audioProfile}
+                postedResultToday={Boolean(init.postedResultToday)}
+                onResultPostedToday={() =>
+                  setInit((prev) => (prev ? { ...prev, postedResultToday: true } : prev))
                 }
-              } else if (screen.payload.kind === 'cup') {
-                setHomeTab('cup');
-                setScreen({ kind: 'home' });
-              } else if (screen.payload.kind === 'twist') {
-                void launchTwistRace();
-              } else if (screen.payload.kind === 'troll') {
-                void launchTrollRace();
-              } else if (screen.payload.kind === 'custom-challenge') {
-                void launchCustomChallengeRun(
-                  screen.payload.customSession.challengeId,
-                  screen.payload.customSession.isHostSetup
-                );
-              } else if (screen.payload.kind === 'friend-ghost') {
-                const payload = screen.payload;
-                void startFriendGhostRace(
-                  {
-                    code: payload.code,
-                    friendName: payload.friendName,
-                    sequenceMode: 'classic',
-                  },
-                  payload.mode
-                );
-              } else {
-                const mode = screen.payload.match.mode;
-                if (mode === 'duel-daily') setActiveQueue('duel-daily');
-                else if (mode === 'ranked') setActiveQueue('ranked');
-                else setFriendOpen(true);
-              }
-            }}
-            onNextOpponent={
-              screen.payload.kind === 'match' &&
-              (screen.payload.match.mode === 'duel-daily' ||
-                screen.payload.match.mode === 'ranked')
-                ? () => {
-                    const q: QueueType =
-                      screen.payload.kind === 'match' && screen.payload.match.mode === 'ranked'
-                        ? 'ranked'
-                        : 'duel-daily';
+                onRematchReady={(newMatch) => void handleLiveMatchFound(newMatch)}
+                onOpenCustomChallenge={(nextView) =>
+                  setScreen({ kind: 'custom-challenge', view: nextView })
+                }
+                onPlayAgain={() => {
+                  if (screen.payload.kind === 'solo') {
+                    void launchSoloRace(screen.payload.mode);
+                  } else if (screen.payload.kind === 'dojo') {
+                    if (lastDojo) {
+                      handleStartBotDojo(lastDojo.bot, lastDojo.sequenceMode, lastDojo.seriesFormat);
+                    } else {
+                      setScreen({ kind: 'home' });
+                    }
+                  } else if (screen.payload.kind === 'cup') {
+                    setHomeTab('cup');
                     setScreen({ kind: 'home' });
-                    setHomeTab('1v1');
-                    setActiveQueue(q);
+                  } else if (screen.payload.kind === 'twist') {
+                    void launchTwistRace();
+                  } else if (screen.payload.kind === 'troll') {
+                    void launchTrollRace();
+                  } else if (screen.payload.kind === 'custom-challenge') {
+                    void launchCustomChallengeRun(
+                      screen.payload.customSession.challengeId,
+                      screen.payload.customSession.isHostSetup
+                    );
+                  } else if (screen.payload.kind === 'friend-ghost') {
+                    const payload = screen.payload;
+                    void startFriendGhostRace(
+                      {
+                        code: payload.code,
+                        friendName: payload.friendName,
+                        sequenceMode: 'classic',
+                      },
+                      payload.mode
+                    );
+                  } else {
+                    const mode = screen.payload.match.mode;
+                    if (mode === 'duel-daily') setActiveQueue('duel-daily');
+                    else if (mode === 'ranked') setActiveQueue('ranked');
+                    else setFriendOpen(true);
                   }
-                : undefined
-            }
-            onOpenBoards={() => {
-              setScreen({ kind: 'home' });
-              setHomeTab('rankings');
-              void handleRefreshBoards();
-            }}
-            onBackHome={() => {
-              if (screen.payload.kind === 'cup') {
-                setHomeTab('cup');
-              }
-              setScreen({ kind: 'home' });
-              void refreshInit();
-            }}
-          />
+                }}
+                onNextOpponent={
+                  screen.payload.kind === 'match' &&
+                  (screen.payload.match.mode === 'duel-daily' ||
+                    screen.payload.match.mode === 'ranked')
+                    ? () => {
+                        const q: QueueType =
+                          screen.payload.kind === 'match' && screen.payload.match.mode === 'ranked'
+                            ? 'ranked'
+                            : 'duel-daily';
+                        setScreen({ kind: 'home' });
+                        setHomeTab('1v1');
+                        setActiveQueue(q);
+                      }
+                    : undefined
+                }
+                onOpenBoards={() => {
+                  setScreen({ kind: 'home' });
+                  setHomeTab('rankings');
+                  void handleRefreshBoards();
+                }}
+                onBackHome={() => {
+                  if (screen.payload.kind === 'cup') {
+                    setHomeTab('cup');
+                  }
+                  setScreen({ kind: 'home' });
+                  void refreshInit();
+                }}
+              />
+            </div>
+          </div>
         )}
       </div>
 
