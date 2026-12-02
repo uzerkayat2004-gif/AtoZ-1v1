@@ -66,6 +66,13 @@
         "endpoint": "/internal/daily-post"
       },
       {
+        "label": "AtoZ: pin today's post",
+        "description": "Pin today's AtoZ Daily post to sticky slot 1 and unpin previous app-pinned daily posts",
+        "location": "subreddit",
+        "forUserType": "moderator",
+        "endpoint": "/internal/menu/pin-today"
+      },
+      {
         "label": "AtoZ: review flagged runs",
         "description": "Inspect and approve or reject flagged sub-2.6s speed runs",
         "location": "post",

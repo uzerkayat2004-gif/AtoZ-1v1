@@ -36,7 +36,162 @@ export type DailyPostResult = {
   postNumber: number;
   postTitle: string;
   created: boolean;
+  pinned?: boolean | undefined;
 };
+
+export type PinDailyPostResult = {
+  postId: string;
+  dayKey: string;
+  pinned: boolean;
+  attempts: number;
+  unpinnedPostIds: string[];
+  error?: string | undefined;
+};
+
+const DEFAULT_PIN_RETRY_DELAY_MS = 1000;
+
+export async function getAppPinnedDailyPostIds(): Promise<string[]> {
+  try {
+    const raw = await redis.get(REDIS_KEYS.appPinnedDailyPosts);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const unique = new Set<string>();
+    for (const item of parsed) {
+      if (typeof item === 'string' && isT3(item)) {
+        unique.add(item);
+      }
+    }
+    return [...unique];
+  } catch (err) {
+    console.warn('[daily-pin] Failed reading tracked app-pinned post IDs:', err);
+    return [];
+  }
+}
+
+async function saveAppPinnedDailyPostIds(postIds: string[]): Promise<void> {
+  const unique = [...new Set(postIds.filter((id) => isT3(id)))];
+  try {
+    await redis.set(REDIS_KEYS.appPinnedDailyPosts, JSON.stringify(unique));
+  } catch (err) {
+    console.warn('[daily-pin] Failed saving tracked app-pinned post IDs:', err);
+  }
+}
+
+/**
+ * Unpins any previous daily posts that THIS app pinned (never touches mod-pinned posts
+ * such as a hub post in slot 2), then pins `postId` into sticky slot 1.
+ * Logs and retries once if pinning fails, and never throws.
+ */
+export async function pinDailyPost(params: {
+  postId: string;
+  dayKey: string;
+  post?: { sticky?: (position?: 1 | 2 | 3 | 4) => Promise<void> } | undefined;
+  retryDelayMs?: number | undefined;
+}): Promise<PinDailyPostResult> {
+  const { postId, dayKey } = params;
+  const retryDelayMs = params.retryDelayMs ?? DEFAULT_PIN_RETRY_DELAY_MS;
+  const unpinnedPostIds: string[] = [];
+
+  // 1. Unpin ONLY posts previously pinned by this app (stored in Redis), never mod-pinned posts.
+  const previouslyPinnedIds = await getAppPinnedDailyPostIds();
+  const idsToUnpin = previouslyPinnedIds.filter((id) => id !== postId);
+  for (const oldPostId of idsToUnpin) {
+    if (!isT3(oldPostId)) continue;
+    try {
+      const oldPost = await reddit.getPostById(oldPostId);
+      await oldPost.unsticky();
+      unpinnedPostIds.push(oldPostId);
+      console.info(`[daily-pin] Unpinned previous app-pinned daily post ${oldPostId}`);
+    } catch (err) {
+      console.warn(
+        `[daily-pin] Failed to unpin previous app-pinned daily post ${oldPostId}:`,
+        err
+      );
+    }
+  }
+
+  // 2. Pin the daily post into sticky slot 1, retrying once on failure.
+  const stickySlotOneOnce = async (): Promise<void> => {
+    if (params.post && typeof params.post.sticky === 'function') {
+      await params.post.sticky(1);
+      return;
+    }
+    if (!isT3(postId)) {
+      throw new Error(`Invalid post ID for sticky: ${postId}`);
+    }
+    const targetPost = await reddit.getPostById(postId);
+    await targetPost.sticky(1);
+  };
+
+  let pinned = false;
+  let attempts = 0;
+  let lastError: string | undefined;
+
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    attempts = attempt;
+    try {
+      await stickySlotOneOnce();
+      pinned = true;
+      lastError = undefined;
+      console.info(`[daily-pin] Pinned daily post ${postId} (${dayKey}) in slot 1 (attempt ${attempt}/2)`);
+      break;
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+      if (attempt === 1) {
+        console.warn(
+          `[daily-pin] Failed to pin daily post ${postId} (${dayKey}) on attempt 1/2, retrying once:`,
+          err
+        );
+        if (retryDelayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+        }
+      } else {
+        console.error(
+          `[daily-pin] Failed to pin daily post ${postId} (${dayKey}) after 2 attempts:`,
+          err
+        );
+      }
+    }
+  }
+
+  // 3. Persist ONLY app-pinned post IDs in Redis so future runs know what this app pinned.
+  const failedUnpinIds = idsToUnpin.filter((id) => !unpinnedPostIds.includes(id));
+  const nextTracked = pinned
+    ? [postId]
+    : [...new Set([...failedUnpinIds, ...(previouslyPinnedIds.includes(postId) ? [postId] : [])])];
+  await saveAppPinnedDailyPostIds(nextTracked);
+
+  return {
+    postId,
+    dayKey,
+    pinned,
+    attempts,
+    unpinnedPostIds,
+    error: lastError,
+  };
+}
+
+/**
+ * Manual mod retry helper: pins today's existing AtoZ daily post into sticky slot 1
+ * and unpins any previous app-pinned daily posts.
+ */
+export async function pinTodaysDailyPost(options?: {
+  dayKey?: string | undefined;
+  retryDelayMs?: number | undefined;
+}): Promise<({ found: true } & PinDailyPostResult) | { found: false; dayKey: string }> {
+  const dayKey = options?.dayKey ?? getUtcDayKey();
+  const postId = await redis.get(REDIS_KEYS.dailyPost(dayKey));
+  if (!postId) {
+    return { found: false, dayKey };
+  }
+  const res = await pinDailyPost({
+    postId,
+    dayKey,
+    retryDelayMs: options?.retryDelayMs,
+  });
+  return { found: true, ...res };
+}
 
 export async function getOrAssignPostNumber(
   dayKey: string,
@@ -96,6 +251,7 @@ export async function getEffectiveDailyMetadata(
 export async function ensureTodaysDailyPost(options?: {
   dayKey?: string | undefined;
   subredditName?: string | undefined;
+  pinRetryDelayMs?: number | undefined;
 }): Promise<DailyPostResult> {
   const dayKey = options?.dayKey ?? getUtcDayKey();
   const existingPostId = await redis.get(REDIS_KEYS.dailyPost(dayKey));
@@ -171,6 +327,13 @@ export async function ensureTodaysDailyPost(options?: {
     }),
   ]);
 
+  const pinRes = await pinDailyPost({
+    post,
+    postId: post.id,
+    dayKey,
+    retryDelayMs: options?.pinRetryDelayMs,
+  });
+
   await ensurePinnedDailyResultsComment({
     postId: post.id,
     dayKey,
@@ -187,6 +350,7 @@ export async function ensureTodaysDailyPost(options?: {
     postNumber,
     postTitle: daily.postTitle,
     created: true,
+    pinned: pinRes.pinned,
   };
 }
 
