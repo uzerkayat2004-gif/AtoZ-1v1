@@ -52,13 +52,28 @@ import type {
   TwistStartResponse,
 } from '../../shared/types';
 import {
+  abandonActiveCupSession,
+  getActiveCupSessionForInit,
   getCupMatchWatchData,
   getCupSummaryForInit,
   getCupTournamentView,
   joinTodaysCup,
+  markCupMatchReady,
   startCupMatchSession,
+  startCupRoundCountdown,
   submitCupMatchFinish,
+  submitCupRoundFinish,
+  syncCupMatchSessionState,
 } from '../core/cupEngine';
+import {
+  abandonBotDojoSession,
+  getActiveDojoSessionForInit,
+  markBotDojoReady,
+  startBotDojoRoundCountdown,
+  startBotDojoSession,
+  submitBotDojoRoundFinish,
+  syncBotDojoSession,
+} from '../core/dojoEngine';
 import {
   forfeitActiveMatch,
   fetchSyncedMatchState,
@@ -239,6 +254,9 @@ api.get('/init', async (c) => {
     activity,
     rankedStanding,
     customChallenge,
+    activeMatch,
+    activeCupSession,
+    activeDojoSession,
   ] = await Promise.all([
     getOrAssignPostNumber(todayKey, false),
     activePostDayKey === todayKey
@@ -260,6 +278,23 @@ api.get('/init', async (c) => {
           dayKey: todayKey,
           nowMs,
         })
+      : Promise.resolve(null),
+    viewerId && !isPastDayPost && !customChallengeId
+      ? (async () => {
+          const mid = await redis.get(REDIS_KEYS.userMatch(viewerId));
+          if (!mid) return null;
+          const synced = await fetchSyncedMatchState(mid, viewerId);
+          if (!synced || synced.status === 'finished' || synced.status === 'cancelled') {
+            return null;
+          }
+          return synced;
+        })()
+      : Promise.resolve(null),
+    viewerId && !isPastDayPost && !customChallengeId
+      ? getActiveCupSessionForInit(viewerId, todayKey, nowMs)
+      : Promise.resolve(null),
+    viewerId && !isPastDayPost && !customChallengeId
+      ? getActiveDojoSessionForInit(viewerId, nowMs)
       : Promise.resolve(null),
   ]);
 
@@ -321,6 +356,9 @@ api.get('/init', async (c) => {
     customChallenge,
     postedResultToday: Boolean(postedCommentLock),
     voiceState,
+    activeMatch,
+    activeCupSession,
+    activeDojoSession,
     boards,
   };
 
@@ -1562,6 +1600,268 @@ api.post('/cup/match/finish', async (c) => {
     return c.json({ error: res.error }, 400);
   }
   return c.json(res.response, 200);
+});
+
+api.get('/cup/match/state', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) {
+    return c.json({ error: 'Log in required.' }, 401);
+  }
+  const rawDayKey = c.req.query('dayKey');
+  const matchId = c.req.query('matchId');
+  if (!matchId) {
+    return c.json({ error: 'Missing matchId.' }, 400);
+  }
+  const dayKey = rawDayKey && isValidDayKey(rawDayKey) ? rawDayKey : getUtcDayKey();
+  const res = await syncCupMatchSessionState(dayKey, matchId, player.userId, Date.now());
+  if (!res.ok) {
+    return c.json({ error: res.error }, 404);
+  }
+  c.header('Cache-Control', 'no-store, no-cache, must-revalidate');
+  return c.json({ session: res.session, serverNow: Date.now() }, 200);
+});
+
+api.post('/cup/match/round/start', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) {
+    return c.json({ error: 'Log in required.' }, 401);
+  }
+  const body = await c.req.json<{ dayKey?: string; matchId?: string; round?: number }>();
+  if (!body.matchId || typeof body.round !== 'number') {
+    return c.json({ error: 'Missing Cup round parameters.' }, 400);
+  }
+  const dayKey = body.dayKey && isValidDayKey(body.dayKey) ? body.dayKey : getUtcDayKey();
+  const res = await startCupRoundCountdown({
+    dayKey,
+    matchId: body.matchId,
+    round: body.round,
+    userId: player.userId,
+    nowMs: Date.now(),
+  });
+  if (!res.ok) {
+    return c.json({ error: res.error }, 400);
+  }
+  return c.json({ session: res.session, serverNow: Date.now() }, 200);
+});
+
+api.post('/cup/match/ready', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) {
+    return c.json({ error: 'Log in required.' }, 401);
+  }
+  const body = await c.req.json<{ dayKey?: string; matchId?: string }>();
+  if (!body.matchId) {
+    return c.json({ error: 'Missing matchId.' }, 400);
+  }
+  const dayKey = body.dayKey && isValidDayKey(body.dayKey) ? body.dayKey : getUtcDayKey();
+  const res = await markCupMatchReady({
+    dayKey,
+    matchId: body.matchId,
+    userId: player.userId,
+    nowMs: Date.now(),
+  });
+  if (!res.ok) {
+    return c.json({ error: res.error }, 400);
+  }
+  return c.json({ session: res.session, serverNow: Date.now() }, 200);
+});
+
+api.post('/cup/match/round/finish', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) {
+    return c.json({ error: 'Log in required.' }, 401);
+  }
+  const profile = await getProfile(player.userId);
+  if (!profile) {
+    return c.json({ error: 'Player profile not found.' }, 404);
+  }
+  const body = await c.req.json<{
+    dayKey?: string;
+    matchId?: string;
+    round?: number;
+    keyLog?: KeyLogEntry[];
+    falseStarted?: boolean;
+    timedOut?: boolean;
+    practiceGuideUsed?: boolean;
+  }>();
+  if (!body.matchId || typeof body.round !== 'number' || !Array.isArray(body.keyLog)) {
+    return c.json({ error: 'Invalid Cup round payload.' }, 400);
+  }
+  const dayKey = body.dayKey && isValidDayKey(body.dayKey) ? body.dayKey : getUtcDayKey();
+  const res = await submitCupRoundFinish({
+    dayKey,
+    matchId: body.matchId,
+    round: body.round,
+    keyLog: body.keyLog,
+    falseStarted: Boolean(body.falseStarted),
+    timedOut: Boolean(body.timedOut),
+    practiceGuideUsed: Boolean(body.practiceGuideUsed),
+    profile,
+    nowMs: Date.now(),
+  });
+  if (!res.ok) {
+    return c.json({ error: res.error }, 400);
+  }
+  return c.json(
+    {
+      finished: res.finished,
+      session: res.session,
+      finishResponse: res.finishResponse,
+      serverNow: Date.now(),
+    },
+    200
+  );
+});
+
+api.post('/cup/match/abandon', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) {
+    return c.json({ ok: true }, 200);
+  }
+  await abandonActiveCupSession(player.userId);
+  return c.json({ ok: true }, 200);
+});
+
+api.post('/dojo/start', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) {
+    return c.json({ error: 'Log in required.' }, 401);
+  }
+  const allowed = await checkRateLimit({
+    scope: 'dojo-start',
+    subject: player.userId,
+    maxCount: 30,
+    windowSec: 600,
+  });
+  if (!allowed) {
+    return c.json({ error: 'Too many Dojo starts. Please wait a moment.' }, 429);
+  }
+  const body = await c.req.json<{
+    botId?: string;
+    sequenceMode?: 'classic' | 'reverse' | 'shuffled';
+    seriesFormat?: 3 | 5;
+  }>();
+  if (!body.botId) {
+    return c.json({ error: 'Missing botId.' }, 400);
+  }
+  const seqMode =
+    body.sequenceMode === 'reverse' || body.sequenceMode === 'shuffled'
+      ? body.sequenceMode
+      : 'classic';
+  const fmt = body.seriesFormat === 5 ? 5 : 3;
+  const session = await startBotDojoSession({
+    userId: player.userId,
+    botId: body.botId,
+    sequenceMode: seqMode,
+    seriesFormat: fmt,
+    nowMs: Date.now(),
+  });
+  return c.json({ session, serverNow: Date.now() }, 200);
+});
+
+api.get('/dojo/state', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) {
+    return c.json({ error: 'Log in required.' }, 401);
+  }
+  const dojoId = c.req.query('dojoId');
+  if (!dojoId) {
+    return c.json({ error: 'Missing dojoId.' }, 400);
+  }
+  const res = await syncBotDojoSession(player.userId, dojoId, Date.now());
+  if (!res.ok) {
+    return c.json({ error: res.error }, 404);
+  }
+  c.header('Cache-Control', 'no-store, no-cache, must-revalidate');
+  return c.json({ session: res.session, serverNow: Date.now() }, 200);
+});
+
+api.post('/dojo/round/start', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) {
+    return c.json({ error: 'Log in required.' }, 401);
+  }
+  const body = await c.req.json<{ dojoId?: string; round?: number }>();
+  if (!body.dojoId || typeof body.round !== 'number') {
+    return c.json({ error: 'Missing Dojo round parameters.' }, 400);
+  }
+  const res = await startBotDojoRoundCountdown({
+    userId: player.userId,
+    dojoId: body.dojoId,
+    round: body.round,
+    nowMs: Date.now(),
+  });
+  if (!res.ok) {
+    return c.json({ error: res.error }, 400);
+  }
+  return c.json({ session: res.session, serverNow: Date.now() }, 200);
+});
+
+api.post('/dojo/ready', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) {
+    return c.json({ error: 'Log in required.' }, 401);
+  }
+  const body = await c.req.json<{ dojoId?: string }>();
+  if (!body.dojoId) {
+    return c.json({ error: 'Missing dojoId.' }, 400);
+  }
+  const res = await markBotDojoReady({
+    userId: player.userId,
+    dojoId: body.dojoId,
+    nowMs: Date.now(),
+  });
+  if (!res.ok) {
+    return c.json({ error: res.error }, 400);
+  }
+  return c.json({ session: res.session, serverNow: Date.now() }, 200);
+});
+
+api.post('/dojo/round/finish', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) {
+    return c.json({ error: 'Log in required.' }, 401);
+  }
+  const body = await c.req.json<{
+    dojoId?: string;
+    round?: number;
+    keyLog?: KeyLogEntry[];
+    falseStarted?: boolean;
+    timedOut?: boolean;
+  }>();
+  if (!body.dojoId || typeof body.round !== 'number' || !Array.isArray(body.keyLog)) {
+    return c.json({ error: 'Invalid Dojo round payload.' }, 400);
+  }
+  const res = await submitBotDojoRoundFinish({
+    userId: player.userId,
+    dojoId: body.dojoId,
+    round: body.round,
+    keyLog: body.keyLog,
+    falseStarted: Boolean(body.falseStarted),
+    timedOut: Boolean(body.timedOut),
+    nowMs: Date.now(),
+  });
+  if (!res.ok) {
+    return c.json({ error: res.error }, 400);
+  }
+  return c.json(
+    {
+      finished: res.finished,
+      session: res.session,
+      summary: res.summary,
+      serverNow: Date.now(),
+    },
+    200
+  );
+});
+
+api.post('/dojo/abandon', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) {
+    return c.json({ ok: true }, 200);
+  }
+  await abandonBotDojoSession(player.userId);
+  return c.json({ ok: true }, 200);
 });
 
 api.get('/cup/watch', async (c) => {

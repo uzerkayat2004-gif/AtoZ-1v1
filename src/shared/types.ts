@@ -485,6 +485,16 @@ export type CupTournamentView = {
   grandFinalMatchId: string | null;
 };
 
+export type CupSessionPhase = 'ready' | 'countdown' | 'racing' | 'round-break' | 'finished';
+
+export type CupRoundResultSummary = {
+  roundNumber: number;
+  playerTimeMs: number | null;
+  ghostTimeMs: number;
+  won: boolean;
+  playerAccuracyPct: number;
+};
+
 export type CupStartMatchResponse = {
   cupDayKey: string;
   match: CupMatch;
@@ -498,6 +508,46 @@ export type CupStartMatchResponse = {
   }>;
   limitMs: number;
   seriesFormat: 3 | 5;
+  sessionStatus?: CupSessionPhase | undefined;
+  currentRound?: number | undefined;
+  playerScore?: number | undefined;
+  opponentScore?: number | undefined;
+  breakDeadlineAt?: number | undefined;
+  roundStartAt?: number | undefined;
+  readyBy?: Record<string, boolean> | undefined;
+  roundResults?: CupRoundResultSummary[] | undefined;
+  completedRounds?: Array<{
+    roundNumber: number;
+    keyLog: KeyLogEntry[];
+    falseStarted: boolean;
+    timedOut: boolean;
+  }> | undefined;
+};
+
+export type BotDojoRoundResult = {
+  roundNumber: number;
+  playerTimeMs: number | null;
+  botTimeMs: number;
+  won: boolean;
+  playerAccuracyPct: number;
+};
+
+export type BotDojoSession = {
+  dojoId: string;
+  bot: BotPreset;
+  sequenceMode: SequenceMode;
+  seriesFormat: SeriesFormat;
+  currentRound: number;
+  playerScore: number;
+  botScore: number;
+  sequence: string[];
+  limitMs: number;
+  status: 'ready' | 'countdown' | 'racing' | 'round-break' | 'finished';
+  breakDeadlineAt: number;
+  roundStartAt: number;
+  readyBy: Record<string, boolean>;
+  roundResults: BotDojoRoundResult[];
+  botSchedule: BotRoundSchedule;
 };
 
 export type CupFinishMatchRequest = {
@@ -987,6 +1037,9 @@ export type InitPayload = {
   customChallenge?: CustomChallengeView | null | undefined;
   postedResultToday?: boolean | undefined;
   voiceState?: VoiceSessionState | undefined;
+  activeMatch?: MatchState | null | undefined;
+  activeCupSession?: CupStartMatchResponse | null | undefined;
+  activeDojoSession?: BotDojoSession | null | undefined;
   boards: Record<BoardTabId, LeaderboardResponse>;
 };
 
@@ -1231,6 +1284,7 @@ export type RealtimeMatchEvent =
       serverStartAt: number;
       roundLimitMs: number;
       runs: number;
+      match?: MatchState | undefined;
     }
   | { type: 'progress'; matchId: string; round: number; userId: string; index: number }
   | {

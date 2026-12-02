@@ -23,7 +23,13 @@ import { generatePresetBotSchedule } from '../../shared/bots';
 import { LIVE_MATCH_CONFIG, MATCH_EMOTES, getMatchRealtimeChannel } from '../../shared/config';
 import { computeGhostCursorAtElapsed } from '../../shared/ghosts';
 import { isKeyGuideAllowed, QWERTY_ROWS } from '../../shared/qwertyLayout';
-import { getCountdownNumber } from '../../shared/readyStateMachine';
+import {
+  advanceReadyAndCountdownState,
+  createInterRoundBreakState,
+  getCountdownNumber,
+  markPlayerReadyInState,
+  type ReadyCountdownState,
+} from '../../shared/readyStateMachine';
 import { generateSequence } from '../../shared/sequences';
 import {
   scrambleQwertyRows,
@@ -46,6 +52,8 @@ import { isTwistDesktopKeyboardDisabled } from '../../shared/twists';
 import { getRuleById, resolveRuleIdByModeAndLegacyKind } from '../../shared/rules';
 import type {
   AudioProfile,
+  BotDojoRoundResult,
+  BotDojoSession,
   BotPreset,
   CupFinishMatchResponse,
   CupStartMatchResponse,
@@ -75,6 +83,7 @@ import type {
 } from '../../shared/types';
 import { AvatarBadge, AvatarCircle } from '../components/AvatarBadge';
 import { KeyRibbon } from '../components/KeyRibbon';
+import { RoundBreakPanel, type RoundBreakUiProps } from '../components/RoundBreakPanel';
 import { TopAudioControls } from '../components/TopAudioControls';
 import { apiClient, getServerNowMs } from '../engine/apiClient';
 import { soundEngine } from '../engine/soundEngine';
@@ -146,6 +155,7 @@ export type ArenaSession =
       bot: BotPreset;
       sequenceMode: SequenceMode;
       seriesFormat: SeriesFormat;
+      dojoSession?: BotDojoSession | null | undefined;
       viewer: PlayerProfile;
     }
   | {
@@ -180,13 +190,6 @@ export type ArenaSession =
       viewer: PlayerProfile;
       taunts?: FriendTauntConfig | undefined;
     };
-
-type CupSubmittedRound = {
-  roundNumber: number;
-  keyLog: KeyLogEntry[];
-  falseStarted: boolean;
-  timedOut: boolean;
-};
 
 type ArenaViewProps = {
   session: ArenaSession;
@@ -265,23 +268,35 @@ type ArenaViewProps = {
 type RoundRunnerProps = ArenaViewProps & {
   liveMatch: MatchState | null;
   setLiveMatch: (m: MatchState) => void;
+  cupSessionState: CupStartMatchResponse | null;
+  setCupSessionState: (next: CupStartMatchResponse) => void;
+  dojoSessionState: BotDojoSession | null;
+  setDojoSessionState: (next: BotDojoSession) => void;
   dojoRound: number;
   dojoPlayerScore: number;
   dojoBotScore: number;
   dojoBanner: string | null;
-  onAdvanceDojoRound: (wonRound: boolean, splitMs: number, accPct: number, botMs: number) => void;
+  dojoLocalBreakState: ReadyCountdownState | null;
+  setDojoLocalBreakState: (next: ReadyCountdownState | null) => void;
+  dojoLocalResults: BotDojoRoundResult[];
+  onAdvanceLocalDojoRound: (
+    wonRound: boolean,
+    splitMs: number,
+    accPct: number,
+    botMs: number,
+    completed: boolean
+  ) => void;
+  onDojoGuestComplete: (summary: {
+    won: boolean;
+    playerScore: number;
+    opponentScore: number;
+    bestSplitMs: number;
+    avgAccuracyPct: number;
+  }) => void;
   cupRound: number;
   cupPlayerScore: number;
   cupOppScore: number;
   cupBanner: string | null;
-  onAdvanceCupRound: (params: {
-    wonRound: boolean;
-    splitMs: number;
-    accPct: number;
-    ghostMs: number;
-    roundLog: CupSubmittedRound;
-    sequence: string[];
-  }) => void;
   cupSubmitting: boolean;
   cupSubmitError: string | null;
   onRetryCupSubmit: (() => void) | undefined;
@@ -291,16 +306,22 @@ function ArenaRoundRunner({
   session,
   liveMatch,
   setLiveMatch,
+  cupSessionState,
+  setCupSessionState,
+  dojoSessionState,
+  setDojoSessionState,
   dojoRound,
   dojoPlayerScore,
   dojoBotScore,
   dojoBanner,
-  onAdvanceDojoRound,
+  dojoLocalBreakState,
+  setDojoLocalBreakState,
+  dojoLocalResults,
+  onAdvanceLocalDojoRound,
   cupRound,
   cupPlayerScore,
   cupOppScore,
   cupBanner,
-  onAdvanceCupRound,
   cupSubmitting,
   cupSubmitError,
   onRetryCupSubmit,
@@ -320,6 +341,8 @@ function ArenaRoundRunner({
   onDismissHint,
   onSoloComplete,
   onLiveMatchComplete,
+  onDojoComplete,
+  onCupComplete,
   onTwistComplete,
   onTrollComplete,
   onCustomComplete,
@@ -327,14 +350,19 @@ function ArenaRoundRunner({
   onExitArena,
   onGoHome,
 }: RoundRunnerProps) {
+  const activeCup =
+    session.kind === 'cup-match' ? (cupSessionState ?? session.cupSession) : null;
+  const activeDojo =
+    session.kind === 'bot-dojo' ? (dojoSessionState ?? session.dojoSession ?? null) : null;
+
   const cupRoundSpec = useMemo(() => {
-    if (session.kind !== 'cup-match') return null;
+    if (!activeCup) return null;
     return (
-      session.cupSession.roundsData.find((r) => r.roundNumber === cupRound) ??
-      session.cupSession.roundsData[0] ??
+      activeCup.roundsData.find((r) => r.roundNumber === cupRound) ??
+      activeCup.roundsData[0] ??
       null
     );
-  }, [cupRound, session]);
+  }, [activeCup, cupRound]);
 
   const initialSeq = useMemo(() => {
     if (session.kind === 'solo') return session.race.sequence;
@@ -344,18 +372,30 @@ function ArenaRoundRunner({
     if (session.kind === 'troll') return session.trollSession.sequence;
     if (session.kind === 'custom-challenge') return session.customSession.sequence;
     if (session.kind === 'friend-ghost') return session.sequence;
+    if (activeDojo) return activeDojo.sequence;
     return generateSequence(session.sequenceMode);
-  }, [cupRoundSpec?.sequence, liveMatch?.sequence, session]);
+  }, [activeDojo, cupRoundSpec?.sequence, liveMatch?.sequence, session]);
 
   const initialMatchStatus =
     session.kind === 'live-match' ? (liveMatch?.status ?? session.match.status) : null;
+  const initialCupStatus =
+    session.kind === 'cup-match' ? (activeCup?.sessionStatus ?? 'ready') : null;
+  const initialDojoStatus =
+    session.kind === 'bot-dojo'
+      ? activeDojo
+        ? activeDojo.status
+        : (dojoLocalBreakState?.status ?? 'ready')
+      : null;
 
   const [typingState, setTypingState] = useState<TypingState>(() => {
     const startsInCountdown =
       (session.kind === 'solo' && session.race.serverStartAt !== null) ||
       (session.kind === 'live-match' &&
         (initialMatchStatus === 'countdown' || initialMatchStatus === 'racing')) ||
-      (session.kind === 'cup-match' && cupRound > 1);
+      (session.kind === 'cup-match' &&
+        (initialCupStatus === 'countdown' || initialCupStatus === 'racing')) ||
+      (session.kind === 'bot-dojo' &&
+        (initialDojoStatus === 'countdown' || initialDojoStatus === 'racing'));
     return createTypingState(initialSeq, startsInCountdown ? 'countdown' : 'ready');
   });
 
@@ -363,7 +403,9 @@ function ArenaRoundRunner({
     session.kind === 'solo' ? session.race.serverStartAt : null
   );
   const [dojoStartAtMs, setDojoStartAtMs] = useState<number | null>(() =>
-    session.kind === 'cup-match' && cupRound > 1 ? Date.now() + 3000 : null
+    session.kind === 'bot-dojo' && !activeDojo && dojoLocalBreakState?.status === 'countdown'
+      ? dojoLocalBreakState.roundStartAt
+      : null
   );
   const [startingGo, setStartingGo] = useState(false);
   const [readyActionPending, setReadyActionPending] = useState(false);
@@ -496,8 +538,14 @@ function ArenaRoundRunner({
 
   const dojoBotSchedule = useMemo(() => {
     if (session.kind !== 'bot-dojo') return null;
-    return generatePresetBotSchedule(session.bot, session.sequenceMode, 26);
-  }, [session]);
+    if (activeDojo) return activeDojo.botSchedule;
+    return generatePresetBotSchedule(
+      session.bot,
+      session.sequenceMode,
+      initialSeq.length,
+      `guest_r${dojoRound}`
+    );
+  }, [activeDojo, dojoRound, initialSeq.length, session]);
 
   const typingRef = useRef(typingState);
   const soloStartRef = useRef<number | null>(soloStartAtMs);
@@ -568,12 +616,43 @@ function ArenaRoundRunner({
     soundEngine.setLobbyMusicWanted(typingState.phase === 'ready', 350);
   }, [typingState.phase]);
 
+  const deadlineSyncFiredRef = useRef<number | null>(null);
+  const breakRoundSoundPlayedRef = useRef(false);
+
   // Schedule entire countdown on AudioContext.currentTime in one burst when entering countdown
   useEffect(() => {
     if (typingState.phase === 'countdown') {
       countdownBeepRef.current = -1;
       audioDebugLoggedStepsRef.current.clear();
-      const stepCount = session.kind === 'live-match' ? 5 : 3;
+      const stepCount =
+        session.kind === 'live-match' ||
+        (session.kind === 'cup-match' && cupRound > 1) ||
+        (session.kind === 'bot-dojo' && dojoRound > 1)
+          ? 5
+          : 3;
+      const isServerTimed =
+        session.kind === 'solo' ||
+        session.kind === 'live-match' ||
+        (session.kind === 'cup-match' && Boolean(activeCup)) ||
+        (session.kind === 'bot-dojo' && Boolean(activeDojo));
+      const targetMs =
+        session.kind === 'solo'
+          ? soloStartRef.current
+          : session.kind === 'live-match'
+            ? (liveMatch?.roundStartAt ?? session.match.roundStartAt)
+            : session.kind === 'cup-match'
+              ? (activeCup?.roundStartAt ?? 0)
+              : activeDojo
+                ? activeDojo.roundStartAt
+                : dojoStartRef.current;
+      const nowRef = isServerTimed ? getServerNowMs() : Date.now();
+      const remMs = targetMs && targetMs > 0 ? targetMs - nowRef : null;
+      // If slow network or mid-countdown page reload cut into the countdown, let server clock tick directly
+      if (remMs !== null && remMs < stepCount * 1000 - 450) {
+        audioCountdownScheduleRef.current = null;
+        audioCountdownCancelRef.current = null;
+        return undefined;
+      }
       const scheduled = soundEngine.scheduleCountdownAudio({
         stepCount,
         profile: audioProfile,
@@ -593,7 +672,16 @@ function ArenaRoundRunner({
       };
     }
     return undefined;
-  }, [audioProfile, session.kind, typingState.phase]);
+  }, [
+    activeCup,
+    activeDojo,
+    audioProfile,
+    cupRound,
+    dojoRound,
+    liveMatch?.roundStartAt,
+    session,
+    typingState.phase,
+  ]);
 
   // Canonical ruleId resolution for READY screens (Solo, 1v1, Twist, Troll, Cup, Custom)
   const activeRuleId = useMemo<string | null>(() => {
@@ -721,14 +809,16 @@ function ArenaRoundRunner({
       : session.kind === 'live-match'
         ? (liveMatch?.roundLimitMs ?? session.match.roundLimitMs)
         : session.kind === 'cup-match'
-          ? session.cupSession.limitMs
-          : session.kind === 'twist'
-            ? session.twistSession.limitMs
-            : session.kind === 'troll'
-              ? session.trollSession.limitMs
-              : session.kind === 'custom-challenge'
-                ? session.customSession.limitMs
-                : 30_000;
+          ? (activeCup?.limitMs ?? session.cupSession.limitMs)
+          : session.kind === 'bot-dojo'
+            ? (activeDojo?.limitMs ?? 35_000)
+            : session.kind === 'twist'
+              ? session.twistSession.limitMs
+              : session.kind === 'troll'
+                ? session.trollSession.limitMs
+                : session.kind === 'custom-challenge'
+                  ? session.customSession.limitMs
+                  : 30_000;
 
   const showEmoteBubble = useCallback((userId: string, emote: MatchEmote) => {
     const seq = ++emoteSeqRef.current;
@@ -877,6 +967,137 @@ function ArenaRoundRunner({
       await exec();
     },
     [handleTerminalLiveMatch, liveMatch, session.kind, setLiveMatch]
+  );
+
+  const submitCupRoundAttempt = useCallback(
+    async (stateSnapshot: TypingState, timedOut: boolean) => {
+      if (session.kind !== 'cup-match' || !activeCup || submittedRef.current) return;
+      submittedRef.current = true;
+      lastRoundKeyLogRef.current = stateSnapshot.keyLog;
+
+      const exec = async () => {
+        setSubmitting(true);
+        setSubmitError(null);
+        try {
+          const res = await apiClient.finishCupRound({
+            dayKey: activeCup.cupDayKey,
+            matchId: activeCup.match.matchId,
+            round: cupRound,
+            keyLog: stateSnapshot.keyLog,
+            falseStarted: stateSnapshot.falseStarted,
+            timedOut,
+            practiceGuideUsed: showKeyGuide,
+          });
+          if (res.finished && res.finishResponse) {
+            soundEngine.playFinish(audioProfile);
+            onDismissHint();
+            const rr = res.session.roundResults ?? [];
+            const validTimes = rr
+              .map((r) => r.playerTimeMs ?? activeCup.limitMs)
+              .filter((t) => Number.isFinite(t));
+            const avgAcc =
+              rr.length > 0
+                ? Math.round((rr.reduce((sum, r) => sum + r.playerAccuracyPct, 0) / rr.length) * 10) /
+                  10
+                : computeAccuracy(stateSnapshot.cursor, stateSnapshot.mistakes);
+            onCupComplete(res.finishResponse, {
+              bestSplitMs: validTimes.length > 0 ? Math.min(...validTimes) : activeCup.limitMs,
+              avgAccuracyPct: avgAcc,
+              lastRoundSequence: stateSnapshot.sequence,
+              lastRoundKeyLog: stateSnapshot.keyLog,
+            });
+          } else {
+            const lastRes = res.session.roundResults?.[res.session.roundResults.length - 1];
+            soundEngine.playRoundEnd(Boolean(lastRes?.won), audioProfile);
+            setCupSessionState(res.session);
+          }
+        } catch (err) {
+          setSubmitError(
+            err instanceof Error ? err.message : 'Network error submitting Cup round. Tap Retry.'
+          );
+        } finally {
+          setSubmitting(false);
+        }
+      };
+
+      pendingRetryRef.current = exec;
+      await exec();
+    },
+    [
+      activeCup,
+      audioProfile,
+      cupRound,
+      onCupComplete,
+      onDismissHint,
+      session.kind,
+      setCupSessionState,
+      showKeyGuide,
+    ]
+  );
+
+  const submitDojoRoundAttempt = useCallback(
+    async (stateSnapshot: TypingState, timedOut: boolean) => {
+      if (session.kind !== 'bot-dojo' || submittedRef.current) return;
+      submittedRef.current = true;
+      lastRoundKeyLogRef.current = stateSnapshot.keyLog;
+
+      if (!activeDojo && dojoBotSchedule) {
+        const completed = !timedOut && stateSnapshot.cursor >= stateSnapshot.sequence.length;
+        const rawTime =
+          completed && stateSnapshot.startTimeMs !== null && stateSnapshot.finishTimeMs !== null
+            ? Math.max(100, Math.round(stateSnapshot.finishTimeMs - stateSnapshot.startTimeMs))
+            : session.bot.targetMs;
+        const wonRound = completed && rawTime <= dojoBotSchedule.totalMs;
+        const acc = computeAccuracy(stateSnapshot.cursor, stateSnapshot.mistakes);
+        soundEngine.playRoundEnd(wonRound, audioProfile);
+        onAdvanceLocalDojoRound(wonRound, rawTime, acc, dojoBotSchedule.totalMs, completed);
+        return;
+      }
+
+      if (!activeDojo) return;
+      const exec = async () => {
+        setSubmitting(true);
+        setSubmitError(null);
+        try {
+          const res = await apiClient.finishDojoRound({
+            dojoId: activeDojo.dojoId,
+            round: dojoRound,
+            keyLog: stateSnapshot.keyLog,
+            falseStarted: stateSnapshot.falseStarted,
+            timedOut,
+          });
+          if (res.finished && res.summary) {
+            soundEngine.playFinish(audioProfile);
+            onDismissHint();
+            onDojoComplete(res.summary);
+          } else {
+            const lastRes = res.session.roundResults[res.session.roundResults.length - 1];
+            soundEngine.playRoundEnd(Boolean(lastRes?.won), audioProfile);
+            setDojoSessionState(res.session);
+          }
+        } catch (err) {
+          setSubmitError(
+            err instanceof Error ? err.message : 'Network error submitting round. Tap Retry.'
+          );
+        } finally {
+          setSubmitting(false);
+        }
+      };
+
+      pendingRetryRef.current = exec;
+      await exec();
+    },
+    [
+      activeDojo,
+      audioProfile,
+      dojoBotSchedule,
+      dojoRound,
+      onAdvanceLocalDojoRound,
+      onDismissHint,
+      onDojoComplete,
+      session,
+      setDojoSessionState,
+    ]
   );
 
   const submitTrollAttempt = useCallback(
@@ -1036,9 +1257,52 @@ function ArenaRoundRunner({
       return;
     }
 
+    if (session.kind === 'cup-match' && activeCup) {
+      if (activeCup.sessionStatus === 'round-break') return;
+      startingGoRef.current = true;
+      setStartingGo(true);
+      setSubmitError(null);
+      try {
+        const res = await apiClient.startCupRound(
+          activeCup.match.matchId,
+          cupRound,
+          activeCup.cupDayKey
+        );
+        setCupSessionState(res.session);
+        const countdownState = createTypingState(typingRef.current.sequence, 'countdown');
+        typingRef.current = countdownState;
+        setTypingState(countdownState);
+      } catch (err) {
+        startingGoRef.current = false;
+        setSubmitError(err instanceof Error ? err.message : 'Failed to start Cup round.');
+      } finally {
+        setStartingGo(false);
+      }
+      return;
+    }
+
+    if (session.kind === 'bot-dojo' && activeDojo) {
+      if (activeDojo.status === 'round-break') return;
+      startingGoRef.current = true;
+      setStartingGo(true);
+      setSubmitError(null);
+      try {
+        const res = await apiClient.startDojoRound(activeDojo.dojoId, dojoRound);
+        setDojoSessionState(res.session);
+        const countdownState = createTypingState(typingRef.current.sequence, 'countdown');
+        typingRef.current = countdownState;
+        setTypingState(countdownState);
+      } catch (err) {
+        startingGoRef.current = false;
+        setSubmitError(err instanceof Error ? err.message : 'Failed to start Dojo round.');
+      } finally {
+        setStartingGo(false);
+      }
+      return;
+    }
+
     if (
       session.kind === 'bot-dojo' ||
-      session.kind === 'cup-match' ||
       session.kind === 'twist' ||
       session.kind === 'troll' ||
       session.kind === 'custom-challenge' ||
@@ -1052,33 +1316,115 @@ function ArenaRoundRunner({
       typingRef.current = countdownState;
       setTypingState(countdownState);
     }
-  }, [session]);
+  }, [activeCup, activeDojo, cupRound, dojoRound, session, setCupSessionState, setDojoSessionState]);
 
-  const triggerLiveReady = useCallback(async () => {
+  const triggerBreakOrReady = useCallback(async () => {
     soundEngine.unlockFromGesture();
     soundEngine.stopActiveVoice();
-    if (session.kind !== 'live-match' || !liveMatch || readyActionPending) return;
-    if (liveMatch.status !== 'ready-check' || liveMatch.readyBy?.[viewerUserId]) return;
+    if (readyActionPending) return;
 
-    setReadyActionPending(true);
-    try {
-      const res = await apiClient.readyMatch(liveMatch.matchId);
-      setLiveMatch(res.match);
-      if (res.match.status === 'cancelled') {
-        handleTerminalLiveMatch(res.match, 'cancelled');
-      } else if (res.match.status === 'countdown' || res.match.status === 'racing') {
-        if (typingRef.current.phase === 'ready') {
-          const cd = createTypingState(res.match.sequence, 'countdown');
+    if (session.kind === 'live-match' && liveMatch) {
+      if (
+        (liveMatch.status !== 'ready-check' && liveMatch.status !== 'round-over') ||
+        liveMatch.readyBy?.[viewerUserId]
+      ) {
+        return;
+      }
+      setReadyActionPending(true);
+      setSubmitError(null);
+      try {
+        const res = await apiClient.readyMatch(liveMatch.matchId);
+        setLiveMatch(res.match);
+        if (res.match.status === 'cancelled') {
+          handleTerminalLiveMatch(res.match, 'cancelled');
+        } else if (res.match.status === 'countdown' || res.match.status === 'racing') {
+          if (typingRef.current.phase === 'ready') {
+            const cd = createTypingState(res.match.sequence, 'countdown');
+            typingRef.current = cd;
+            setTypingState(cd);
+          }
+        }
+      } catch (err) {
+        setSubmitError(err instanceof Error ? err.message : 'Failed to confirm READY.');
+      } finally {
+        setReadyActionPending(false);
+      }
+      return;
+    }
+
+    if (session.kind === 'cup-match' && activeCup) {
+      if (activeCup.sessionStatus !== 'round-break' || activeCup.readyBy?.[viewerUserId]) return;
+      setReadyActionPending(true);
+      setSubmitError(null);
+      try {
+        const res = await apiClient.readyCupMatch(activeCup.match.matchId, activeCup.cupDayKey);
+        setCupSessionState(res.session);
+        if (res.session.sessionStatus === 'countdown' || res.session.sessionStatus === 'racing') {
+          if (typingRef.current.phase === 'ready') {
+            const cd = createTypingState(typingRef.current.sequence, 'countdown');
+            typingRef.current = cd;
+            setTypingState(cd);
+          }
+        }
+      } catch (err) {
+        setSubmitError(err instanceof Error ? err.message : 'Failed to confirm READY.');
+      } finally {
+        setReadyActionPending(false);
+      }
+      return;
+    }
+
+    if (session.kind === 'bot-dojo') {
+      if (activeDojo) {
+        if (activeDojo.status !== 'round-break' || activeDojo.readyBy?.[viewerUserId]) return;
+        setReadyActionPending(true);
+        setSubmitError(null);
+        try {
+          const res = await apiClient.readyDojo(activeDojo.dojoId);
+          setDojoSessionState(res.session);
+          if (res.session.status === 'countdown' || res.session.status === 'racing') {
+            if (typingRef.current.phase === 'ready') {
+              const cd = createTypingState(res.session.sequence, 'countdown');
+              typingRef.current = cd;
+              setTypingState(cd);
+            }
+          }
+        } catch (err) {
+          setSubmitError(err instanceof Error ? err.message : 'Failed to confirm READY.');
+        } finally {
+          setReadyActionPending(false);
+        }
+      } else if (dojoLocalBreakState?.status === 'round-over') {
+        const next = markPlayerReadyInState({
+          state: dojoLocalBreakState,
+          userId: viewerUserId,
+          nowMs: Date.now(),
+          countdownMs: LIVE_MATCH_CONFIG.readyCountdownMs,
+        });
+        setDojoLocalBreakState(next);
+        if (next.status === 'countdown' && next.roundStartAt > 0) {
+          dojoStartRef.current = next.roundStartAt;
+          setDojoStartAtMs(next.roundStartAt);
+          const cd = createTypingState(typingRef.current.sequence, 'countdown');
           typingRef.current = cd;
           setTypingState(cd);
         }
       }
-    } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : 'Failed to confirm READY.');
-    } finally {
-      setReadyActionPending(false);
     }
-  }, [handleTerminalLiveMatch, liveMatch, readyActionPending, session.kind, setLiveMatch, viewerUserId]);
+  }, [
+    activeCup,
+    activeDojo,
+    dojoLocalBreakState,
+    handleTerminalLiveMatch,
+    liveMatch,
+    readyActionPending,
+    session.kind,
+    setCupSessionState,
+    setDojoLocalBreakState,
+    setDojoSessionState,
+    setLiveMatch,
+    viewerUserId,
+  ]);
 
   const handleSendEmote = useCallback(
     async (emote: MatchEmote) => {
@@ -1136,23 +1482,22 @@ function ArenaRoundRunner({
             showEmoteBubble(msg.userId, msg.emote);
           }
         } else if (msg.type === 'round_result') {
+          setWaitingOpponentBanner(null);
           setLiveMatch(msg.match);
           const wonR = msg.summary.winnerUserId === viewerUserId;
           soundEngine.playRoundEnd(wonR, audioProfile);
-          setWaitingOpponentBanner(
-            msg.summary.replayed
-              ? 'Exact tie — replaying round!'
-              : wonR
-                ? 'Round Won! Next round in 3s...'
-                : 'Round Lost — next round in 3s...'
-          );
         } else if (msg.type === 'round_ready') {
           setWaitingOpponentBanner(null);
-          void apiClient.getMatchState(matchId).then((res) => {
-            if (!active) return;
-            setLiveMatch(res.match);
-            syncLiveStatusToTyping(res.match);
-          });
+          if (msg.match) {
+            setLiveMatch(msg.match);
+            syncLiveStatusToTyping(msg.match);
+          } else {
+            void apiClient.getMatchState(matchId).then((res) => {
+              if (!active) return;
+              setLiveMatch(res.match);
+              syncLiveStatusToTyping(res.match);
+            });
+          }
         } else if (msg.type === 'match_result' || msg.type === 'opponent_left') {
           setLiveMatch(msg.match);
           if (msg.match.status === 'finished') {
@@ -1247,7 +1592,88 @@ function ArenaRoundRunner({
     waitingOpponentBanner,
   ]);
 
-  // Main animation frame tick: ready-check countdown, GO countdown, elapsed, ghosts, bots, last-5s tick
+  // Poll Cup / Bot Dojo server break state so 30s timeout automatically transitions to 5s countdown
+  useEffect(() => {
+    if (session.kind === 'cup-match' && activeCup) {
+      if (activeCup.sessionStatus !== 'round-break' && activeCup.sessionStatus !== 'countdown') {
+        return;
+      }
+      let active = true;
+      const timer = window.setInterval(() => {
+        void apiClient
+          .getCupMatchState(activeCup.match.matchId, activeCup.cupDayKey)
+          .then((res) => {
+            if (!active) return;
+            setCupSessionState(res.session);
+            if (
+              (res.session.sessionStatus === 'countdown' ||
+                res.session.sessionStatus === 'racing') &&
+              typingRef.current.phase === 'ready'
+            ) {
+              const cd = createTypingState(typingRef.current.sequence, 'countdown');
+              typingRef.current = cd;
+              setTypingState(cd);
+            }
+          })
+          .catch(() => undefined);
+      }, 800);
+      return () => {
+        active = false;
+        window.clearInterval(timer);
+      };
+    }
+
+    if (session.kind === 'bot-dojo' && activeDojo) {
+      if (activeDojo.status !== 'round-break' && activeDojo.status !== 'countdown') {
+        return;
+      }
+      let active = true;
+      const timer = window.setInterval(() => {
+        void apiClient
+          .getDojoState(activeDojo.dojoId)
+          .then((res) => {
+            if (!active) return;
+            setDojoSessionState(res.session);
+            if (
+              (res.session.status === 'countdown' || res.session.status === 'racing') &&
+              typingRef.current.phase === 'ready'
+            ) {
+              const cd = createTypingState(res.session.sequence, 'countdown');
+              typingRef.current = cd;
+              setTypingState(cd);
+            }
+          })
+          .catch(() => undefined);
+      }, 800);
+      return () => {
+        active = false;
+        window.clearInterval(timer);
+      };
+    }
+
+    return undefined;
+  }, [activeCup, activeDojo, session.kind, setCupSessionState, setDojoSessionState]);
+
+  // Reset per-round deadline sync trigger when entering a new ready/break deadline
+  useEffect(() => {
+    deadlineSyncFiredRef.current = null;
+    if (
+      !breakRoundSoundPlayedRef.current &&
+      ((session.kind === 'live-match' &&
+        liveMatch?.status === 'round-over' &&
+        liveMatch.roundHistory.length > 0) ||
+        (session.kind === 'cup-match' &&
+          activeCup?.sessionStatus === 'round-break' &&
+          (activeCup.roundResults?.length ?? 0) > 0) ||
+        (session.kind === 'bot-dojo' &&
+          activeDojo?.status === 'round-break' &&
+          activeDojo.roundResults.length > 0))
+    ) {
+      breakRoundSoundPlayedRef.current = true;
+    }
+  }, [activeCup, activeDojo, liveMatch, session.kind]);
+
+  // Main animation frame tick: break / ready-check countdown, GO countdown, elapsed, ghosts, bots, last-5s tick
   useEffect(() => {
     let raf = 0;
 
@@ -1255,9 +1681,97 @@ function ArenaRoundRunner({
       const st = typingRef.current;
       const nowServer = getServerNowMs();
 
-      if (session.kind === 'live-match' && liveMatch?.status === 'ready-check') {
+      if (
+        session.kind === 'live-match' &&
+        (liveMatch?.status === 'ready-check' || liveMatch?.status === 'round-over')
+      ) {
         const left = Math.max(0, Math.ceil((liveMatch.readyDeadlineAt - nowServer) / 1000));
         setReadyLeftSec((prev) => (prev === left ? prev : left));
+        if (
+          liveMatch.status === 'round-over' &&
+          nowServer >= liveMatch.readyDeadlineAt &&
+          deadlineSyncFiredRef.current !== liveMatch.readyDeadlineAt
+        ) {
+          deadlineSyncFiredRef.current = liveMatch.readyDeadlineAt;
+          void apiClient
+            .getMatchState(liveMatch.matchId)
+            .then((res) => {
+              setLiveMatch(res.match);
+              if (
+                (res.match.status === 'countdown' || res.match.status === 'racing') &&
+                typingRef.current.phase === 'ready'
+              ) {
+                const cd = createTypingState(res.match.sequence, 'countdown');
+                typingRef.current = cd;
+                setTypingState(cd);
+              }
+            })
+            .catch(() => undefined);
+        }
+      } else if (session.kind === 'cup-match' && activeCup?.sessionStatus === 'round-break') {
+        const deadline = activeCup.breakDeadlineAt ?? 0;
+        const left = Math.max(0, Math.ceil((deadline - nowServer) / 1000));
+        setReadyLeftSec((prev) => (prev === left ? prev : left));
+        if (deadline > 0 && nowServer >= deadline && deadlineSyncFiredRef.current !== deadline) {
+          deadlineSyncFiredRef.current = deadline;
+          void apiClient
+            .getCupMatchState(activeCup.match.matchId, activeCup.cupDayKey)
+            .then((res) => {
+              setCupSessionState(res.session);
+              if (
+                (res.session.sessionStatus === 'countdown' ||
+                  res.session.sessionStatus === 'racing') &&
+                typingRef.current.phase === 'ready'
+              ) {
+                const cd = createTypingState(typingRef.current.sequence, 'countdown');
+                typingRef.current = cd;
+                setTypingState(cd);
+              }
+            })
+            .catch(() => undefined);
+        }
+      } else if (session.kind === 'bot-dojo') {
+        if (activeDojo?.status === 'round-break') {
+          const deadline = activeDojo.breakDeadlineAt;
+          const left = Math.max(0, Math.ceil((deadline - nowServer) / 1000));
+          setReadyLeftSec((prev) => (prev === left ? prev : left));
+          if (deadline > 0 && nowServer >= deadline && deadlineSyncFiredRef.current !== deadline) {
+            deadlineSyncFiredRef.current = deadline;
+            void apiClient
+              .getDojoState(activeDojo.dojoId)
+              .then((res) => {
+                setDojoSessionState(res.session);
+                if (
+                  (res.session.status === 'countdown' || res.session.status === 'racing') &&
+                  typingRef.current.phase === 'ready'
+                ) {
+                  const cd = createTypingState(res.session.sequence, 'countdown');
+                  typingRef.current = cd;
+                  setTypingState(cd);
+                }
+              })
+              .catch(() => undefined);
+          }
+        } else if (!activeDojo && dojoLocalBreakState?.status === 'round-over') {
+          const nowLocal = Date.now();
+          const left = Math.max(0, Math.ceil((dojoLocalBreakState.readyDeadlineAt - nowLocal) / 1000));
+          setReadyLeftSec((prev) => (prev === left ? prev : left));
+          if (nowLocal >= dojoLocalBreakState.readyDeadlineAt) {
+            const next = advanceReadyAndCountdownState({
+              state: dojoLocalBreakState,
+              nowMs: nowLocal,
+              countdownMs: LIVE_MATCH_CONFIG.readyCountdownMs,
+            });
+            setDojoLocalBreakState(next);
+            if (next.status === 'countdown' && next.roundStartAt > 0) {
+              dojoStartRef.current = next.roundStartAt;
+              setDojoStartAtMs(next.roundStartAt);
+              const cd = createTypingState(typingRef.current.sequence, 'countdown');
+              typingRef.current = cd;
+              setTypingState(cd);
+            }
+          }
+        }
       }
 
       const targetStartMs =
@@ -1265,17 +1779,18 @@ function ArenaRoundRunner({
           ? soloStartRef.current
           : session.kind === 'live-match'
             ? (liveMatch?.roundStartAt ?? session.match.roundStartAt)
-            : dojoStartRef.current;
+            : session.kind === 'cup-match'
+              ? (activeCup?.roundStartAt ?? 0)
+              : session.kind === 'bot-dojo' && activeDojo
+                ? activeDojo.roundStartAt
+                : dojoStartRef.current;
 
-      const refNow =
-        session.kind === 'bot-dojo' ||
-        session.kind === 'cup-match' ||
-        session.kind === 'twist' ||
-        session.kind === 'troll' ||
-        session.kind === 'custom-challenge' ||
-        session.kind === 'friend-ghost'
-          ? Date.now()
-          : nowServer;
+      const isServerTimed =
+        session.kind === 'solo' ||
+        session.kind === 'live-match' ||
+        (session.kind === 'cup-match' && Boolean(activeCup)) ||
+        (session.kind === 'bot-dojo' && Boolean(activeDojo));
+      const refNow = isServerTimed ? nowServer : Date.now();
 
       if (st.phase === 'countdown') {
         const audioSched = audioCountdownScheduleRef.current;
@@ -1311,7 +1826,12 @@ function ArenaRoundRunner({
             }
           }
         } else if (targetStartMs !== null && targetStartMs > 0) {
-          const maxCdSec = session.kind === 'live-match' ? 5 : 3;
+          const maxCdSec =
+            session.kind === 'live-match' ||
+            (session.kind === 'cup-match' && cupRound > 1) ||
+            (session.kind === 'bot-dojo' && dojoRound > 1)
+              ? 5
+              : 3;
           const ceilSec = getCountdownNumber(targetStartMs, refNow, maxCdSec);
           activeStepNum = ceilSec;
           isGoNow = ceilSec <= 0;
@@ -1323,6 +1843,12 @@ function ArenaRoundRunner({
           // Waiting for schedule
           raf = requestAnimationFrame(tick);
           return;
+        }
+
+        // For server-timed rounds, never begin typing before server roundStartAt even if slow audio drifts early
+        if (isGoNow && isServerTimed && targetStartMs !== null && targetStartMs > 0 && refNow < targetStartMs) {
+          isGoNow = false;
+          activeStepNum = Math.min(5, Math.max(1, Math.ceil((targetStartMs - refNow) / 1000)));
         }
 
         if (!isGoNow) {
@@ -1377,7 +1903,13 @@ function ArenaRoundRunner({
               countdownBeepRef.current = 0;
               soundEngine.playCountdownTick(0, audioProfile);
             }
-            const started = beginRace(st, Math.max(0, perfNow - elapsedSinceGoMs));
+            const resumeOffsetMs =
+              elapsedSinceGoMs > 0
+                ? elapsedSinceGoMs
+                : targetStartMs && targetStartMs > 0 && refNow > targetStartMs + 50
+                  ? refNow - targetStartMs
+                  : 0;
+            const started = beginRace(st, Math.max(0, perfNow - resumeOffsetMs));
             typingRef.current = started;
             setTypingState(started);
           }
@@ -1504,22 +2036,10 @@ function ArenaRoundRunner({
               void submitFriendGhostAttempt(timedOutState, true);
             } else if (session.kind === 'live-match') {
               void submitLiveMatchRound(timedOutState, true);
-            } else if (session.kind === 'cup-match' && cupRoundSpec) {
-              const acc = computeAccuracy(timedOutState.cursor, timedOutState.mistakes);
-              soundEngine.playRoundEnd(false, audioProfile);
-              onAdvanceCupRound({
-                wonRound: false,
-                splitMs: limitMs,
-                accPct: acc,
-                ghostMs: cupRoundSpec.ghost.totalMs,
-                roundLog: {
-                  roundNumber: cupRound,
-                  keyLog: timedOutState.keyLog,
-                  falseStarted: timedOutState.falseStarted,
-                  timedOut: true,
-                },
-                sequence: timedOutState.sequence,
-              });
+            } else if (session.kind === 'cup-match') {
+              void submitCupRoundAttempt(timedOutState, true);
+            } else if (session.kind === 'bot-dojo') {
+              void submitDojoRoundAttempt(timedOutState, true);
             }
           }
         }
@@ -1533,16 +2053,25 @@ function ArenaRoundRunner({
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
   }, [
+    activeCup,
+    activeDojo,
     audioDebugEnabled,
     audioProfile,
     cupRound,
     cupRoundSpec,
     dojoBotSchedule,
+    dojoLocalBreakState,
+    dojoRound,
     limitMs,
     liveMatch,
-    onAdvanceCupRound,
     session,
+    setCupSessionState,
+    setDojoLocalBreakState,
+    setDojoSessionState,
+    setLiveMatch,
+    submitCupRoundAttempt,
     submitCustomAttempt,
+    submitDojoRoundAttempt,
     submitFriendGhostAttempt,
     submitLiveMatchRound,
     submitSoloAttempt,
@@ -1889,45 +2418,24 @@ function ArenaRoundRunner({
         } else if (session.kind === 'live-match') {
           void submitLiveMatchRound(hitState, false);
         } else if (session.kind === 'bot-dojo' && dojoBotSchedule) {
-          const playerTime = outcome.elapsedMs;
-          const wonRound = playerTime <= dojoBotSchedule.totalMs;
-          const acc = computeAccuracy(hitState.sequence.length, hitState.mistakes);
-          soundEngine.playRoundEnd(wonRound, audioProfile);
-          onAdvanceDojoRound(wonRound, playerTime, acc, dojoBotSchedule.totalMs);
+          void submitDojoRoundAttempt(hitState, false);
         } else if (session.kind === 'cup-match' && cupRoundSpec) {
-          const playerTime = outcome.elapsedMs;
-          const wonRound = playerTime <= cupRoundSpec.ghost.totalMs;
-          const acc = computeAccuracy(hitState.sequence.length, hitState.mistakes);
-          soundEngine.playRoundEnd(wonRound, audioProfile);
-          onAdvanceCupRound({
-            wonRound,
-            splitMs: playerTime,
-            accPct: acc,
-            ghostMs: cupRoundSpec.ghost.totalMs,
-            roundLog: {
-              roundNumber: cupRound,
-              keyLog: hitState.keyLog,
-              falseStarted: hitState.falseStarted,
-              timedOut: false,
-            },
-            sequence: hitState.sequence,
-          });
+          void submitCupRoundAttempt(hitState, false);
         }
       }
     },
     [
       audioProfile,
-      cupRound,
       cupRoundSpec,
       dojoBotSchedule,
       liveMatch,
-      onAdvanceCupRound,
-      onAdvanceDojoRound,
       requireShift,
       isStealMode,
       shiftHintBanner,
       session,
+      submitCupRoundAttempt,
       submitCustomAttempt,
+      submitDojoRoundAttempt,
       submitFriendGhostAttempt,
       submitLiveMatchRound,
       submitSoloAttempt,
@@ -1941,6 +2449,15 @@ function ArenaRoundRunner({
     (session.kind === 'twist' && isTwistDesktopKeyboardDisabled(session.twistSession.twist)) ||
     (session.kind === 'custom-challenge' && session.customSession.clickOnly);
 
+  const isLiveReadyCheck = session.kind === 'live-match' && liveMatch?.status === 'ready-check';
+  const isLiveRoundBreak = session.kind === 'live-match' && liveMatch?.status === 'round-over';
+  const isCupRoundBreak = session.kind === 'cup-match' && activeCup?.sessionStatus === 'round-break';
+  const isDojoRoundBreak =
+    session.kind === 'bot-dojo' &&
+    (activeDojo?.status === 'round-break' ||
+      (!activeDojo && dojoLocalBreakState?.status === 'round-over'));
+  const isRoundBreak = isLiveRoundBreak || isCupRoundBreak || isDojoRoundBreak;
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (!e.isTrusted || e.isComposing || e.repeat || e.ctrlKey || e.metaKey || e.altKey) {
@@ -1951,8 +2468,8 @@ function ArenaRoundRunner({
       if (typingRef.current.phase === 'ready') {
         if (e.key === ' ' || e.key === 'Enter') {
           e.preventDefault();
-          if (session.kind === 'live-match') {
-            void triggerLiveReady();
+          if (isLiveReadyCheck || isRoundBreak) {
+            void triggerBreakOrReady();
           } else {
             void triggerStartGo();
           }
@@ -1998,40 +2515,20 @@ function ArenaRoundRunner({
   }, [
     audioProfile,
     handleLetterInput,
-    session.kind,
+    isLiveReadyCheck,
+    isRoundBreak,
     settings.keyUpSound,
-    triggerLiveReady,
+    triggerBreakOrReady,
     triggerStartGo,
     twistDesktopKeyboardDisabled,
   ]);
 
-  // Forfeit immediately if tab/webview closes while an active 1v1 match is running
-  useEffect(() => {
-    if (session.kind !== 'live-match' || !liveMatch) return;
-    if (liveMatch.status === 'finished' || liveMatch.status === 'cancelled') return;
+  // Note: We intentionally do NOT forfeit on `pagehide` so page reloads during an inter-round
+  // break or live match restore right back into the active match via /api/init.
+  // Explicit Leave forfeits immediately, and silent tab closes are detected by the server's
+  // heartbeat disconnect timeout.
 
-    const matchId = liveMatch.matchId;
-    const onPageHide = () => {
-      if (terminalNotifiedRef.current) return;
-      try {
-        void fetch('/api/match/forfeit', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ matchId }),
-          keepalive: true,
-        });
-      } catch {
-        // Best-effort unload forfeit
-      }
-    };
-    window.addEventListener('pagehide', onPageHide);
-    return () => {
-      window.removeEventListener('pagehide', onPageHide);
-    };
-  }, [liveMatch, session.kind]);
-
-  const handleLeaveClick = async () => {
-    soundEngine.stopActiveVoice();
+  const abandonActiveSeriesIfNeeded = async () => {
     if (
       session.kind === 'live-match' &&
       liveMatch &&
@@ -2043,8 +2540,39 @@ function ArenaRoundRunner({
       } catch {
         // Ignore network errors while exiting
       }
+    } else if (
+      session.kind === 'cup-match' &&
+      activeCup &&
+      activeCup.sessionStatus !== 'finished'
+    ) {
+      try {
+        await apiClient.abandonCupMatch();
+      } catch {
+        // Ignore network errors while exiting
+      }
+    } else if (
+      session.kind === 'bot-dojo' &&
+      activeDojo &&
+      activeDojo.status !== 'finished'
+    ) {
+      try {
+        await apiClient.abandonDojo();
+      } catch {
+        // Ignore network errors while exiting
+      }
     }
+  };
+
+  const handleLeaveClick = async () => {
+    soundEngine.stopActiveVoice();
+    await abandonActiveSeriesIfNeeded();
     onExitArena();
+  };
+
+  const handleGoHomeClick = async () => {
+    soundEngine.stopActiveVoice();
+    await abandonActiveSeriesIfNeeded();
+    (onGoHome ?? onExitArena)();
   };
 
   const selfPlayer =
@@ -2192,12 +2720,107 @@ function ArenaRoundRunner({
   const selfReady =
     session.kind === 'live-match' && liveMatch
       ? Boolean(liveMatch.readyBy?.[viewerUserId])
-      : false;
+      : session.kind === 'cup-match' && activeCup
+        ? Boolean(activeCup.readyBy?.[viewerUserId])
+        : session.kind === 'bot-dojo'
+          ? activeDojo
+            ? Boolean(activeDojo.readyBy?.[viewerUserId])
+            : Boolean(dojoLocalBreakState?.readyBy?.[viewerUserId])
+          : false;
   const oppReady =
     session.kind === 'live-match' && liveMatch && oppPlayer
       ? Boolean(liveMatch.readyBy?.[oppPlayer.userId])
-      : false;
-  const isReadyCheck = session.kind === 'live-match' && liveMatch?.status === 'ready-check';
+      : session.kind === 'cup-match' || session.kind === 'bot-dojo'
+        ? true
+        : false;
+  const isReadyCheck = isLiveReadyCheck;
+
+  type RoundBreakData = Omit<
+    RoundBreakUiProps,
+    'onReady' | 'canHearRules' | 'voicePlaying' | 'onHearRules' | 'onSkipVoice'
+  >;
+
+  let roundBreakData: RoundBreakData | null = null;
+  if (isRoundBreak) {
+    if (session.kind === 'live-match' && liveMatch && liveMatch.status === 'round-over') {
+      const lastRound = liveMatch.roundHistory[liveMatch.roundHistory.length - 1];
+      const completedRound = lastRound?.roundNumber ?? Math.max(1, liveMatch.currentRound - 1);
+      const selfTimeMs = lastRound?.players[viewerUserId]?.validTimeMs ?? null;
+      const oppTimeMs = oppPlayer
+        ? (lastRound?.players[oppPlayer.userId]?.validTimeMs ?? null)
+        : null;
+      roundBreakData = {
+        completedRound,
+        nextRound: liveMatch.currentRound,
+        seriesFormat: liveMatch.seriesFormat,
+        selfName: selfPlayer?.username ?? 'You',
+        oppName: oppPlayer?.username ?? 'Opponent',
+        selfScore: liveMatch.scores[viewerUserId] ?? 0,
+        oppScore: oppPlayer ? (liveMatch.scores[oppPlayer.userId] ?? 0) : 0,
+        selfTimeMs,
+        oppTimeMs,
+        wonRound: lastRound?.winnerUserId === viewerUserId,
+        replayed: Boolean(lastRound?.replayed),
+        breakLeftSec: readyLeftSec,
+        selfReady: Boolean(liveMatch.readyBy?.[viewerUserId]),
+        oppReady: oppPlayer ? Boolean(liveMatch.readyBy?.[oppPlayer.userId]) : false,
+        oppIsInstantBot: Boolean(oppPlayer?.isBot),
+        pending: readyActionPending,
+        nextRoundLabel: liveMatch.duelKind === 'bo7-mixed' ? liveMatch.sequenceMode : undefined,
+      };
+    } else if (
+      session.kind === 'cup-match' &&
+      activeCup &&
+      activeCup.sessionStatus === 'round-break'
+    ) {
+      const results = activeCup.roundResults ?? [];
+      const lastRound = results[results.length - 1];
+      const completedRound = lastRound?.roundNumber ?? Math.max(1, cupRound - 1);
+      roundBreakData = {
+        completedRound,
+        nextRound: activeCup.currentRound ?? cupRound,
+        seriesFormat: activeCup.seriesFormat,
+        selfName: selfPlayer?.username ?? 'You',
+        oppName: oppPlayer?.username ?? 'Opponent',
+        selfScore: activeCup.playerScore ?? cupPlayerScore,
+        oppScore: activeCup.opponentScore ?? cupOppScore,
+        selfTimeMs: lastRound?.playerTimeMs ?? null,
+        oppTimeMs: lastRound?.ghostTimeMs ?? null,
+        wonRound: Boolean(lastRound?.won),
+        replayed: false,
+        breakLeftSec: readyLeftSec,
+        selfReady: Boolean(activeCup.readyBy?.[viewerUserId]),
+        oppReady: true,
+        oppIsInstantBot: true,
+        pending: readyActionPending,
+        nextRoundLabel: activeCup.match.roundLabel,
+      };
+    } else if (session.kind === 'bot-dojo') {
+      const results = activeDojo ? activeDojo.roundResults : dojoLocalResults;
+      const lastRound = results[results.length - 1];
+      const completedRound = lastRound?.roundNumber ?? Math.max(1, dojoRound - 1);
+      roundBreakData = {
+        completedRound,
+        nextRound: activeDojo ? activeDojo.currentRound : dojoRound,
+        seriesFormat: activeDojo ? activeDojo.seriesFormat : session.seriesFormat,
+        selfName: selfPlayer?.username ?? 'You',
+        oppName: session.bot.name,
+        selfScore: activeDojo ? activeDojo.playerScore : dojoPlayerScore,
+        oppScore: activeDojo ? activeDojo.botScore : dojoBotScore,
+        selfTimeMs: lastRound?.playerTimeMs ?? null,
+        oppTimeMs: lastRound?.botTimeMs ?? null,
+        wonRound: Boolean(lastRound?.won),
+        replayed: false,
+        breakLeftSec: readyLeftSec,
+        selfReady: activeDojo
+          ? Boolean(activeDojo.readyBy?.[viewerUserId])
+          : Boolean(dojoLocalBreakState?.readyBy?.[viewerUserId]),
+        oppReady: true,
+        oppIsInstantBot: true,
+        pending: readyActionPending,
+      };
+    }
+  }
 
   const headerTitle =
     session.kind === 'solo'
@@ -2231,7 +2854,7 @@ function ArenaRoundRunner({
       }`}
     >
       <header className="mx-auto flex w-full max-w-5xl items-center justify-between gap-2">
-        {typingState.phase === 'ready' && !isReadyCheck ? (
+        {typingState.phase === 'ready' && !isReadyCheck && !isRoundBreak ? (
           <div className="flex items-center gap-1">
             <button
               type="button"
@@ -2245,10 +2868,7 @@ function ArenaRoundRunner({
             </button>
             <button
               type="button"
-              onClick={() => {
-                soundEngine.stopActiveVoice();
-                (onGoHome ?? onExitArena)();
-              }}
+              onClick={() => void handleGoHomeClick()}
               className="btn btn-ghost btn-sm px-2 text-xs"
               aria-label="Home"
               data-testid="nav-home-btn"
@@ -2510,7 +3130,7 @@ function ArenaRoundRunner({
         )}
 
         {/* Ready Gate (Solo / Dojo / Twist START or 1v1 READY check) */}
-        {typingState.phase === 'ready' && !isReadyCheck && (
+        {typingState.phase === 'ready' && !isReadyCheck && !isRoundBreak && (
           <div className="card-glass flex flex-col items-center justify-center gap-2 px-4 py-4 text-center">
             {session.kind === 'twist' && (
               <div className="w-full max-w-xl space-y-1.5 rounded-2xl border border-indigo-200/60 bg-indigo-500/8 px-3.5 py-2.5 dark:border-[#EBA87B]/25 dark:bg-[#EBA87B]/8">
@@ -2793,7 +3413,7 @@ function ArenaRoundRunner({
               <button
                 type="button"
                 disabled={readyActionPending}
-                onClick={() => void triggerLiveReady()}
+                onClick={() => void triggerBreakOrReady()}
                 className="btn btn-primary btn-lg w-full"
               >
                 <Check className="h-4 w-4" />
@@ -2831,6 +3451,33 @@ function ArenaRoundRunner({
               </div>
             )}
           </div>
+        )}
+
+        {isRoundBreak && roundBreakData && (
+          <RoundBreakPanel
+            completedRound={roundBreakData.completedRound}
+            nextRound={roundBreakData.nextRound}
+            seriesFormat={roundBreakData.seriesFormat}
+            selfName={roundBreakData.selfName}
+            oppName={roundBreakData.oppName}
+            selfScore={roundBreakData.selfScore}
+            oppScore={roundBreakData.oppScore}
+            selfTimeMs={roundBreakData.selfTimeMs}
+            oppTimeMs={roundBreakData.oppTimeMs}
+            wonRound={roundBreakData.wonRound}
+            replayed={roundBreakData.replayed}
+            breakLeftSec={roundBreakData.breakLeftSec}
+            selfReady={roundBreakData.selfReady}
+            oppReady={roundBreakData.oppReady}
+            oppIsInstantBot={roundBreakData.oppIsInstantBot}
+            pending={roundBreakData.pending}
+            nextRoundLabel={roundBreakData.nextRoundLabel}
+            onReady={() => void triggerBreakOrReady()}
+            canHearRules={Boolean(activeRuleId)}
+            voicePlaying={voicePlaying}
+            onHearRules={handleHearRules}
+            onSkipVoice={handleSkipVoice}
+          />
         )}
 
         {memoryFlashMs > 0 &&
@@ -3077,125 +3724,54 @@ function ArenaRoundRunner({
 }
 
 export function ArenaView(props: ArenaViewProps) {
-  const { session, onDojoComplete, onCupComplete } = props;
+  const { session, onDojoComplete } = props;
   const [liveMatch, setLiveMatch] = useState<MatchState | null>(
     session.kind === 'live-match' ? session.match : null
   );
-  const [dojoRound, setDojoRound] = useState(1);
-  const [dojoPlayerScore, setDojoPlayerScore] = useState(0);
-  const [dojoBotScore, setDojoBotScore] = useState(0);
-  const [dojoSplits, setDojoSplits] = useState<number[]>([]);
-  const [dojoAccuracies, setDojoAccuracies] = useState<number[]>([]);
-  const [dojoBanner, setDojoBanner] = useState<string | null>(null);
+  const [cupSessionState, setCupSessionState] = useState<CupStartMatchResponse | null>(
+    session.kind === 'cup-match' ? session.cupSession : null
+  );
+  const [dojoSessionState, setDojoSessionState] = useState<BotDojoSession | null>(
+    session.kind === 'bot-dojo' ? (session.dojoSession ?? null) : null
+  );
 
-  const [cupRound, setCupRound] = useState(1);
-  const [cupPlayerScore, setCupPlayerScore] = useState(0);
-  const [cupOppScore, setCupOppScore] = useState(0);
-  const [cupSplits, setCupSplits] = useState<number[]>([]);
-  const [cupAccuracies, setCupAccuracies] = useState<number[]>([]);
-  const [cupBanner, setCupBanner] = useState<string | null>(null);
-  const [cupRoundLogs, setCupRoundLogs] = useState<CupSubmittedRound[]>([]);
-  const [cupSubmitting, setCupSubmitting] = useState(false);
-  const [cupSubmitError, setCupSubmitError] = useState<string | null>(null);
-  const cupRetryRef = useRef<(() => Promise<void>) | null>(null);
+  // Guest fallback state for Bot Dojo when not logged in (uses shared readyStateMachine)
+  const [guestDojoRound, setGuestDojoRound] = useState(1);
+  const [guestDojoPlayerScore, setGuestDojoPlayerScore] = useState(0);
+  const [guestDojoBotScore, setGuestDojoBotScore] = useState(0);
+  const [guestDojoSplits, setGuestDojoSplits] = useState<number[]>([]);
+  const [guestDojoAccuracies, setGuestDojoAccuracies] = useState<number[]>([]);
+  const [dojoLocalBreakState, setDojoLocalBreakState] = useState<ReadyCountdownState | null>(null);
+  const [dojoLocalResults, setDojoLocalResults] = useState<BotDojoRoundResult[]>([]);
 
-  const submitCupSeries = useCallback(
-    async (
-      finalLogs: CupSubmittedRound[],
-      splits: number[],
-      accs: number[],
-      lastSequence: string[]
+  const handleAdvanceLocalDojoRound = useCallback(
+    (
+      wonRound: boolean,
+      splitMs: number,
+      accPct: number,
+      botMs: number,
+      completed: boolean
     ) => {
-      if (session.kind !== 'cup-match') return;
-      const exec = async () => {
-        setCupSubmitting(true);
-        setCupSubmitError(null);
-        try {
-          const res = await apiClient.finishCupMatch({
-            dayKey: session.cupSession.cupDayKey,
-            matchId: session.cupSession.match.matchId,
-            rounds: finalLogs,
-          });
-          onCupComplete(res, {
-            bestSplitMs: Math.min(...splits),
-            avgAccuracyPct:
-              Math.round((accs.reduce((a, b) => a + b, 0) / Math.max(1, accs.length)) * 10) / 10,
-            lastRoundSequence: lastSequence,
-            lastRoundKeyLog: finalLogs[finalLogs.length - 1]?.keyLog ?? [],
-          });
-        } catch (err) {
-          setCupSubmitError(
-            err instanceof Error ? err.message : 'Failed to submit Cup match. Tap Retry.'
-          );
-        } finally {
-          setCupSubmitting(false);
-        }
-      };
-      cupRetryRef.current = exec;
-      await exec();
-    },
-    [onCupComplete, session]
-  );
-
-  const handleAdvanceCupRound = useCallback(
-    (params: {
-      wonRound: boolean;
-      splitMs: number;
-      accPct: number;
-      ghostMs: number;
-      roundLog: CupSubmittedRound;
-      sequence: string[];
-    }) => {
-      if (session.kind !== 'cup-match') return;
-      const nextPS = cupPlayerScore + (params.wonRound ? 1 : 0);
-      const nextOS = cupOppScore + (params.wonRound ? 0 : 1);
-      const nextSplits = [...cupSplits, params.splitMs];
-      const nextAccs = [...cupAccuracies, params.accPct];
-      const nextLogs = [...cupRoundLogs, params.roundLog];
-      const winsNeeded = Math.ceil(session.cupSession.seriesFormat / 2);
-
-      if (nextPS >= winsNeeded || nextOS >= winsNeeded) {
-        setCupPlayerScore(nextPS);
-        setCupOppScore(nextOS);
-        setCupRoundLogs(nextLogs);
-        setCupBanner('Submitting Cup series...');
-        void submitCupSeries(nextLogs, nextSplits, nextAccs, params.sequence);
-      } else {
-        setCupPlayerScore(nextPS);
-        setCupOppScore(nextOS);
-        setCupSplits(nextSplits);
-        setCupAccuracies(nextAccs);
-        setCupRoundLogs(nextLogs);
-        setCupBanner(
-          `${params.wonRound ? 'Round Won' : 'Rival Took Round'} (${formatMs(params.splitMs)} vs ${formatMs(params.ghostMs)}) · Next round starting...`
-        );
-        window.setTimeout(() => {
-          setCupBanner(null);
-          setCupRound((r) => r + 1);
-        }, 1800);
-      }
-    },
-    [
-      cupAccuracies,
-      cupOppScore,
-      cupPlayerScore,
-      cupRoundLogs,
-      cupSplits,
-      session,
-      submitCupSeries,
-    ]
-  );
-
-  const handleAdvanceDojoRound = useCallback(
-    (wonRound: boolean, splitMs: number, accPct: number, botMs: number) => {
       if (session.kind !== 'bot-dojo') return;
-      const nextPS = dojoPlayerScore + (wonRound ? 1 : 0);
-      const nextBS = dojoBotScore + (wonRound ? 0 : 1);
-      const nextSplits = [...dojoSplits, splitMs];
-      const nextAccs = [...dojoAccuracies, accPct];
+      const nextPS = guestDojoPlayerScore + (wonRound ? 1 : 0);
+      const nextBS = guestDojoBotScore + (wonRound ? 0 : 1);
+      const nextSplits = [...guestDojoSplits, splitMs];
+      const nextAccs = [...guestDojoAccuracies, accPct];
+      const nextResults: BotDojoRoundResult[] = [
+        ...dojoLocalResults,
+        {
+          roundNumber: guestDojoRound,
+          playerTimeMs: completed ? splitMs : null,
+          botTimeMs: botMs,
+          won: wonRound,
+          playerAccuracyPct: accPct,
+        },
+      ];
       const winsNeeded = Math.ceil(session.seriesFormat / 2);
 
       if (nextPS >= winsNeeded || nextBS >= winsNeeded) {
+        setDojoLocalBreakState(null);
+        setDojoLocalResults(nextResults);
         onDojoComplete({
           won: nextPS >= winsNeeded,
           playerScore: nextPS,
@@ -3205,28 +3781,41 @@ export function ArenaView(props: ArenaViewProps) {
             Math.round((nextAccs.reduce((a, b) => a + b, 0) / nextAccs.length) * 10) / 10,
         });
       } else {
-        setDojoPlayerScore(nextPS);
-        setDojoBotScore(nextBS);
-        setDojoSplits(nextSplits);
-        setDojoAccuracies(nextAccs);
-        setDojoBanner(
-          `${wonRound ? 'Round Won' : 'Bot Won Round'} (${formatMs(splitMs)} vs ${formatMs(botMs)})`
+        setGuestDojoPlayerScore(nextPS);
+        setGuestDojoBotScore(nextBS);
+        setGuestDojoSplits(nextSplits);
+        setGuestDojoAccuracies(nextAccs);
+        setDojoLocalResults(nextResults);
+        setDojoLocalBreakState(
+          createInterRoundBreakState({
+            playerIds: [session.viewer.userId, session.bot.id],
+            botUserIds: [session.bot.id],
+            nowMs: Date.now(),
+            breakDurationMs: LIVE_MATCH_CONFIG.interRoundBreakMs,
+          })
         );
-        window.setTimeout(() => {
-          setDojoBanner(null);
-          setDojoRound((r) => r + 1);
-        }, 1800);
+        setGuestDojoRound((r) => r + 1);
       }
     },
     [
-      dojoAccuracies,
-      dojoBotScore,
-      dojoPlayerScore,
-      dojoSplits,
+      dojoLocalResults,
+      guestDojoAccuracies,
+      guestDojoBotScore,
+      guestDojoPlayerScore,
+      guestDojoRound,
+      guestDojoSplits,
       onDojoComplete,
       session,
     ]
   );
+
+  const cupRound = cupSessionState?.currentRound ?? 1;
+  const cupPlayerScore = cupSessionState?.playerScore ?? 0;
+  const cupOppScore = cupSessionState?.opponentScore ?? 0;
+
+  const dojoRound = dojoSessionState?.currentRound ?? guestDojoRound;
+  const dojoPlayerScore = dojoSessionState?.playerScore ?? guestDojoPlayerScore;
+  const dojoBotScore = dojoSessionState?.botScore ?? guestDojoBotScore;
 
   const roundKey =
     session.kind === 'solo'
@@ -3234,7 +3823,7 @@ export function ArenaView(props: ArenaViewProps) {
       : session.kind === 'live-match'
         ? `${liveMatch?.matchId ?? session.match.matchId}_r${liveMatch?.currentRound ?? 1}_${liveMatch?.roundSeed ?? ''}`
         : session.kind === 'cup-match'
-          ? `cup_${session.cupSession.match.matchId}_r${cupRound}`
+          ? `cup_${cupSessionState?.match.matchId ?? session.cupSession.match.matchId}_r${cupRound}`
           : session.kind === 'twist'
             ? session.twistSession.raceId
             : session.kind === 'troll'
@@ -3243,7 +3832,7 @@ export function ArenaView(props: ArenaViewProps) {
                 ? session.customSession.raceId
                 : session.kind === 'friend-ghost'
                   ? session.raceKey
-                  : `dojo_r${dojoRound}`;
+                  : `dojo_${dojoSessionState?.dojoId ?? 'guest'}_r${dojoRound}`;
 
   return (
     <ArenaRoundRunner
@@ -3251,19 +3840,26 @@ export function ArenaView(props: ArenaViewProps) {
       {...props}
       liveMatch={liveMatch}
       setLiveMatch={setLiveMatch}
+      cupSessionState={cupSessionState}
+      setCupSessionState={setCupSessionState}
+      dojoSessionState={dojoSessionState}
+      setDojoSessionState={setDojoSessionState}
       dojoRound={dojoRound}
       dojoPlayerScore={dojoPlayerScore}
       dojoBotScore={dojoBotScore}
-      dojoBanner={dojoBanner}
-      onAdvanceDojoRound={handleAdvanceDojoRound}
+      dojoBanner={null}
+      dojoLocalBreakState={dojoLocalBreakState}
+      setDojoLocalBreakState={setDojoLocalBreakState}
+      dojoLocalResults={dojoLocalResults}
+      onAdvanceLocalDojoRound={handleAdvanceLocalDojoRound}
+      onDojoGuestComplete={onDojoComplete}
       cupRound={cupRound}
       cupPlayerScore={cupPlayerScore}
       cupOppScore={cupOppScore}
-      cupBanner={cupBanner}
-      onAdvanceCupRound={handleAdvanceCupRound}
-      cupSubmitting={cupSubmitting}
-      cupSubmitError={cupSubmitError}
-      onRetryCupSubmit={() => void cupRetryRef.current?.()}
+      cupBanner={null}
+      cupSubmitting={false}
+      cupSubmitError={null}
+      onRetryCupSubmit={undefined}
     />
   );
 }

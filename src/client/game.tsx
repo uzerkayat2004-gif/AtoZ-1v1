@@ -19,6 +19,7 @@ import { getViewerCupCeremonyOutcome, type CupCeremonyOutcome } from '../shared/
 import { RULE_REGISTRY } from '../shared/rules';
 import { isMobileBrowserOutsideRedditApp } from '../shared/shareLinks';
 import type {
+  BotDojoSession,
   BotPreset,
   CupFinishMatchResponse,
   CupMatch,
@@ -579,6 +580,54 @@ export function App() {
           autoLaunchRanRef.current = true;
           setScreen({ kind: 'final-boards' });
           return;
+        }
+
+        // Restore active multi-round session (Live 1v1, Daily Cup, or Bot Dojo) if page reloaded mid-break/match
+        const hasSpecificIntent = Boolean(
+          initialLaunchIntent?.playToday ||
+            initialLaunchIntent?.inviteRoomCode ||
+            initialLaunchIntent?.autoStartSolo ||
+            initialLaunchIntent?.startTwist ||
+            initialLaunchIntent?.openChallengesHub ||
+            initialLaunchIntent?.cupAction
+        );
+        if (landing.screen === 'home' && !hasSpecificIntent && !autoLaunchRanRef.current && data.profile) {
+          if (data.activeMatch && data.activeMatch.status !== 'finished' && data.activeMatch.status !== 'cancelled') {
+            autoLaunchRanRef.current = true;
+            setScreen({
+              kind: 'arena',
+              session: { kind: 'live-match', match: data.activeMatch, viewer: data.profile },
+            });
+            return;
+          }
+          if (data.activeCupSession && data.activeCupSession.sessionStatus !== 'finished') {
+            autoLaunchRanRef.current = true;
+            setScreen({
+              kind: 'arena',
+              session: { kind: 'cup-match', cupSession: data.activeCupSession, viewer: data.profile },
+            });
+            return;
+          }
+          if (data.activeDojoSession && data.activeDojoSession.status !== 'finished') {
+            autoLaunchRanRef.current = true;
+            setLastDojo({
+              bot: data.activeDojoSession.bot,
+              sequenceMode: data.activeDojoSession.sequenceMode,
+              seriesFormat: data.activeDojoSession.seriesFormat,
+            });
+            setScreen({
+              kind: 'arena',
+              session: {
+                kind: 'bot-dojo',
+                bot: data.activeDojoSession.bot,
+                sequenceMode: data.activeDojoSession.sequenceMode,
+                seriesFormat: data.activeDojoSession.seriesFormat,
+                dojoSession: data.activeDojoSession,
+                viewer: data.profile,
+              },
+            });
+            return;
+          }
         }
 
         if (landing.screen === 'home' && initialLaunchIntent?.playToday && !autoLaunchRanRef.current) {
@@ -1148,9 +1197,23 @@ export function App() {
   }, [handleRequireLogin, init]);
 
   const handleStartBotDojo = useCallback(
-    (bot: BotPreset, sequenceMode: SequenceMode, seriesFormat: SeriesFormat) => {
+    async (bot: BotPreset, sequenceMode: SequenceMode, seriesFormat: SeriesFormat) => {
       setLastDojo({ bot, sequenceMode, seriesFormat });
       const fallbackViewer = init?.profile ?? createGuestProfile();
+      let dojoSession: BotDojoSession | null = null;
+      if (init?.profile) {
+        try {
+          await syncServerClock();
+          const res = await apiClient.startDojo({
+            botId: bot.id,
+            sequenceMode,
+            seriesFormat,
+          });
+          dojoSession = res.session;
+        } catch {
+          dojoSession = null;
+        }
+      }
       setScreen({
         kind: 'arena',
         session: {
@@ -1158,6 +1221,7 @@ export function App() {
           bot,
           sequenceMode,
           seriesFormat,
+          dojoSession,
           viewer: fallbackViewer,
         },
       });
@@ -1417,7 +1481,7 @@ export function App() {
             }}
             onOpenMyChallenges={openChallengesHub}
             onStartSprint={() => void launchSoloRace('sprint')}
-            onStartBotDojo={handleStartBotDojo}
+            onStartBotDojo={(bot, seqMode, fmt) => void handleStartBotDojo(bot, seqMode, fmt)}
             onOpenFinalBoards={
               init.isPastDayPost ? () => navigateScreen({ kind: 'final-boards' }) : undefined
             }
@@ -1662,7 +1726,11 @@ export function App() {
                     void launchSoloRace(screen.payload.mode);
                   } else if (screen.payload.kind === 'dojo') {
                     if (lastDojo) {
-                      handleStartBotDojo(lastDojo.bot, lastDojo.sequenceMode, lastDojo.seriesFormat);
+                      void handleStartBotDojo(
+                        lastDojo.bot,
+                        lastDojo.sequenceMode,
+                        lastDojo.seriesFormat
+                      );
                     } else {
                       setScreen({ kind: 'home' });
                     }

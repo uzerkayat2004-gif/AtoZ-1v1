@@ -152,6 +152,8 @@ export const REDIS_KEYS = {
     `custom:livereqcd:${challengeId}:${userId}`,
   cupSession: (dayKey: string, matchId: string, userId: string) =>
     `cup:session:${dayKey}:${matchId}:${userId}`,
+  activeCupSession: (userId: string) => `cup:active:${userId}`,
+  dojoSession: (userId: string) => `dojo:session:${userId}`,
 };
 
 /**

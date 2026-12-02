@@ -39,6 +39,32 @@ export function createInitialReadyState(params: {
   };
 }
 
+/**
+ * Starts a 30-second inter-round break between rounds of multi-round matches.
+ * Bots / async ghosts are marked ready right away; human players tap Ready or auto-start at 30s.
+ */
+export function createInterRoundBreakState(params: {
+  playerIds: readonly [string, string];
+  botUserIds?: readonly string[] | undefined;
+  nowMs: number;
+  breakDurationMs?: number | undefined;
+}): ReadyCountdownState {
+  const breakMs = params.breakDurationMs ?? LIVE_MATCH_CONFIG.interRoundBreakMs;
+  const botSet = new Set(params.botUserIds ?? []);
+  const readyBy: Record<string, boolean> = {};
+  for (const uid of params.playerIds) {
+    readyBy[uid] = botSet.has(uid);
+  }
+
+  return {
+    status: 'round-over',
+    playerIds: params.playerIds,
+    readyBy,
+    readyDeadlineAt: params.nowMs + breakMs,
+    roundStartAt: 0,
+  };
+}
+
 export function areAllPlayersReady(
   playerIds: readonly [string, string],
   readyBy: Readonly<Record<string, boolean>>
@@ -53,23 +79,37 @@ export function markPlayerReadyInState(params: {
   countdownMs?: number | undefined;
 }): ReadyCountdownState {
   const { state, userId, nowMs } = params;
-  if (state.status !== 'ready-check') {
+  if (state.status !== 'ready-check' && state.status !== 'round-over') {
+    return state;
+  }
+  if (state.status === 'round-over' && state.roundStartAt > 0) {
     return state;
   }
   if (!state.playerIds.includes(userId)) {
     return state;
   }
+
+  const cdMs = params.countdownMs ?? LIVE_MATCH_CONFIG.readyCountdownMs;
+
   if (nowMs >= state.readyDeadlineAt) {
+    if (state.status === 'ready-check') {
+      return {
+        ...state,
+        status: 'cancelled',
+        cancelReason: 'ready-timeout',
+      };
+    }
+    // Inter-round break: 30s elapsed -> start the 5-second countdown automatically
     return {
       ...state,
-      status: 'cancelled',
-      cancelReason: 'ready-timeout',
+      status: 'countdown',
+      readyBy: { ...state.readyBy, [userId]: true },
+      roundStartAt: nowMs + cdMs,
     };
   }
 
   const nextReadyBy = { ...state.readyBy, [userId]: true };
   if (areAllPlayersReady(state.playerIds, nextReadyBy)) {
-    const cdMs = params.countdownMs ?? LIVE_MATCH_CONFIG.readyCountdownMs;
     return {
       ...state,
       status: 'countdown',
@@ -90,7 +130,8 @@ export function advanceReadyAndCountdownState(params: {
   countdownMs?: number | undefined;
 }): ReadyCountdownState {
   const { state, nowMs } = params;
-  const roundCountdownMs = params.countdownMs ?? LIVE_MATCH_CONFIG.countdownMs;
+  const breakCountdownMs = params.countdownMs ?? LIVE_MATCH_CONFIG.readyCountdownMs;
+  const legacyCountdownMs = params.countdownMs ?? LIVE_MATCH_CONFIG.countdownMs;
 
   if (state.status === 'ready-check') {
     if (areAllPlayersReady(state.playerIds, state.readyBy)) {
@@ -113,12 +154,26 @@ export function advanceReadyAndCountdownState(params: {
     return state;
   }
 
-  if (state.status === 'round-over' && state.roundStartAt > 0) {
-    if (nowMs >= state.roundStartAt) {
-      return { ...state, status: 'racing' };
+  if (state.status === 'round-over') {
+    if (state.roundStartAt > 0) {
+      if (nowMs >= state.roundStartAt) {
+        return { ...state, status: 'racing' };
+      }
+      if (nowMs >= state.roundStartAt - legacyCountdownMs) {
+        return { ...state, status: 'countdown' };
+      }
+      return state;
     }
-    if (nowMs >= state.roundStartAt - roundCountdownMs) {
-      return { ...state, status: 'countdown' };
+
+    if (
+      areAllPlayersReady(state.playerIds, state.readyBy) ||
+      nowMs >= state.readyDeadlineAt
+    ) {
+      return {
+        ...state,
+        status: 'countdown',
+        roundStartAt: nowMs + breakCountdownMs,
+      };
     }
     return state;
   }
