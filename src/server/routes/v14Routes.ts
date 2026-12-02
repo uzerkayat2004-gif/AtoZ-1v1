@@ -142,6 +142,16 @@ v14Routes.post('/share-image/upload', async (c) => {
   const player = await resolveCurrentRedditPlayer();
   if (!player) return c.json({ ok: false, reason: 'Log in required.' }, 401);
 
+  const allowed = await checkRateLimit({
+    scope: 'share-image-upload',
+    subject: player.userId,
+    maxCount: 15,
+    windowSec: 60,
+  });
+  if (!allowed) {
+    return c.json({ ok: false, reason: 'Too many image uploads — wait a minute.' }, 429);
+  }
+
   const body = await c.req
     .json<{ resultKey?: string; dataUrl?: string }>()
     .catch(() => ({ resultKey: undefined, dataUrl: undefined }));
@@ -818,10 +828,11 @@ v14Routes.post('/custom/start', async (c) => {
     if (challenge.mode === 'live' && challenge.status !== 'live-racing') {
       return c.json({ error: 'Waiting for the host to start the Live race.' }, 400);
     }
+    const isHost = player.userId === challenge.hostUserId;
     const p = Object.prototype.hasOwnProperty.call(challenge.participants, player.userId)
       ? challenge.participants[player.userId]
       : undefined;
-    if (!p || p.status !== 'approved') {
+    if (!isHost && (!p || p.status !== 'approved')) {
       return c.json({ error: 'Join or wait for host approval before racing.' }, 403);
     }
   }

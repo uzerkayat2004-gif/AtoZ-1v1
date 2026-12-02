@@ -706,4 +706,131 @@ describe('AtoZ v0.0.24 — Full challenge view, Open-in-Reddit detection & Beat 
     expect(reclaimedView.leaderUserId).toBe(hostProf.userId);
     expect(reclaimedView.hostBeatenByUsername).toBeNull();
   });
+
+  it('AUDIT v0.0.25: prevents sub-2.6s flagged runs and exact-ms ties from misreporting Beat-the-Host gaps', async () => {
+    const t0 = Date.UTC(2026, 11, 2, 11, 0, 0);
+    const {
+      createCustomChallenge,
+      joinOrRequestCustomChallenge,
+      recordHostCustomFinishWithMeta,
+      recordCustomChallengerFinishWithMeta,
+    } = await import('../src/server/core/customChallengeStore');
+    const { v14Routes } = await import('../src/server/routes/v14Routes');
+    const { getOrCreateProfile } = await import('../src/server/core/redisStore');
+
+    const hostProf = await getOrCreateProfile({
+      userId: 't2_audit_host',
+      username: 'audit_host',
+      snoovatarUrl: null,
+    });
+    const cheaterProf = await getOrCreateProfile({
+      userId: 't2_audit_fast',
+      username: 'audit_fast',
+      snoovatarUrl: null,
+    });
+
+    const created = await createCustomChallenge({
+      host: hostProf,
+      mode: 'ghost',
+      ruleId: 'classic',
+      playerLimit: 5,
+      durationMs: 24 * 3_600_000,
+      approveJoiners: false,
+      dayKey: '2026-12-02',
+      nowMs: t0,
+    });
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+
+    await recordHostCustomFinishWithMeta({
+      challengeId: created.challenge.id,
+      hostProfile: hostProf,
+      timeMs: 8000,
+      accuracyPct: 100,
+      keyLog: makeKeyLog(26, 8000),
+      dayKey: '2026-12-02',
+      nowMs: t0 + 1000,
+    });
+
+    await joinOrRequestCustomChallenge({
+      challengeId: created.challenge.id,
+      user: cheaterProf,
+      nowMs: t0 + 2000,
+    });
+
+    // Sub-2.6s run via /custom/finish -> flaggedUnverified -> NOT counted as beatHost or #1 alert
+    vi.useFakeTimers();
+    vi.setSystemTime(t0 + 2500);
+    let finRes: Response;
+    try {
+      currentMockUser = { id: cheaterProf.userId, username: cheaterProf.username };
+      const startRes = await v14Routes.request('/custom/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ challengeId: created.challenge.id, isHostSetup: false }),
+      });
+      expect(startRes.status).toBe(200);
+      const { raceId } = (await startRes.json()) as { raceId: string };
+
+      vi.setSystemTime(t0 + 4400);
+      finRes = await v14Routes.request('/custom/finish', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          raceId,
+          keyLog: makeKeyLog(26, 1850),
+          mistakes: 0,
+          falseStarted: false,
+        }),
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(finRes.status).toBe(200);
+    const finJson = (await finRes.json()) as { beatHost: boolean; passed: boolean; tookLead: boolean };
+    expect(finJson.passed).toBe(false);
+    expect(finJson.beatHost).toBe(false);
+    expect(finJson.tookLead).toBe(false);
+    expect(submitCommentMock).not.toHaveBeenCalled();
+
+    // Exact tie at 8000ms renders "Tied #1" instead of "+0.001s"
+    const tieFinish = await recordCustomChallengerFinishWithMeta({
+      challengeId: created.challenge.id,
+      user: cheaterProf,
+      timeMs: 8000,
+      completed: true,
+      accuracyPct: 100,
+      keyLog: makeKeyLog(26, 8000),
+      nowMs: t0 + 5000,
+    });
+    const tieView = buildCustomChallengeView({
+      challenge: tieFinish.challenge!,
+      viewerUserId: hostProf.userId,
+      remainingDailyQuota: 2,
+      nowMs: t0 + 6000,
+    });
+    expect(tieView.standings[1]?.gapToFirstMs).toBe(0);
+    expect(tieView.hostBeatenByUsername).toBeNull();
+    const { CustomChallengeViewPanel } = await import(
+      '../src/client/components/CustomChallengeView'
+    );
+    const tieHtml = renderToStaticMarkup(
+      createElement(CustomChallengeViewPanel, {
+        view: tieView,
+        profile: null,
+        loggedIn: true,
+        musicEnabled: false,
+        onToggleMusic: vi.fn(),
+        soundMuted: false,
+        onToggleSound: vi.fn(),
+        onUpdateView: vi.fn(),
+        onPlayRun: vi.fn(),
+        onJoinedLiveRoom: vi.fn(),
+        onBack: vi.fn(),
+        onRequireLogin: vi.fn(),
+      })
+    );
+    expect(tieHtml).toContain('Tied #1');
+    expect(tieHtml).not.toContain('+0.001s');
+  });
 });

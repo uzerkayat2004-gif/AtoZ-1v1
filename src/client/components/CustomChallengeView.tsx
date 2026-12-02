@@ -1217,7 +1217,9 @@ export function CustomChallengeViewPanel({
                         Played {formatLocalTimeWithZone(entry.updatedAt)}
                         {entry.rank > 1 && entry.gapToFirstMs !== null && (
                           <span className="ml-1.5 font-bold text-ink-2">
-                            +{formatChallengeGapSeconds(entry.gapToFirstMs)}
+                            {entry.gapToFirstMs > 0
+                              ? `+${formatChallengeGapSeconds(entry.gapToFirstMs)}`
+                              : 'Tied #1'}
                           </span>
                         )}
                       </div>
