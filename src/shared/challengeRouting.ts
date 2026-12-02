@@ -122,7 +122,10 @@ export function resolveInitialScreenForInit(params: {
     ),
     focusResults: Boolean(
       params.focusResults ||
-        (view && (view.isClosed || view.isExpired || (view.isFull && view.viewerJoinStatus !== 'approved')))
+        (view &&
+          (view.isClosed ||
+            view.isExpired ||
+            (!view.viewerIsHost && view.isFull && view.viewerJoinStatus !== 'approved')))
     ),
     missingChallenge,
   };

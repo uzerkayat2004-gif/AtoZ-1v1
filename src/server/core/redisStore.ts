@@ -87,6 +87,8 @@ export const REDIS_KEYS = {
   customRace: (raceId: string) => `custom:race:${raceId}`,
   postCustomChallenge: (postId: string) => `post:${postId}:customChallengeId`,
   challengePost: (challengeId: string) => `custom:post:${challengeId}`,
+  customLeadAlertLock: (challengeId: string, changedAtMs: number) =>
+    `custom:leadAlert:${challengeId}:${changedAtMs}`,
   customJoinCode: (code: string) => `custom:code:${code.trim().toUpperCase()}`,
   userChallengesMade: (userId: string) => `custom:made:${userId}`,
   userChallengesJoined: (userId: string) => `custom:joined:${userId}`,
@@ -450,6 +452,7 @@ export async function getProfile(
     bossesBeaten: parseIntOrDefault(raw['bossesBeaten'], 0),
     bossBadges,
     showRankFlair: raw['showRankFlair'] !== '0',
+    challengeLeadAlerts: raw['challengeLeadAlerts'] !== '0',
     cupChampUntil: parseIntOrDefault(raw['cupChampUntil'], 0),
     letterStats: parseLetterStats(raw['letterStats']),
     createdAt: parseIntOrDefault(raw['createdAt'], Date.now()),
@@ -498,6 +501,7 @@ export async function getOrCreateProfile(params: {
       bossesBeaten: 0,
       bossBadges: [],
       showRankFlair: true,
+      challengeLeadAlerts: true,
       cupChampUntil: 0,
       letterStats: {},
       createdAt: nowMs,
@@ -534,6 +538,7 @@ export async function getOrCreateProfile(params: {
       bossesBeaten: '0',
       bossBadges: '[]',
       showRankFlair: '1',
+      challengeLeadAlerts: '1',
       cupChampUntil: '0',
       letterStats: '{}',
       createdAt: String(nowMs),
@@ -1607,11 +1612,19 @@ export async function fetchBoard(
 
 export async function updatePlayerPreferences(params: {
   userId: string;
-  showRankFlair: boolean;
+  showRankFlair?: boolean | undefined;
+  challengeLeadAlerts?: boolean | undefined;
 }): Promise<PlayerProfile | null> {
-  await redis.hSet(REDIS_KEYS.profile(params.userId), {
-    showRankFlair: params.showRankFlair ? '1' : '0',
-  });
+  const fields: Record<string, string> = {};
+  if (typeof params.showRankFlair === 'boolean') {
+    fields['showRankFlair'] = params.showRankFlair ? '1' : '0';
+  }
+  if (typeof params.challengeLeadAlerts === 'boolean') {
+    fields['challengeLeadAlerts'] = params.challengeLeadAlerts ? '1' : '0';
+  }
+  if (Object.keys(fields).length > 0) {
+    await redis.hSet(REDIS_KEYS.profile(params.userId), fields);
+  }
   return getProfile(params.userId);
 }
 

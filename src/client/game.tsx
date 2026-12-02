@@ -1870,13 +1870,28 @@ export function App() {
               : prev
           );
           void apiClient
-            .updatePreferences(next)
+            .updatePreferences({ showRankFlair: next })
             .then((res) => {
               if (res.profile) {
                 setInit((prev) => (prev ? { ...prev, profile: res.profile } : prev));
               }
             })
             .catch(() => showToast('Failed to update flair preference.'));
+        }}
+        onToggleChallengeLeadAlerts={(next) => {
+          setInit((prev) =>
+            prev?.profile
+              ? { ...prev, profile: { ...prev.profile, challengeLeadAlerts: next } }
+              : prev
+          );
+          void apiClient
+            .updatePreferences({ challengeLeadAlerts: next })
+            .then((res) => {
+              if (res.profile) {
+                setInit((prev) => (prev ? { ...prev, profile: res.profile } : prev));
+              }
+            })
+            .catch(() => showToast('Failed to update challenge alert preference.'));
         }}
       />
     </div>

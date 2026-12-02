@@ -190,29 +190,47 @@ describe('AtoZ v0.0.18 — Sections 1, 2 & 3: Reddit Permalink Share Links & Mob
     const code = generateChallengeJoinCode('cc_test_seed');
     expect(code).toMatch(/^[A-Z0-9]{6}$/);
 
-    // Mobile Safari outside Reddit app -> true
+    // Mobile Safari on Shreddit web (reddit.com) -> true
     expect(
-      isMobileBrowserOutsideRedditApp(
-        'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'
-      )
+      isMobileBrowserOutsideRedditApp({
+        userAgent:
+          'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+        bridgeClientCode: 3,
+        hasShredditVersion: true,
+      })
     ).toBe(true);
-    // Android Chrome outside Reddit app -> true
+    // Android Chrome on Shreddit web (reddit.com) -> true
+    expect(
+      isMobileBrowserOutsideRedditApp({
+        userAgent:
+          'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Mobile Safari/537.36',
+        bridgeClientCode: 3,
+        hasShredditVersion: true,
+      })
+    ).toBe(true);
+    // Mobile UA alone without Devvit web confirmation -> false (cannot tell -> hide)
     expect(
       isMobileBrowserOutsideRedditApp(
         'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Mobile Safari/537.36'
       )
-    ).toBe(true);
+    ).toBe(false);
     // Reddit iOS app -> false
     expect(
-      isMobileBrowserOutsideRedditApp(
-        'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Reddit/Version 2025.10.0'
-      )
+      isMobileBrowserOutsideRedditApp({
+        userAgent:
+          'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Reddit/Version 2025.10.0',
+        devvitClientName: 'IOS',
+        bridgeClientCode: 2,
+      })
     ).toBe(false);
     // Desktop Chrome -> false
     expect(
-      isMobileBrowserOutsideRedditApp(
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36'
-      )
+      isMobileBrowserOutsideRedditApp({
+        userAgent:
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
+        bridgeClientCode: 3,
+        hasShredditVersion: true,
+      })
     ).toBe(false);
   });
 });

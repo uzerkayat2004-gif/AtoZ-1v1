@@ -338,11 +338,14 @@ export const apiClient = {
       body: JSON.stringify(body),
     });
   },
-  updatePreferences(showRankFlair: boolean): Promise<{ profile: PlayerProfile | null }> {
+  updatePreferences(
+    prefs: boolean | { showRankFlair?: boolean; challengeLeadAlerts?: boolean }
+  ): Promise<{ profile: PlayerProfile | null }> {
+    const body = typeof prefs === 'boolean' ? { showRankFlair: prefs } : prefs;
     return fetchJson<{ profile: PlayerProfile | null }>('/api/profile/preferences', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ showRankFlair }),
+      body: JSON.stringify(body),
     });
   },
   getCupState(dayKey?: string): Promise<CupTournamentView> {
@@ -588,6 +591,9 @@ export const apiClient = {
   }): Promise<{
     accepted: boolean;
     isHostSetup: boolean;
+    isHostReplay?: boolean | undefined;
+    hostReclaimedCrown?: boolean | undefined;
+    tookLead?: boolean | undefined;
     timeMs: number | null;
     completed: boolean;
     passed: boolean;

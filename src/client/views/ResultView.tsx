@@ -21,6 +21,7 @@ import {
   formatWordleResultComment,
 } from '../../shared/communityChallenge';
 import { LIVE_MATCH_CONFIG, MATCH_EMOTES, getMatchRealtimeChannel } from '../../shared/config';
+import { formatChallengeGapSeconds } from '../../shared/customChallenge';
 import { formatPlacementLabel, getTierInfo, isPlaced } from '../../shared/elo';
 import { analyzeKeyLogHeatmap } from '../../shared/ghosts';
 import { ALPHABET } from '../../shared/sequences';
@@ -377,9 +378,31 @@ export function ResultView({
         resumeLobbyAfter: true,
       });
     } else if (result.kind === 'custom-challenge') {
-      const won = result.data.isHostSetup ? result.data.passed : result.data.beatHost;
+      const won = result.data.isHostSetup
+        ? result.data.passed
+        : result.data.isHostReplay
+          ? Boolean(result.data.hostReclaimedCrown || result.data.passed)
+          : result.data.beatHost;
       const sting = audioProfile === 'mute' ? null : won ? 'win' : 'lose';
       const taunts = result.customSession.taunts ?? result.data.view.challenge.taunts;
+      if (result.data.isHostReplay) {
+        if (result.data.hostReclaimedCrown) {
+          soundEngine.playCrowdCheer(audioProfile);
+        }
+        void soundEngine.playResultAudioSequence({
+          sting,
+          voice: result.data.hostReclaimedCrown
+            ? { tookRank1: true }
+            : result.data.passed
+              ? { wonDuel: true }
+              : { soloFailed: true },
+          gapMs: 300,
+          resumeLobbyAfter: true,
+        });
+        return () => {
+          soundEngine.cancelResultSequence();
+        };
+      }
       if (!result.data.isHostSetup && !won && taunts?.winId) {
         let cancelled = false;
         void (async () => {
@@ -398,17 +421,22 @@ export function ResultView({
           soundEngine.cancelResultSequence();
         };
       }
-      if (!result.data.isHostSetup && won && taunts) {
+      if (!result.data.isHostSetup && won) {
         let cancelled = false;
+        soundEngine.playCrowdCheer(audioProfile);
         const respect = pickRandomRespectTaunt(result.customSession.challengeId);
         void (async () => {
           if (sting) await soundEngine.playMusicJingle(sting);
-          await new Promise((r) => setTimeout(r, 300));
+          await new Promise((r) => setTimeout(r, 250));
           if (!cancelled) {
-            await soundEngine.playFriendTauntById(
-              respect.id,
-              result.customSession.hostUsername
-            );
+            if (result.data.tookLead || !taunts || soundEngine.getTrashTalkMuted()) {
+              await soundEngine.playVoiceLine('hype_rank1');
+            } else {
+              await soundEngine.playFriendTauntById(
+                respect.id === 'friend_respect_01' ? 'friend_respect_04' : respect.id,
+                result.customSession.hostUsername
+              );
+            }
           }
         })();
         return () => {
@@ -1806,10 +1834,29 @@ export function ResultView({
 
   if (result.kind === 'custom-challenge') {
     const { data, customSession } = result;
-    const hostTime = data.view.challenge.hostTimeMs;
+    const hostTime = customSession.hostTimeMs ?? data.view.challenge.hostTimeMs;
+    const beatHostFasterMs =
+      !data.isHostSetup &&
+      !data.isHostReplay &&
+      data.beatHost &&
+      data.timeMs !== null &&
+      hostTime !== null &&
+      hostTime > data.timeMs
+        ? hostTime - data.timeMs
+        : null;
+    const beatHostFasterLabel =
+      beatHostFasterMs !== null ? formatChallengeGapSeconds(beatHostFasterMs) : null;
+    const beatHostLine = beatHostFasterLabel
+      ? `I beat u/${customSession.hostUsername}'s challenge by ${beatHostFasterLabel}`
+      : null;
+
     const customImageSpec = {
-      resultKey: `custom-result:${customSession.challengeId}:${data.timeMs ?? 'dnf'}:${data.beatHost ? 1 : 0}`,
-      badge: `⚔️ ${customSession.ruleLabel} · Custom Challenge`,
+      resultKey: `custom-result:${customSession.challengeId}:${data.timeMs ?? 'dnf'}:${data.beatHost ? 1 : 0}:${data.hostReclaimedCrown ? 1 : 0}`,
+      badge: beatHostLine
+        ? `👑 BEAT THE HOST · ${customSession.ruleLabel}`
+        : data.hostReclaimedCrown
+          ? `👑 CROWN RECLAIMED · ${customSession.ruleLabel}`
+          : `⚔️ ${customSession.ruleLabel} · Custom Challenge`,
       headline: data.deadAtLetter
         ? `DEAD at ${data.deadAtLetter}`
         : data.completed && data.timeMs !== null
@@ -1819,26 +1866,87 @@ export function ResultView({
         ? data.passed
           ? `Host time locked by u/${customSession.hostUsername}`
           : 'Attempt incomplete'
-        : data.beatHost
-          ? `Beat u/${customSession.hostUsername}`
-          : `Target: ${hostTime !== null ? formatMs(hostTime) : '—'}`,
+        : data.isHostReplay
+          ? data.hostReclaimedCrown
+            ? 'Host took the crown back!'
+            : data.view.challenge.hostTimeMs !== null
+              ? `Your best target: ${formatMs(data.view.challenge.hostTimeMs)}`
+              : 'Challenge replay'
+          : beatHostLine
+            ? beatHostLine
+            : data.beatHost
+              ? `Beat u/${customSession.hostUsername}`
+              : `Target: ${hostTime !== null ? formatMs(hostTime) : '—'}`,
       stats: [
         {
-          label: 'Run',
+          label: beatHostLine ? 'Your Time' : 'Run',
           value: data.completed && data.timeMs !== null ? formatMs(data.timeMs) : 'DNF',
         },
-        ...(hostTime !== null ? [{ label: 'Target', value: formatMs(hostTime) }] : []),
-        { label: 'Mode', value: customSession.mode === 'live' ? 'Live' : 'Ghost' },
+        ...(hostTime !== null
+          ? [{ label: beatHostLine ? 'Host' : 'Target', value: formatMs(hostTime) }]
+          : []),
+        ...(beatHostFasterLabel
+          ? [{ label: 'Faster By', value: beatHostFasterLabel }]
+          : [{ label: 'Mode', value: customSession.mode === 'live' ? 'Live' : 'Ghost' }]),
       ],
-      shareText: `AtoZ 1v1 · ${customSession.ruleLabel} Custom Challenge${
-        data.completed && data.timeMs !== null ? ` · ${formatMs(data.timeMs)}` : ''
-      }`,
+      shareText: beatHostLine && data.timeMs !== null && hostTime !== null
+        ? `${beatHostLine} (${formatMs(data.timeMs)} vs ${formatMs(hostTime)}) on AtoZ 1v1!`
+        : `AtoZ 1v1 · ${customSession.ruleLabel} Custom Challenge${
+            data.completed && data.timeMs !== null ? ` · ${formatMs(data.timeMs)}` : ''
+          }`,
       postUrl: data.view.challenge.postUrl ?? todayPostUrl,
     };
     return (
       <div className="mx-auto flex min-h-dvh w-full max-w-md items-center justify-center p-3 sm:p-5">
         <div className="glass-bezel w-full">
           <div className="glass-chamber dot-matrix space-y-4 p-5 text-center sm:p-6">
+            {!data.isHostSetup && !data.isHostReplay && data.beatHost && data.timeMs !== null && hostTime !== null && (
+              <div
+                className="space-y-1.5 rounded-2xl border border-amber-400/50 bg-gradient-to-b from-amber-500/20 to-amber-500/8 px-3 py-3.5 shadow-sm"
+                data-testid="beat-host-banner"
+              >
+                <div className="flex justify-center">
+                  <span className="animate-crown-pop inline-flex h-11 w-11 items-center justify-center rounded-full bg-amber-500/20 ring-2 ring-amber-400/50">
+                    <Crown className="h-6 w-6 text-amber-500" aria-hidden="true" />
+                  </span>
+                </div>
+                <div className="font-mono text-base font-black tracking-tight text-amber-700 dark:text-amber-300">
+                  YOU BEAT THE HOST
+                </div>
+                <div
+                  className="font-mono text-xs font-extrabold text-ink"
+                  data-testid="beat-host-comparison"
+                >
+                  {formatMs(data.timeMs)} vs {formatMs(hostTime)}
+                  {beatHostFasterLabel ? ` · ${beatHostFasterLabel} faster` : ''}
+                </div>
+                {data.tookLead && (
+                  <div className="inline-flex rounded-full bg-win/15 px-2.5 py-0.5 font-mono text-[10px] font-extrabold text-win">
+                    NEW #1 LEADER
+                  </div>
+                )}
+              </div>
+            )}
+
+            {data.isHostReplay && data.hostReclaimedCrown && (
+              <div
+                className="space-y-1.5 rounded-2xl border border-amber-400/50 bg-gradient-to-b from-amber-500/20 to-amber-500/8 px-3 py-3 shadow-sm"
+                data-testid="host-reclaimed-crown-banner"
+              >
+                <div className="flex justify-center">
+                  <span className="animate-crown-pop inline-flex h-10 w-10 items-center justify-center rounded-full bg-amber-500/20 ring-2 ring-amber-400/50">
+                    <Crown className="h-5 w-5 text-amber-500" aria-hidden="true" />
+                  </span>
+                </div>
+                <div className="font-mono text-sm font-black tracking-tight text-amber-700 dark:text-amber-300">
+                  Host took the crown back
+                </div>
+                <div className="font-mono text-xs font-bold text-ink-2">
+                  You reclaimed #1 in Standings!
+                </div>
+              </div>
+            )}
+
             <div className="space-y-1">
               <div className="font-mono text-xs font-extrabold uppercase tracking-wider text-accent">
                 ⚔️ {customSession.ruleLabel} · Custom Challenge
@@ -1859,11 +1967,17 @@ export function ResultView({
                   ? data.passed
                     ? 'Time locked! Publish & share your challenge below.'
                     : 'You must complete within the limit to open the challenge.'
-                  : data.beatHost
-                    ? `Beat u/${customSession.hostUsername} (${
-                        hostTime !== null ? formatMs(hostTime) : '—'
-                      })!`
-                    : `Target to beat: ${hostTime !== null ? formatMs(hostTime) : '—'}`}
+                  : data.isHostReplay
+                    ? data.hostReclaimedCrown
+                      ? `New host best locked at ${data.timeMs !== null ? formatMs(data.timeMs) : '—'}`
+                      : data.view.hostBeatenByUsername && data.view.hostBeatenByTimeMs !== null
+                        ? `Leader to beat: u/${data.view.hostBeatenByUsername} (${formatMs(data.view.hostBeatenByTimeMs)})`
+                        : 'Your best host time stays #1.'
+                    : data.beatHost
+                      ? `${formatMs(data.timeMs ?? 0)} vs ${
+                          hostTime !== null ? formatMs(hostTime) : '—'
+                        }${beatHostFasterLabel ? ` · ${beatHostFasterLabel} faster!` : ''}`
+                      : `Target to beat: ${hostTime !== null ? formatMs(hostTime) : '—'}`}
               </div>
             </div>
 
@@ -1883,7 +1997,11 @@ export function ResultView({
               )}
               <button type="button" onClick={onPlayAgain} className="btn btn-secondary w-full">
                 <RotateCcw className="h-4 w-4" />
-                {data.isHostSetup && !data.passed ? 'Retry Setting Time' : 'Race Again'}
+                {data.isHostSetup && !data.passed
+                  ? 'Retry Setting Time'
+                  : data.isHostReplay && data.view.hostBeatenByUsername
+                    ? 'Try Again'
+                    : 'Race Again'}
               </button>
               <button type="button" onClick={onBackHome} className="btn btn-ghost w-full">
                 <ArrowLeft className="h-4 w-4" />

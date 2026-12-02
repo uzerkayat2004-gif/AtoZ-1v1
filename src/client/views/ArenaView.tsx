@@ -116,6 +116,9 @@ export type CustomChallengeStartPayload = {
 export type CustomChallengeFinishPayload = {
   accepted: boolean;
   isHostSetup: boolean;
+  isHostReplay?: boolean | undefined;
+  hostReclaimedCrown?: boolean | undefined;
+  tookLead?: boolean | undefined;
   timeMs: number | null;
   completed: boolean;
   passed: boolean;

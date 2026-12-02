@@ -6,6 +6,7 @@ import {
   sanitizeUserVisibleText,
   type SuggestedChallengeRule,
 } from '../../shared/communityChallenge';
+import type { DevvitClientPlatform } from '../../shared/types';
 import {
   getUtcDayKey,
   getUtcMonthKey,
@@ -166,6 +167,20 @@ function buildPostUrl(subredditName: string | undefined, postId: string | null):
   return `https://www.reddit.com/r/${subredditName}/comments/${bareId}`;
 }
 
+function detectServerDevvitClientPlatform(params: {
+  devvitUa?: string | undefined;
+  userAgent?: string | undefined;
+}): DevvitClientPlatform {
+  const ctxClient = (context as { client?: { name?: string } }).client?.name?.toUpperCase();
+  if (ctxClient === 'ANDROID') return 'android-app';
+  if (ctxClient === 'IOS') return 'ios-app';
+  const combined = `${params.devvitUa ?? ''} ${params.userAgent ?? ''}`;
+  if (/Reddit(?:App)?/i.test(combined)) {
+    return /Android/i.test(combined) ? 'android-app' : 'ios-app';
+  }
+  return 'unknown';
+}
+
 api.get('/time', (c) => {
   return c.json({ serverNow: Date.now() }, 200);
 });
@@ -175,6 +190,10 @@ api.get('/init', async (c) => {
   const todayKey = getUtcDayKey(nowMs);
   const postId = context.postId ?? null;
   const subredditName = context.subredditName ?? null;
+  const clientPlatform = detectServerDevvitClientPlatform({
+    devvitUa: c.req.header('devvit-user-agent'),
+    userAgent: c.req.header('user-agent'),
+  });
 
   let postDayKey = readDayKeyFromPostData(context.postData);
   if (!postDayKey && postId) {
@@ -276,6 +295,7 @@ api.get('/init', async (c) => {
   const payload: InitPayload = {
     loggedIn: Boolean(profile),
     serverNow: nowMs,
+    clientPlatform,
     postId,
     postDayKey: activePostDayKey,
     todayKey,
@@ -370,15 +390,26 @@ api.post('/profile/preferences', async (c) => {
   if (!player) {
     return c.json({ error: 'Log in required.' }, 401);
   }
-  const body = await c.req.json<{ showRankFlair?: boolean }>();
-  if (typeof body.showRankFlair !== 'boolean') {
+  const body = await c.req.json<{
+    showRankFlair?: boolean;
+    challengeLeadAlerts?: boolean;
+  }>();
+  if (
+    typeof body.showRankFlair !== 'boolean' &&
+    typeof body.challengeLeadAlerts !== 'boolean'
+  ) {
     return c.json({ error: 'Invalid preferences payload.' }, 400);
   }
   const updated = await updatePlayerPreferences({
     userId: player.userId,
-    showRankFlair: body.showRankFlair,
+    ...(typeof body.showRankFlair === 'boolean' ? { showRankFlair: body.showRankFlair } : {}),
+    ...(typeof body.challengeLeadAlerts === 'boolean'
+      ? { challengeLeadAlerts: body.challengeLeadAlerts }
+      : {}),
   });
-  await syncUserRankedAndCupFlair(player.userId).catch(() => false);
+  if (typeof body.showRankFlair === 'boolean') {
+    await syncUserRankedAndCupFlair(player.userId).catch(() => false);
+  }
   return c.json({ profile: updated }, 200);
 });
 

@@ -23,6 +23,7 @@ import type {
 export const CUSTOM_CHALLENGE_DAILY_LIMIT = 3;
 export const CUSTOM_CHALLENGE_HOST_ONLINE_MS = 90_000;
 export const CUSTOM_CHALLENGE_LIVE_HOST_TIMEOUT_MS = 5 * 60_000;
+export const CUSTOM_CHALLENGE_NEW_LEADER_BADGE_MS = 60 * 60_000;
 export const CUSTOM_CHALLENGE_MIN_PLAYERS = 1;
 export const CUSTOM_CHALLENGE_MAX_PLAYERS = 999;
 export const CUSTOM_CHALLENGE_MIN_DURATION_MS = 5 * 60_000;
@@ -156,7 +157,15 @@ export function formatCustomChallengeSlotsLabel(
   joinedCount: number,
   playerLimit: CustomChallengeLimit
 ): string {
-  return playerLimit !== null ? `${joinedCount}/${playerLimit} joined` : `${joinedCount} joined`;
+  if (playerLimit !== null) {
+    return `${joinedCount}/${playerLimit} challengers joined`;
+  }
+  return `${joinedCount} ${joinedCount === 1 ? 'challenger' : 'challengers'} joined`;
+}
+
+export function formatChallengeGapSeconds(gapMs: number): string {
+  const safeMs = Math.max(1, Math.round(gapMs));
+  return `${(safeMs / 1000).toFixed(3)}s`;
 }
 
 export function formatCustomTimeLeft(
@@ -362,7 +371,6 @@ export function buildCustomChallengeView(params: {
 
   const isClosed =
     challenge.status === 'closed' ||
-    isFull ||
     isExpired ||
     (hostAbsentOver5Min && !challenge.hostGhost);
 
@@ -391,14 +399,57 @@ export function buildCustomChallengeView(params: {
     return a.updatedAt - b.updatedAt;
   });
 
+  const firstCompleted = sortedEntries.find((e) => e.completed && e.bestTimeMs !== null) ?? null;
+  const firstBestTimeMs = firstCompleted?.bestTimeMs ?? null;
+
   const standings = sortedEntries.map((entry, idx) => ({
     ...entry,
     rank: idx + 1,
+    gapToFirstMs:
+      idx > 0 && entry.completed && entry.bestTimeMs !== null && firstBestTimeMs !== null
+        ? Math.max(0, entry.bestTimeMs - firstBestTimeMs)
+        : null,
   }));
 
-  const viewerEntry = viewerUserId
-    ? challenge.entries.find((e) => e.userId === viewerUserId)
+  const viewerStanding = viewerUserId
+    ? standings.find((e) => e.userId === viewerUserId)
     : undefined;
+
+  const leaderUserId = firstCompleted?.userId ?? null;
+  const leaderUsername = firstCompleted?.username ?? null;
+  const leaderTimeMs = firstBestTimeMs;
+  const leaderChangedAt = challenge.leaderChangedAt ?? null;
+  const isNewLeaderRecent = Boolean(
+    leaderUserId &&
+      leaderChangedAt !== null &&
+      nowMs - leaderChangedAt >= 0 &&
+      nowMs - leaderChangedAt < CUSTOM_CHALLENGE_NEW_LEADER_BADGE_MS
+  );
+
+  const challengerLeaderBeatHost = Boolean(
+    firstCompleted &&
+      firstCompleted.userId !== challenge.hostUserId &&
+      firstCompleted.bestTimeMs !== null &&
+      challenge.hostTimeMs !== null &&
+      firstCompleted.bestTimeMs < challenge.hostTimeMs
+  );
+  const hostBeatenByUsername = challengerLeaderBeatHost ? firstCompleted!.username : null;
+  const hostBeatenByTimeMs = challengerLeaderBeatHost ? firstCompleted!.bestTimeMs : null;
+  const hostBeatenByGapMs =
+    challengerLeaderBeatHost &&
+    firstCompleted?.bestTimeMs !== null &&
+    firstCompleted?.bestTimeMs !== undefined &&
+    challenge.hostTimeMs !== null
+      ? Math.max(1, challenge.hostTimeMs - firstCompleted.bestTimeMs)
+      : null;
+
+  const leaderBannerText = challengerLeaderBeatHost && hostBeatenByUsername && hostBeatenByGapMs !== null
+    ? `u/${hostBeatenByUsername} beat the host by ${formatChallengeGapSeconds(hostBeatenByGapMs)}`
+    : firstCompleted &&
+        firstCompleted.userId === challenge.hostUserId &&
+        challenge.hostReclaimedAt
+      ? 'Host took the crown back'
+      : null;
 
   const rest = { ...challenge };
   delete (rest as { entries?: unknown }).entries;
@@ -420,7 +471,8 @@ export function buildCustomChallengeView(params: {
     hostAbsentFallbackTriggered: Boolean(challenge.liveAutoFellBackToGhost || hostAbsentOver5Min),
     viewerIsHost,
     viewerJoinStatus,
-    viewerBestTimeMs: viewerEntry?.bestTimeMs ?? null,
+    viewerBestTimeMs: viewerStanding?.bestTimeMs ?? null,
+    viewerRank: viewerStanding?.completed ? viewerStanding.rank : null,
     viewerLiveInviteRoomCode:
       viewerUserId && challenge.liveInviteRoomByUser
         ? (challenge.liveInviteRoomByUser[viewerUserId] ?? null)
@@ -428,6 +480,15 @@ export function buildCustomChallengeView(params: {
     pendingParticipants,
     approvedParticipants,
     standings,
+    leaderUserId,
+    leaderUsername,
+    leaderTimeMs,
+    leaderChangedAt,
+    isNewLeaderRecent,
+    leaderBannerText,
+    hostBeatenByUsername,
+    hostBeatenByTimeMs,
+    hostBeatenByGapMs,
     remainingDailyQuota: Math.max(0, remainingDailyQuota),
   };
 }

@@ -4,6 +4,7 @@ import {
   Check,
   Clock,
   Copy,
+  Crown,
   Ghost,
   Home,
   Lock,
@@ -22,6 +23,7 @@ import {
 } from 'lucide-react';
 import { canRunAsUser, showToast } from '@devvit/web/client';
 import { formatLocalTimeWithZone } from '../../shared/calendar';
+import { formatChallengeGapSeconds } from '../../shared/customChallenge';
 import {
   buildCustomChallengeSharePayload,
   generateChallengeJoinCode,
@@ -417,12 +419,14 @@ export function CustomChallengeViewPanel({
   };
 
   const isLiveMode = challenge.mode === 'live';
-  const isClosedOrExpired = view.isExpired || challenge.status === 'closed';
+  const isClosedOrExpired = view.isClosed || view.isExpired;
+  const viewerInChallenge = view.viewerIsHost || view.viewerJoinStatus === 'approved';
+  const showFullToViewer = view.isFull && !viewerInChallenge;
   const isUnavailableForNonHost =
-    isClosedOrExpired || (view.isFull && view.viewerJoinStatus !== 'approved');
+    !view.viewerIsHost && (isClosedOrExpired || showFullToViewer);
   const closedBannerMessage = view.isExpired
     ? 'This challenge has expired.'
-    : view.isFull && !view.viewerIsHost && view.viewerJoinStatus !== 'approved'
+    : showFullToViewer
       ? 'This challenge is full.'
       : 'This challenge is closed.';
 
@@ -584,24 +588,27 @@ export function CustomChallengeViewPanel({
             </div>
             <span
               className={`rounded-full px-2.5 py-0.5 font-mono text-[11px] font-extrabold ${
-                view.isClosed
+                isClosedOrExpired || showFullToViewer
                   ? 'bg-rose-500/15 text-danger'
                   : challenge.status === 'live-racing'
                     ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
                     : 'bg-emerald-500/15 text-win'
               }`}
+              data-testid="custom-challenge-status-badge"
             >
               {view.isExpired
                 ? 'Expired'
-                : view.isFull
-                  ? 'Full'
-                  : view.isClosed
-                    ? 'Closed'
-                    : challenge.status === 'live-racing'
-                      ? 'Live Now'
-                      : challenge.status === 'awaiting-host'
-                        ? 'Host Setting Time'
-                        : 'Open'}
+                : view.isClosed
+                  ? 'Closed'
+                  : showFullToViewer
+                    ? 'Full'
+                    : view.isFull && view.viewerJoinStatus === 'approved' && !view.viewerIsHost
+                      ? "You're in"
+                      : challenge.status === 'live-racing'
+                        ? 'Live Now'
+                        : challenge.status === 'awaiting-host'
+                          ? 'Host Setting Time'
+                          : 'Open'}
             </span>
           </div>
 
@@ -622,6 +629,23 @@ export function CustomChallengeViewPanel({
             {challenge.customDescription ? `${challenge.customDescription} · ` : ''}
             {challenge.ruleDescription} · {formatLimitSeconds(challenge.limitMs)} limit
           </p>
+
+          {view.leaderBannerText && (
+            <div
+              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/35 bg-amber-500/12 px-3 py-2 text-xs font-extrabold text-amber-800 dark:text-amber-200"
+              data-testid="custom-leader-banner"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Crown className="h-4 w-4 shrink-0 text-amber-500" />
+                <span>{view.leaderBannerText}</span>
+              </span>
+              {view.isNewLeaderRecent && (
+                <span className="rounded-full bg-amber-500/20 px-2 py-0.5 font-mono text-[10px] font-extrabold text-amber-700 dark:text-amber-300">
+                  New leader
+                </span>
+              )}
+            </div>
+          )}
 
           {challenge.rulesChangedResetAt && (
             <div
@@ -742,6 +766,64 @@ export function CustomChallengeViewPanel({
             </div>
           )}
 
+          {/* Host Status / Beat-the-Host Banner & Action Row */}
+          {view.viewerIsHost && view.hostBeatenByUsername && view.hostBeatenByTimeMs !== null && (
+            <div
+              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/12 px-3 py-2.5 text-xs font-extrabold text-amber-900 dark:text-amber-200"
+              data-testid="custom-host-beaten-banner"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Crown className="h-4 w-4 shrink-0 text-amber-500" />
+                <span>
+                  You&apos;ve been beaten by u/{view.hostBeatenByUsername} (
+                  {formatMs(view.hostBeatenByTimeMs)})
+                </span>
+              </span>
+              {challenge.hostTimeMs !== null && (
+                <span className="font-mono text-[11px] font-bold text-ink-2">
+                  Your time: {formatMs(challenge.hostTimeMs)}
+                </span>
+              )}
+            </div>
+          )}
+
+          {view.viewerIsHost &&
+            !(view.hostBeatenByUsername && view.hostBeatenByTimeMs !== null) &&
+            challenge.hostTimeMs !== null && (
+              <div
+                className="subtile flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs font-bold text-ink"
+                data-testid="custom-host-time-status"
+              >
+                <span>Your time: {formatMs(challenge.hostTimeMs)}</span>
+                {view.isFull && !isClosedOrExpired && (
+                  <span className="font-mono text-[11px] font-semibold text-win">
+                    Lineup full ({view.slotsLabel})
+                  </span>
+                )}
+              </div>
+            )}
+
+          {!view.viewerIsHost && view.viewerJoinStatus === 'approved' && (
+            <div
+              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/35 bg-emerald-500/12 px-3 py-2.5 text-xs font-extrabold text-emerald-800 dark:text-emerald-200"
+              data-testid="custom-joined-status"
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 font-mono text-[10px] font-extrabold text-win">
+                  You&apos;re in
+                </span>
+                <span>
+                  {view.viewerBestTimeMs !== null
+                    ? `Your time: ${formatMs(view.viewerBestTimeMs)}`
+                    : 'Not raced yet'}
+                </span>
+              </div>
+              <span className="font-mono text-[11px] font-bold">
+                {view.viewerRank !== null ? `Rank #${view.viewerRank}` : 'Unranked'}
+              </span>
+            </div>
+          )}
+
           {/* Action Row */}
           <div className="flex flex-wrap gap-2 pt-1">
             {view.viewerIsHost ? (
@@ -773,6 +855,30 @@ export function CustomChallengeViewPanel({
                     Set Your Time First
                   </button>
                 )}
+                {!isClosedOrExpired &&
+                  challenge.status !== 'awaiting-host' &&
+                  (!isLiveMode || challenge.status === 'live-racing') &&
+                  (view.hostBeatenByUsername && view.hostBeatenByTimeMs !== null ? (
+                    <button
+                      type="button"
+                      onClick={() => onPlayRun(challenge.id, false)}
+                      className="btn btn-primary min-w-[168px] flex-1 whitespace-nowrap"
+                      data-testid="custom-host-take-back-btn"
+                    >
+                      <Crown className="h-4 w-4 shrink-0" />
+                      Take it back
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => onPlayRun(challenge.id, false)}
+                      className="btn btn-primary min-w-[200px] flex-1 whitespace-nowrap"
+                      data-testid="custom-host-play-again-btn"
+                    >
+                      <Play className="h-4 w-4 shrink-0 fill-current" />
+                      Play again to improve your time
+                    </button>
+                  ))}
                 {isLiveMode && challenge.status === 'open' && !isClosedOrExpired && (
                   <button
                     type="button"
@@ -906,12 +1012,21 @@ export function CustomChallengeViewPanel({
                 >
                   <Play className="h-4 w-4 fill-current" />
                   {view.viewerBestTimeMs !== null
-                    ? `Race Again (PB ${formatMs(view.viewerBestTimeMs)})`
+                    ? 'Play again'
                     : isLiveMode && challenge.status === 'open'
                       ? 'Warm Up While Waiting in Lobby'
                       : isLiveMode && challenge.status === 'live-racing'
                         ? 'Start Live Race'
                         : 'Start challenge'}
+                </button>
+                <button
+                  type="button"
+                  onClick={scrollToResults}
+                  className="btn btn-secondary"
+                  data-testid="challenge-see-results-btn"
+                >
+                  <Trophy className="h-4 w-4" />
+                  See results
                 </button>
 
                 {view.hostOnline && !view.isExpired && challenge.status !== 'closed' && (
@@ -980,32 +1095,52 @@ export function CustomChallengeViewPanel({
           Share Challenge Card
         </div>
         <ResultImageActions
-          spec={{
-            resultKey: `custom-view:${challenge.id}:${view.viewerBestTimeMs ?? challenge.hostTimeMs ?? 0}`,
-            badge: `Custom · ${challenge.ruleLabel}`,
-            headline:
-              view.viewerBestTimeMs !== null
-                ? formatMs(view.viewerBestTimeMs)
-                : challenge.hostTimeMs !== null
-                  ? formatMs(challenge.hostTimeMs)
-                  : challenge.ruleLabel,
-            subheadline: view.title,
-            stats: [
-              {
-                label: 'Target',
-                value:
-                  challenge.hostTimeMs !== null ? formatMs(challenge.hostTimeMs) : 'Live Lobby',
-              },
-              {
-                label: 'Players',
-                value: view.slotsLabel,
-              },
-            ],
-            footerNote: profile ? `u/${profile.username}` : `Hosted by u/${challenge.hostUsername}`,
-            shareText: sharePayload.text,
-            postUrl: sharePayload.url,
-            subredditName,
-          }}
+          spec={(() => {
+            const viewerBeatGapMs =
+              !view.viewerIsHost &&
+              view.viewerBestTimeMs !== null &&
+              challenge.hostTimeMs !== null &&
+              view.viewerBestTimeMs < challenge.hostTimeMs
+                ? challenge.hostTimeMs - view.viewerBestTimeMs
+                : null;
+            const beatByStr =
+              viewerBeatGapMs !== null ? formatChallengeGapSeconds(viewerBeatGapMs) : null;
+            return {
+              resultKey: `custom-view:${challenge.id}:${view.viewerBestTimeMs ?? challenge.hostTimeMs ?? 0}:${beatByStr ?? 'std'}`,
+              badge: beatByStr
+                ? `👑 BEAT THE HOST · ${challenge.ruleLabel}`
+                : `Custom · ${challenge.ruleLabel}`,
+              headline:
+                view.viewerBestTimeMs !== null
+                  ? formatMs(view.viewerBestTimeMs)
+                  : challenge.hostTimeMs !== null
+                    ? formatMs(challenge.hostTimeMs)
+                    : challenge.ruleLabel,
+              subheadline: beatByStr
+                ? `I beat u/${challenge.hostUsername}'s challenge by ${beatByStr}`
+                : view.title,
+              stats: [
+                {
+                  label: 'Target',
+                  value:
+                    challenge.hostTimeMs !== null ? formatMs(challenge.hostTimeMs) : 'Live Lobby',
+                },
+                {
+                  label: 'Players',
+                  value: view.slotsLabel,
+                },
+                ...(beatByStr ? [{ label: 'Faster By', value: beatByStr }] : []),
+              ],
+              footerNote: profile
+                ? `u/${profile.username}`
+                : `Hosted by u/${challenge.hostUsername}`,
+              shareText: beatByStr
+                ? `I beat u/${challenge.hostUsername}'s challenge by ${beatByStr} on AtoZ 1v1!`
+                : sharePayload.text,
+              postUrl: sharePayload.url,
+              subredditName,
+            };
+          })()}
         />
       </div>
 
@@ -1033,6 +1168,7 @@ export function CustomChallengeViewPanel({
           <div className="space-y-1.5">
             {view.standings.map((entry) => {
               const isHost = entry.userId === challenge.hostUserId;
+              const isLeader = entry.rank === 1 && entry.completed && entry.bestTimeMs !== null;
               return (
                 <div
                   key={entry.userId}
@@ -1040,8 +1176,14 @@ export function CustomChallengeViewPanel({
                   data-testid="custom-standing-row"
                 >
                   <div className="flex min-w-0 items-center gap-2">
-                    <span className="w-5 shrink-0 font-mono font-extrabold text-amber-500">
+                    <span className="flex w-7 shrink-0 items-center gap-0.5 font-mono font-extrabold text-amber-500">
                       #{entry.rank}
+                      {isLeader && (
+                        <Crown
+                          className="h-3.5 w-3.5 shrink-0 text-amber-500"
+                          aria-label="Current #1 leader"
+                        />
+                      )}
                     </span>
                     <CountryFlag code={entry.countryCode} size="inline" />
                     <AvatarCircle
@@ -1062,9 +1204,22 @@ export function CustomChallengeViewPanel({
                             BEAT HOST
                           </span>
                         )}
+                        {isLeader && view.isNewLeaderRecent && (
+                          <span
+                            className="rounded-full bg-amber-500/20 px-1.5 py-0.5 font-mono text-[9px] font-extrabold text-amber-700 dark:text-amber-300"
+                            data-testid="custom-new-leader-badge"
+                          >
+                            New leader
+                          </span>
+                        )}
                       </div>
                       <div className="font-mono text-[10px] text-ink-3">
                         Played {formatLocalTimeWithZone(entry.updatedAt)}
+                        {entry.rank > 1 && entry.gapToFirstMs !== null && (
+                          <span className="ml-1.5 font-bold text-ink-2">
+                            +{formatChallengeGapSeconds(entry.gapToFirstMs)}
+                          </span>
+                        )}
                       </div>
                     </div>
                   </div>

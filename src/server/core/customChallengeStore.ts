@@ -633,6 +633,8 @@ export async function editCustomChallenge(params: {
     challenge.entries = [];
     challenge.hostTimeMs = null;
     challenge.hostGhost = null;
+    challenge.leaderChangedAt = null;
+    challenge.hostReclaimedAt = null;
     challenge.rulesChangedResetAt = nowMs;
   }
 
@@ -798,7 +800,24 @@ export async function consumeCustomChallengeRaceToken(
   }
 }
 
-export async function recordHostCustomFinish(params: {
+function getSortedCompletedCustomEntries(entries: CustomChallengeEntry[]): CustomChallengeEntry[] {
+  return entries
+    .filter((e) => e.completed && e.bestTimeMs !== null)
+    .sort((a, b) => {
+      const at = a.bestTimeMs ?? Number.MAX_SAFE_INTEGER;
+      const bt = b.bestTimeMs ?? Number.MAX_SAFE_INTEGER;
+      if (at !== bt) return at - bt;
+      return a.updatedAt - b.updatedAt;
+    });
+}
+
+export type HostCustomFinishResult = {
+  challenge: CustomChallenge | null;
+  improvedHostTime: boolean;
+  reclaimedCrown: boolean;
+};
+
+export async function recordHostCustomFinishWithMeta(params: {
   challengeId: string;
   hostProfile: Pick<PlayerProfile, 'userId' | 'username' | 'snoovatarUrl' | 'countryCode'>;
   timeMs: number;
@@ -806,11 +825,11 @@ export async function recordHostCustomFinish(params: {
   keyLog: KeyLogEntry[];
   dayKey?: string | undefined;
   nowMs?: number | undefined;
-}): Promise<CustomChallenge | null> {
+}): Promise<HostCustomFinishResult> {
   return withChallengeMutationLock(params.challengeId, async () => {
     const challenge = await getCustomChallenge(params.challengeId);
     if (!challenge || challenge.hostUserId !== params.hostProfile.userId) {
-      return null;
+      return { challenge: null, improvedHostTime: false, reclaimedCrown: false };
     }
     const nowMs = params.nowMs ?? Date.now();
     const effectiveDayKey = params.dayKey ?? challenge.dayKey;
@@ -820,7 +839,7 @@ export async function recordHostCustomFinish(params: {
     if (!challenge.quotaCounted) {
       const quotaRes = await consumeChallengeDailyQuotaOnce(challenge, effectiveDayKey);
       if (!quotaRes.ok) {
-        return null;
+        return { challenge: null, improvedHostTime: false, reclaimedCrown: false };
       }
     }
 
@@ -842,6 +861,17 @@ export async function recordHostCustomFinish(params: {
         nowMs,
       }).catch(() => undefined);
     }
+
+    const shouldUpdateHostBest =
+      wasAwaitingHost || challenge.hostTimeMs === null || params.timeMs < challenge.hostTimeMs;
+
+    if (!shouldUpdateHostBest) {
+      challenge.hostLastActiveAt = nowMs;
+      await saveCustomChallenge(challenge, nowMs);
+      return { challenge, improvedHostTime: false, reclaimedCrown: false };
+    }
+
+    const leaderBefore = getSortedCompletedCustomEntries(challenge.entries)[0]?.userId ?? null;
 
     const hostGhost: GhostRun = {
       userId: params.hostProfile.userId,
@@ -879,6 +909,26 @@ export async function recordHostCustomFinish(params: {
       challenge.entries.push(hostEntry);
     }
 
+    for (const entry of challenge.entries) {
+      if (entry.userId !== challenge.hostUserId) {
+        entry.beatHost = Boolean(
+          entry.completed && entry.bestTimeMs !== null && entry.bestTimeMs < params.timeMs
+        );
+      }
+    }
+
+    const leaderAfter = getSortedCompletedCustomEntries(challenge.entries)[0]?.userId ?? null;
+    const reclaimedCrown = Boolean(
+      !wasAwaitingHost &&
+        leaderBefore &&
+        leaderBefore !== challenge.hostUserId &&
+        leaderAfter === challenge.hostUserId
+    );
+    if (reclaimedCrown) {
+      challenge.hostReclaimedAt = nowMs;
+      challenge.leaderChangedAt = nowMs;
+    }
+
     await saveCustomChallenge(challenge, nowMs);
 
     await redis.zAdd(REDIS_KEYS.userChallengesMade(challenge.hostUserId), {
@@ -886,8 +936,21 @@ export async function recordHostCustomFinish(params: {
       score: challenge.createdAt,
     });
 
-    return challenge;
+    return { challenge, improvedHostTime: true, reclaimedCrown };
   });
+}
+
+export async function recordHostCustomFinish(params: {
+  challengeId: string;
+  hostProfile: Pick<PlayerProfile, 'userId' | 'username' | 'snoovatarUrl' | 'countryCode'>;
+  timeMs: number;
+  accuracyPct: number;
+  keyLog: KeyLogEntry[];
+  dayKey?: string | undefined;
+  nowMs?: number | undefined;
+}): Promise<CustomChallenge | null> {
+  const res = await recordHostCustomFinishWithMeta(params);
+  return res.challenge;
 }
 
 export async function joinOrRequestCustomChallenge(params: {
@@ -1030,7 +1093,14 @@ export async function decideCustomChallengeParticipant(params: {
   });
 }
 
-export async function recordCustomChallengerFinish(params: {
+export type ChallengerCustomFinishResult = {
+  challenge: CustomChallenge | null;
+  tookLead: boolean;
+  leadChangedToChallenger: boolean;
+  leaderChangedAt: number | null;
+};
+
+export async function recordCustomChallengerFinishWithMeta(params: {
   challengeId: string;
   user: Pick<PlayerProfile, 'userId' | 'username' | 'snoovatarUrl' | 'countryCode'>;
   timeMs: number | null;
@@ -1038,11 +1108,19 @@ export async function recordCustomChallengerFinish(params: {
   accuracyPct: number;
   keyLog: KeyLogEntry[];
   nowMs?: number | undefined;
-}): Promise<CustomChallenge | null> {
+}): Promise<ChallengerCustomFinishResult> {
   return withChallengeMutationLock(params.challengeId, async () => {
     const challenge = await getCustomChallenge(params.challengeId);
-    if (!challenge) return null;
+    if (!challenge) {
+      return {
+        challenge: null,
+        tookLead: false,
+        leadChangedToChallenger: false,
+        leaderChangedAt: null,
+      };
+    }
     const nowMs = params.nowMs ?? Date.now();
+    const leaderBefore = getSortedCompletedCustomEntries(challenge.entries)[0]?.userId ?? null;
 
     if (params.completed && params.timeMs !== null && isStandardRuleSequenceForPb(challenge)) {
       const offsetsMs = extractOffsetsFromKeyLog(params.keyLog);
@@ -1110,6 +1188,26 @@ export async function recordCustomChallengerFinish(params: {
       challenge.entries.push(nextEntry);
     }
 
+    const leaderAfter = getSortedCompletedCustomEntries(challenge.entries)[0] ?? null;
+    const tookLead = Boolean(
+      params.completed &&
+        params.timeMs !== null &&
+        leaderAfter &&
+        leaderAfter.userId === params.user.userId &&
+        leaderAfter.bestTimeMs === params.timeMs
+    );
+    const leadChangedToChallenger = Boolean(
+      leaderAfter &&
+        leaderAfter.userId !== challenge.hostUserId &&
+        leaderAfter.userId !== leaderBefore &&
+        leaderAfter.bestTimeMs !== null &&
+        (challenge.hostTimeMs === null || leaderAfter.bestTimeMs < challenge.hostTimeMs)
+    );
+    if (leadChangedToChallenger) {
+      challenge.leaderChangedAt = nowMs;
+      challenge.hostReclaimedAt = null;
+    }
+
     await saveCustomChallenge(challenge, nowMs);
     if (params.user.userId !== challenge.hostUserId) {
       await redis.zAdd(REDIS_KEYS.userChallengesJoined(params.user.userId), {
@@ -1117,8 +1215,26 @@ export async function recordCustomChallengerFinish(params: {
         score: challenge.createdAt,
       });
     }
-    return challenge;
+    return {
+      challenge,
+      tookLead,
+      leadChangedToChallenger,
+      leaderChangedAt: challenge.leaderChangedAt ?? null,
+    };
   });
+}
+
+export async function recordCustomChallengerFinish(params: {
+  challengeId: string;
+  user: Pick<PlayerProfile, 'userId' | 'username' | 'snoovatarUrl' | 'countryCode'>;
+  timeMs: number | null;
+  completed: boolean;
+  accuracyPct: number;
+  keyLog: KeyLogEntry[];
+  nowMs?: number | undefined;
+}): Promise<CustomChallenge | null> {
+  const res = await recordCustomChallengerFinishWithMeta(params);
+  return res.challenge;
 }
 
 const CHALLENGE_POST_TITLE_RE = /^u\/([A-Za-z0-9_-]+)\s+challenges\s+you:\s+(.+)$/i;

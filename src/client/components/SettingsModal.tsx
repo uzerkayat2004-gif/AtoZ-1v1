@@ -24,6 +24,7 @@ type SettingsModalProps = {
   profile: PlayerProfile | null;
   onOpenCountryPicker: () => void;
   onToggleShowRankFlair?: ((next: boolean) => void) | undefined;
+  onToggleChallengeLeadAlerts?: ((next: boolean) => void) | undefined;
 };
 
 const AUDIO_OPTIONS: Array<{ value: AudioProfile; label: string }> = [
@@ -101,6 +102,7 @@ export function SettingsModal({
   profile,
   onOpenCountryPicker,
   onToggleShowRankFlair,
+  onToggleChallengeLeadAlerts,
 }: SettingsModalProps) {
   const [testingVoice, setTestingVoice] = useState(false);
   const [testResult, setTestResult] = useState<string | null>(null);
@@ -381,6 +383,18 @@ export function SettingsModal({
                   checked={profile.showRankFlair !== false}
                   onChange={(v) => onToggleShowRankFlair(v)}
                 />
+              )}
+              {profile && onToggleChallengeLeadAlerts && (
+                <div className="space-y-0.5 rounded-xl bg-black/3 px-1 py-0.5 dark:bg-white/4">
+                  <CreamySwitch
+                    label="Challenge lead alerts"
+                    checked={profile.challengeLeadAlerts !== false}
+                    onChange={(v) => onToggleChallengeLeadAlerts(v)}
+                  />
+                  <p className="px-2 pb-1 text-[11px] font-medium text-ink-3">
+                    Mention me in a comment when someone takes #1 on my challenge.
+                  </p>
+                </div>
               )}
             </div>
           </div>

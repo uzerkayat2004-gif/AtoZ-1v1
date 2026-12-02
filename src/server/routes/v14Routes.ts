@@ -52,8 +52,8 @@ import {
   getRemainingCustomChallengeQuota,
   issueCustomChallengeRaceToken,
   joinOrRequestCustomChallenge,
-  recordCustomChallengerFinish,
-  recordHostCustomFinish,
+  recordCustomChallengerFinishWithMeta,
+  recordHostCustomFinishWithMeta,
   saveCustomChallenge,
   startLiveCustomChallenge,
 } from '../core/customChallengeStore';
@@ -67,7 +67,10 @@ import {
   getOrAssignPostNumber,
   syncCustomChallengeRedditPost,
 } from '../core/post';
-import { resolveCurrentRedditPlayer } from '../core/redditHelpers';
+import {
+  resolveCurrentRedditPlayer,
+  submitCustomChallengeLeadAlertComment,
+} from '../core/redditHelpers';
 import {
   REDIS_KEYS,
   appendProfileRecentMatch,
@@ -933,9 +936,14 @@ v14Routes.post('/custom/finish', async (c) => {
     snoovatarUrl: player.snoovatarUrl,
   });
 
-  if (token.isHostSetup) {
+  const isHostPlayer = player.userId === challenge.hostUserId;
+  const isHostReplay = Boolean(!token.isHostSetup && isHostPlayer);
+  let hostReclaimedCrown = false;
+  let tookLead = false;
+
+  if (token.isHostSetup || isHostReplay) {
     if (passed && timeMs !== null) {
-      const updated = await recordHostCustomFinish({
+      const hostRes = await recordHostCustomFinishWithMeta({
         challengeId: challenge.id,
         hostProfile: prof,
         timeMs,
@@ -944,15 +952,16 @@ v14Routes.post('/custom/finish', async (c) => {
         dayKey: getUtcDayKey(nowMs),
         nowMs,
       });
-      if (updated && updated.status === 'open') {
+      hostReclaimedCrown = hostRes.reclaimedCrown;
+      if (token.isHostSetup && hostRes.challenge && hostRes.challenge.status === 'open') {
         await ensureCustomChallengePost({
-          challenge: updated,
+          challenge: hostRes.challenge,
           allowRunAsUser: false,
         });
       }
     }
   } else {
-    await recordCustomChallengerFinish({
+    const finishRes = await recordCustomChallengerFinishWithMeta({
       challengeId: challenge.id,
       user: prof,
       timeMs: passed ? timeMs : null,
@@ -961,6 +970,27 @@ v14Routes.post('/custom/finish', async (c) => {
       keyLog,
       nowMs,
     });
+    tookLead = finishRes.tookLead;
+    if (
+      finishRes.leadChangedToChallenger &&
+      passed &&
+      timeMs !== null &&
+      finishRes.leaderChangedAt !== null &&
+      finishRes.challenge
+    ) {
+      await submitCustomChallengeLeadAlertComment({
+        challengeId: finishRes.challenge.id,
+        postId: finishRes.challenge.postId,
+        hostUserId: finishRes.challenge.hostUserId,
+        hostUsername: finishRes.challenge.hostUsername,
+        challengerUserId: player.userId,
+        challengerUsername: prof.username,
+        ruleLabel: finishRes.challenge.ruleLabel,
+        challengerTimeMs: timeMs,
+        hostTimeMs: finishRes.challenge.hostTimeMs,
+        leaderChangedAt: finishRes.leaderChangedAt,
+      }).catch(() => undefined);
+    }
   }
 
   const view = await getCustomChallengeView({
@@ -972,6 +1002,7 @@ v14Routes.post('/custom/finish', async (c) => {
 
   const beatHost = Boolean(
     !token.isHostSetup &&
+      !isHostReplay &&
       passed &&
       timeMs !== null &&
       challenge.hostTimeMs !== null &&
@@ -982,6 +1013,9 @@ v14Routes.post('/custom/finish', async (c) => {
     {
       accepted: true,
       isHostSetup: token.isHostSetup,
+      isHostReplay,
+      hostReclaimedCrown,
+      tookLead,
       timeMs,
       completed,
       passed,

@@ -219,6 +219,7 @@ export type PlayerProfile = {
   bossesBeaten?: number | undefined;
   bossBadges?: string[] | undefined;
   showRankFlair?: boolean | undefined;
+  challengeLeadAlerts?: boolean | undefined;
   cupChampUntil?: number | undefined;
   letterStats: Record<string, { totalMs: number; count: number }>;
   createdAt: number;
@@ -863,6 +864,10 @@ export type CustomChallenge = {
   taunts?: FriendTauntConfig | undefined;
   participants: Record<string, CustomChallengeParticipant>;
   entries: CustomChallengeEntry[];
+  leaderChangedAt?: number | null | undefined;
+  hostReclaimedAt?: number | null | undefined;
+  lastLeadAlertLeaderUserId?: string | null | undefined;
+  lastLeadAlertAt?: number | null | undefined;
   liveInviteRoomByUser?: Record<string, string> | undefined;
 };
 
@@ -880,10 +885,20 @@ export type CustomChallengeView = {
   viewerIsHost: boolean;
   viewerJoinStatus: CustomChallengeJoinStatus;
   viewerBestTimeMs: number | null;
+  viewerRank: number | null;
   viewerLiveInviteRoomCode: string | null;
   pendingParticipants: CustomChallengeParticipant[];
   approvedParticipants: CustomChallengeParticipant[];
-  standings: Array<CustomChallengeEntry & { rank: number }>;
+  standings: Array<CustomChallengeEntry & { rank: number; gapToFirstMs: number | null }>;
+  leaderUserId: string | null;
+  leaderUsername: string | null;
+  leaderTimeMs: number | null;
+  leaderChangedAt: number | null;
+  isNewLeaderRecent: boolean;
+  leaderBannerText: string | null;
+  hostBeatenByUsername: string | null;
+  hostBeatenByTimeMs: number | null;
+  hostBeatenByGapMs: number | null;
   remainingDailyQuota: number;
 };
 
@@ -941,9 +956,12 @@ export type VoiceSessionState = {
   seenExplainersToday: Record<string, boolean>;
 };
 
+export type DevvitClientPlatform = 'android-app' | 'ios-app' | 'shreddit-web' | 'unknown';
+
 export type InitPayload = {
   loggedIn: boolean;
   serverNow: number;
+  clientPlatform?: DevvitClientPlatform | undefined;
   postId: string | null;
   postDayKey: string;
   todayKey: string;
