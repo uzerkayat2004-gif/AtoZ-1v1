@@ -24,7 +24,7 @@
   "dependencies": {
     "@devvit/start": "0.15.6",
     "@devvit/web": "0.15.6",
-    "@hono/node-server": "2.1.6",
+    "@hono/node-server": "2.1.11",
     "devvit": "0.15.6",
     "flag-icons": "^7.6.0",
     "framer-motion": "^14.14.0",
