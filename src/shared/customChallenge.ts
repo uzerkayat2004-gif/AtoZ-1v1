@@ -22,6 +22,12 @@ export const CUSTOM_CHALLENGE_MIN_PLAYERS = 1;
 export const CUSTOM_CHALLENGE_MAX_PLAYERS = 999;
 export const CUSTOM_CHALLENGE_MIN_DURATION_MS = 5 * 60_000;
 export const CUSTOM_CHALLENGE_MAX_DURATION_MS = 30 * 24 * 60 * 60_000;
+export const CUSTOM_CHALLENGE_MIN_LIMIT_SEC = 5;
+export const CUSTOM_CHALLENGE_MAX_LIMIT_SEC = 120;
+export const CUSTOM_CHALLENGE_MIN_LETTERS = 5;
+export const CUSTOM_CHALLENGE_MAX_LETTERS = 78;
+export const CUSTOM_CHALLENGE_MAX_TITLE_LEN = 80;
+export const CUSTOM_CHALLENGE_MAX_DESC_LEN = 160;
 
 export const CUSTOM_CHALLENGE_LIMIT_SUGGESTIONS: readonly number[] = [5, 10, 25] as const;
 export const CUSTOM_CHALLENGE_LIMIT_OPTIONS: readonly CustomChallengeLimit[] = [
@@ -181,6 +187,141 @@ export function evaluateCustomChallengeKeyLog(params: {
   });
 }
 
+export function validateCustomChallengeTitle(
+  raw: string | null | undefined
+): ValidationResult<string | null> {
+  const trimmed = (raw ?? '').trim().replace(/\s+/g, ' ');
+  if (!trimmed) return { ok: true, value: null };
+  if (trimmed.length > CUSTOM_CHALLENGE_MAX_TITLE_LEN) {
+    return {
+      ok: false,
+      error: `Challenge name must be ${CUSTOM_CHALLENGE_MAX_TITLE_LEN} characters or fewer.`,
+    };
+  }
+  if (/https?:\/\/|www\./i.test(trimmed)) {
+    return { ok: false, error: 'Links are not allowed in challenge names.' };
+  }
+  return { ok: true, value: trimmed };
+}
+
+export function validateCustomChallengeDescription(
+  raw: string | null | undefined
+): ValidationResult<string | null> {
+  const trimmed = (raw ?? '').trim().replace(/\s+/g, ' ');
+  if (!trimmed) return { ok: true, value: null };
+  if (trimmed.length > CUSTOM_CHALLENGE_MAX_DESC_LEN) {
+    return {
+      ok: false,
+      error: `Description must be ${CUSTOM_CHALLENGE_MAX_DESC_LEN} characters or fewer.`,
+    };
+  }
+  if (/https?:\/\/|www\./i.test(trimmed)) {
+    return { ok: false, error: 'Links are not allowed in challenge descriptions.' };
+  }
+  return { ok: true, value: trimmed };
+}
+
+export function validateCustomTimeLimitSec(
+  raw: string | number | null | undefined,
+  fallbackMs: number
+): ValidationResult<number> {
+  if (raw === null || raw === undefined || String(raw).trim() === '') {
+    return { ok: true, value: fallbackMs };
+  }
+  const str = String(raw).trim();
+  if (!/^-?\d+(\.\d+)?$/.test(str)) {
+    return { ok: false, error: 'Time limit must be a whole number of seconds.' };
+  }
+  const sec = Number(str);
+  if (!Number.isInteger(sec)) {
+    return { ok: false, error: 'Time limit must be a whole number (no decimals).' };
+  }
+  if (sec < CUSTOM_CHALLENGE_MIN_LIMIT_SEC || sec > CUSTOM_CHALLENGE_MAX_LIMIT_SEC) {
+    return {
+      ok: false,
+      error: `Time limit must be between ${CUSTOM_CHALLENGE_MIN_LIMIT_SEC}s and ${CUSTOM_CHALLENGE_MAX_LIMIT_SEC}s.`,
+    };
+  }
+  return { ok: true, value: sec * 1000 };
+}
+
+export function validateCustomLetters(
+  raw: string | readonly string[] | null | undefined,
+  fallbackSequence: readonly string[]
+): ValidationResult<string[]> {
+  if (raw === null || raw === undefined) {
+    return { ok: true, value: [...fallbackSequence] };
+  }
+  const joined = Array.isArray(raw) ? raw.join('') : String(raw);
+  const cleaned = joined.toUpperCase().replace(/[\s,→\-–]+/g, '');
+  if (!cleaned) {
+    return { ok: true, value: [...fallbackSequence] };
+  }
+  if (!/^[A-Z]+$/.test(cleaned)) {
+    return { ok: false, error: 'Letters must contain only A–Z characters.' };
+  }
+  if (
+    cleaned.length < CUSTOM_CHALLENGE_MIN_LETTERS ||
+    cleaned.length > CUSTOM_CHALLENGE_MAX_LETTERS
+  ) {
+    return {
+      ok: false,
+      error: `Letters must be between ${CUSTOM_CHALLENGE_MIN_LETTERS} and ${CUSTOM_CHALLENGE_MAX_LETTERS} characters.`,
+    };
+  }
+  return { ok: true, value: cleaned.split('') };
+}
+
+export type CustomChallengeEditImpact = {
+  gameplayChanged: boolean;
+  ruleOrSequenceChanged: boolean;
+  playedCount: number;
+  requiresBoardReset: boolean;
+  needsHostSetupRun: boolean;
+};
+
+export function evaluateCustomChallengeEditImpact(params: {
+  existing: Pick<
+    CustomChallenge,
+    'mode' | 'ruleId' | 'limitMs' | 'sequence' | 'hostGhost'
+  >;
+  playedCount: number;
+  next: {
+    mode: CustomChallenge['mode'];
+    ruleId: CustomChallengeRuleId;
+    limitMs: number;
+    sequence: readonly string[];
+  };
+}): CustomChallengeEditImpact {
+  const { existing, playedCount, next } = params;
+  const modeChanged = existing.mode !== next.mode;
+  const ruleChanged = existing.ruleId !== next.ruleId;
+  const limitChanged = existing.limitMs !== next.limitMs;
+  const sequenceChanged = existing.sequence.join('') !== next.sequence.join('');
+  const ruleOrSequenceChanged = ruleChanged || limitChanged || sequenceChanged;
+  const gameplayChanged = modeChanged || ruleOrSequenceChanged;
+  const requiresBoardReset = gameplayChanged && playedCount > 0;
+  const needsHostSetupRun =
+    next.mode === 'ghost' &&
+    (ruleOrSequenceChanged || (modeChanged && !existing.hostGhost));
+
+  return {
+    gameplayChanged,
+    ruleOrSequenceChanged,
+    playedCount,
+    requiresBoardReset,
+    needsHostSetupRun,
+  };
+}
+
+export function formatCustomChallengeDisplayTitle(
+  challenge: Pick<CustomChallenge, 'customTitle' | 'hostUsername' | 'ruleLabel'>
+): string {
+  const custom = challenge.customTitle?.trim();
+  if (custom) return custom;
+  return formatCustomChallengeTitle(challenge.hostUsername, challenge.ruleLabel);
+}
+
 export function buildCustomChallengeView(params: {
   challenge: CustomChallenge;
   viewerUserId: string | null;
@@ -242,7 +383,7 @@ export function buildCustomChallengeView(params: {
 
   return {
     challenge: rest,
-    title: formatCustomChallengeTitle(challenge.hostUsername, challenge.ruleLabel),
+    title: formatCustomChallengeDisplayTitle(challenge),
     slotsLabel: formatCustomChallengeSlotsLabel(joinedCount, challenge.playerLimit),
     timeLeftLabel: formatCustomTimeLeft(challenge.expiresAt, nowMs),
     joinedCount,

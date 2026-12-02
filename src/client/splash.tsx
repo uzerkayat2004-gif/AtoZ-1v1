@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import {
   formatLocalAndUtcTime,
+  formatLocalTimeWithZone,
   formatUtcResetCountdown,
   getDailyMetadata,
   getNextUtcResetMs,
@@ -435,13 +436,27 @@ export function Splash() {
           </div>
 
           <div>
-            <div
-              className="font-mono text-[11px] font-extrabold uppercase tracking-wider text-accent"
-              data-testid="splash-challenge-rule"
-            >
-              ⚔️ {ch.ruleLabel} · {formatLimitSeconds(ch.limitMs)} limit
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <div
+                className="font-mono text-[11px] font-extrabold uppercase tracking-wider text-accent"
+                data-testid="splash-challenge-rule"
+              >
+                ⚔️ {ch.ruleLabel} · {formatLimitSeconds(ch.limitMs)} limit
+              </div>
+              {ch.editedAt && (
+                <span
+                  className="rounded-full bg-black/5 px-2 py-0.5 font-mono text-[9.5px] font-bold text-ink-3 dark:bg-white/8"
+                  data-testid="splash-challenge-edited-label"
+                >
+                  Edited · {formatLocalTimeWithZone(ch.editedAt)}
+                </span>
+              )}
             </div>
+            <h1 className="mt-0.5 text-sm font-extrabold text-ink sm:text-base" data-testid="splash-challenge-title">
+              {customChallenge.title}
+            </h1>
             <p className="mt-0.5 text-xs font-medium text-ink-2">
+              {ch.customDescription ? `${ch.customDescription} · ` : ''}
               {ch.ruleDescription}
               {ch.hostTimeMs !== null ? (
                 <>
@@ -453,6 +468,14 @@ export function Splash() {
                 ' · Real-time lobby race'
               ) : null}
             </p>
+            {ch.rulesChangedResetAt && (
+              <div
+                className="mt-1 inline-flex rounded-full bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-extrabold text-amber-700 dark:text-amber-300"
+                data-testid="splash-challenge-board-reset-badge"
+              >
+                Rules changed · board reset
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-2 gap-2">

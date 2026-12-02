@@ -10,8 +10,10 @@ import {
   type CommunityChallengeSpec,
 } from '../../shared/communityChallenge';
 import { BOARD_CONFIG } from '../../shared/config';
+import { formatCustomChallengeDisplayTitle } from '../../shared/customChallenge';
 import { buildRedditPostPermalink } from '../../shared/shareLinks';
 import { formatMs } from '../../shared/typingEngine';
+import { isT3 } from '@devvit/shared-types/tid.js';
 import type { CustomChallenge, DailyMetadata } from '../../shared/types';
 import {
   clearChampionsFlairForDay,
@@ -254,8 +256,8 @@ export async function ensureCustomChallengePost(params: {
   }
 
   // 2. Guarantee every challenge still gets its own dedicated Reddit post (never the daily post)
-  const title = `u/${challenge.hostUsername} challenges you: ${challenge.ruleLabel}`;
-  const fallbackBody = `${title} (${challenge.ruleDescription}) — Target: ${hostTimeDisplay}. Open in the Reddit app to play!`;
+  const title = formatCustomChallengeDisplayTitle(challenge);
+  const fallbackBody = `${title} (${challenge.customDescription ?? challenge.ruleDescription}) — Target: ${hostTimeDisplay}. Open in the Reddit app to play!`;
 
   try {
     const post = await reddit.submitCustomPost({
@@ -287,4 +289,51 @@ export async function ensureCustomChallengePost(params: {
       authorName: null,
     };
   }
+}
+
+/**
+ * Syncs an edited challenge's updated metadata into its existing Reddit custom post's
+ * `postData` (and attempts a text body update where permitted). Reddit does not permit
+ * renaming a submission title after posting, so the existing post & permalink are preserved.
+ */
+export async function syncCustomChallengeRedditPost(challenge: CustomChallenge): Promise<{
+  postDataUpdated: boolean;
+  bodyUpdated: boolean;
+  titleEditableOnReddit: false;
+}> {
+  if (!challenge.postId) {
+    return { postDataUpdated: false, bodyUpdated: false, titleEditableOnReddit: false };
+  }
+  const t3Id = challenge.postId.startsWith('t3_') ? challenge.postId : `t3_${challenge.postId}`;
+  if (!isT3(t3Id)) {
+    return { postDataUpdated: false, bodyUpdated: false, titleEditableOnReddit: false };
+  }
+
+  let postDataUpdated = false;
+  let bodyUpdated = false;
+  try {
+    const post = await reddit.getPostById(t3Id);
+    const displayTitle = formatCustomChallengeDisplayTitle(challenge);
+    const hostTimeDisplay =
+      challenge.hostTimeMs !== null ? formatMs(challenge.hostTimeMs) : 'Live lobby race';
+    await post.setPostData({
+      customChallengeId: challenge.id,
+      title: displayTitle,
+      ruleLabel: challenge.ruleLabel,
+      editedAt: challenge.editedAt ?? Date.now(),
+    });
+    postDataUpdated = true;
+
+    const updatedBody = `${displayTitle} (${challenge.customDescription ?? challenge.ruleDescription}) — Target: ${hostTimeDisplay}. Open in the Reddit app to play!`;
+    await post
+      .edit({ text: updatedBody })
+      .then(() => {
+        bodyUpdated = true;
+      })
+      .catch(() => undefined);
+  } catch (err) {
+    console.warn(`[customChallenge] Failed syncing Reddit postData for ${challenge.id}:`, err);
+  }
+
+  return { postDataUpdated, bodyUpdated, titleEditableOnReddit: false };
 }

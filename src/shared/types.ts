@@ -834,6 +834,8 @@ export type CustomChallenge = {
   explainerClipId: string;
   ruleLabel: string;
   ruleDescription: string;
+  customTitle?: string | null | undefined;
+  customDescription?: string | null | undefined;
   sequence: string[];
   limitMs: number;
   clickOnly: boolean;
@@ -846,6 +848,8 @@ export type CustomChallenge = {
   durationLabel?: string | undefined;
   approveJoiners: boolean;
   createdAt: number;
+  editedAt?: number | null | undefined;
+  rulesChangedResetAt?: number | null | undefined;
   expiresAt: number | null;
   closedAt?: number | null | undefined;
   quotaCounted?: boolean | undefined;
@@ -895,6 +899,9 @@ export type MyChallengeSummary = {
   postId: string | null;
   postUrl: string | null;
   createdAt: number;
+  editedAt?: number | null | undefined;
+  rulesChangedResetAt?: number | null | undefined;
+  customDescription?: string | null | undefined;
   expiresAt: number | null;
   closedAt: number | null;
   timeLeftLabel: string;

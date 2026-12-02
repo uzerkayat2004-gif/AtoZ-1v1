@@ -484,6 +484,10 @@ export const apiClient = {
   createCustomChallenge(body: {
     mode: CustomChallengeMode;
     ruleId: CustomChallengeRuleId;
+    customTitle?: string | null | undefined;
+    customDescription?: string | null | undefined;
+    limitSec?: number | null | undefined;
+    customLetters?: string | undefined;
     playerLimit: number | null;
     playerNoLimit: boolean;
     durationValue: number | null;
@@ -496,6 +500,36 @@ export const apiClient = {
     taunts?: FriendTauntConfig | undefined;
   }): Promise<{ view: CustomChallengeView; challengeId: string }> {
     return fetchJson<{ view: CustomChallengeView; challengeId: string }>('/api/custom/create', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  },
+  editCustomChallenge(body: {
+    challengeId: string;
+    customTitle?: string | null | undefined;
+    customDescription?: string | null | undefined;
+    mode: CustomChallengeMode;
+    ruleId: CustomChallengeRuleId;
+    limitSec?: number | null | undefined;
+    customLetters?: string | undefined;
+    playerLimit: number | null;
+    playerNoLimit: boolean;
+    durationValue: number | null;
+    durationUnit: CustomChallengeDurationUnit;
+    durationNoLimit: boolean;
+    updateDuration?: boolean | undefined;
+    approveJoiners: boolean;
+    taunts?: FriendTauntConfig | undefined;
+    confirmBoardReset?: boolean | undefined;
+  }): Promise<{
+    view: CustomChallengeView;
+    challengeId: string;
+    boardReset: boolean;
+    needsHostSetupRun: boolean;
+    reopened: boolean;
+  }> {
+    return fetchJson('/api/custom/edit', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),

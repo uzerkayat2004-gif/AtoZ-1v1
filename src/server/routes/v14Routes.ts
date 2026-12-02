@@ -7,7 +7,12 @@ import {
   CUSTOM_CHALLENGE_RULES,
   evaluateCustomChallengeKeyLog,
   getCustomChallengeRule,
+  getCustomChallengeSequence,
+  validateCustomChallengeDescription,
+  validateCustomChallengeTitle,
+  validateCustomLetters,
   validateCustomPlayerLimit,
+  validateCustomTimeLimitSec,
   validateCustomTimeOpen,
 } from '../../shared/customChallenge';
 import { ALPHABET } from '../../shared/sequences';
@@ -39,6 +44,7 @@ import {
   consumeCustomChallengeRaceToken,
   createCustomChallenge,
   decideCustomChallengeParticipant,
+  editCustomChallenge,
   getCustomChallenge,
   getCustomChallengeByJoinCode,
   getCustomChallengeView,
@@ -56,7 +62,11 @@ import {
   getOrBuildFriendOfflineGhost,
   saveFriendRoomGhost,
 } from '../core/matchmaking';
-import { ensureCustomChallengePost, getOrAssignPostNumber } from '../core/post';
+import {
+  ensureCustomChallengePost,
+  getOrAssignPostNumber,
+  syncCustomChallengeRedditPost,
+} from '../core/post';
 import { resolveCurrentRedditPlayer } from '../core/redditHelpers';
 import {
   REDIS_KEYS,
@@ -494,6 +504,10 @@ v14Routes.post('/custom/create', async (c) => {
   const body = await c.req.json<{
     mode?: CustomChallengeMode;
     ruleId?: CustomChallengeRuleId;
+    customTitle?: string | null;
+    customDescription?: string | null;
+    limitSec?: number | string | null;
+    customLetters?: string | string[] | null;
     playerLimit?: number | string | null;
     playerNoLimit?: boolean;
     durationValue?: number | string | null;
@@ -509,6 +523,18 @@ v14Routes.post('/custom/create', async (c) => {
 
   const mode: CustomChallengeMode = body.mode === 'live' ? 'live' : 'ghost';
   const rule = getCustomChallengeRule(body.ruleId ?? 'classic');
+
+  const titleRes = validateCustomChallengeTitle(body.customTitle);
+  if (!titleRes.ok) return c.json({ error: titleRes.error }, 400);
+
+  const descRes = validateCustomChallengeDescription(body.customDescription);
+  if (!descRes.ok) return c.json({ error: descRes.error }, 400);
+
+  const limitSecRes = validateCustomTimeLimitSec(body.limitSec, rule.limitMs);
+  if (!limitSecRes.ok) return c.json({ error: limitSecRes.error }, 400);
+
+  const lettersRes = validateCustomLetters(body.customLetters, getCustomChallengeSequence(rule.id));
+  if (!lettersRes.ok) return c.json({ error: lettersRes.error }, 400);
 
   const noPlayerLimit = body.playerNoLimit ?? body.playerLimit === null;
   const limitRes = validateCustomPlayerLimit(body.playerLimit, noPlayerLimit);
@@ -545,6 +571,10 @@ v14Routes.post('/custom/create', async (c) => {
     dayKey,
     mode,
     ruleId: rule.id,
+    customTitle: titleRes.value,
+    customDescription: descRes.value,
+    limitMs: limitSecRes.value,
+    sequence: lettersRes.value,
     playerLimit: limitRes.value,
     durationMs: timeRes.value.durationMs,
     durationLabel: timeRes.value.label,
@@ -573,6 +603,119 @@ v14Routes.post('/custom/create', async (c) => {
     remainingDailyQuota: created.remainingDailyQuota,
   });
   return c.json({ view, challengeId: created.challenge.id }, 200);
+});
+
+v14Routes.post('/custom/edit', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) return c.json({ error: 'Log in required to edit a challenge.' }, 401);
+
+  const body = await c.req.json<{
+    challengeId?: string;
+    customTitle?: string | null;
+    customDescription?: string | null;
+    mode?: CustomChallengeMode;
+    ruleId?: CustomChallengeRuleId;
+    limitSec?: number | string | null;
+    customLetters?: string | string[] | null;
+    playerLimit?: number | string | null;
+    playerNoLimit?: boolean;
+    durationValue?: number | string | null;
+    durationUnit?: CustomChallengeDurationUnit;
+    durationNoLimit?: boolean;
+    updateDuration?: boolean;
+    approveJoiners?: boolean;
+    taunts?: FriendTauntConfig;
+    confirmBoardReset?: boolean;
+  }>();
+
+  if (!body.challengeId) {
+    return c.json({ error: 'Missing challengeId.' }, 400);
+  }
+
+  const existing = await getCustomChallenge(body.challengeId);
+  if (!existing) return c.json({ error: 'Challenge not found.' }, 404);
+  if (existing.hostUserId !== player.userId) {
+    return c.json({ error: 'Only the host can edit this challenge.' }, 403);
+  }
+
+  const mode: CustomChallengeMode = body.mode === 'live' ? 'live' : 'ghost';
+  const rule = getCustomChallengeRule(body.ruleId ?? existing.ruleId);
+
+  const titleRes = validateCustomChallengeTitle(body.customTitle);
+  if (!titleRes.ok) return c.json({ error: titleRes.error }, 400);
+
+  const descRes = validateCustomChallengeDescription(body.customDescription);
+  if (!descRes.ok) return c.json({ error: descRes.error }, 400);
+
+  const limitSecRes = validateCustomTimeLimitSec(body.limitSec, rule.limitMs);
+  if (!limitSecRes.ok) return c.json({ error: limitSecRes.error }, 400);
+
+  const fallbackSeq =
+    rule.id === existing.ruleId ? existing.sequence : getCustomChallengeSequence(rule.id);
+  const lettersRes = validateCustomLetters(body.customLetters, fallbackSeq);
+  if (!lettersRes.ok) return c.json({ error: lettersRes.error }, 400);
+
+  const noPlayerLimit = body.playerNoLimit ?? body.playerLimit === null;
+  const limitRes = validateCustomPlayerLimit(body.playerLimit, noPlayerLimit);
+  if (!limitRes.ok) return c.json({ error: limitRes.error }, 400);
+
+  const unit: CustomChallengeDurationUnit =
+    body.durationUnit === 'minutes' || body.durationUnit === 'days' ? body.durationUnit : 'hours';
+  const rawDurVal = body.durationValue !== undefined ? body.durationValue : 24;
+  const noTimeLimit = Boolean(body.durationNoLimit || rawDurVal === null);
+  const timeRes = validateCustomTimeOpen(rawDurVal, unit, noTimeLimit);
+  if (!timeRes.ok) return c.json({ error: timeRes.error }, 400);
+
+  const tauntRes = sanitizeFriendTauntConfig(body.taunts);
+  if (!tauntRes.ok) return c.json({ error: tauntRes.error }, 400);
+
+  const edited = await editCustomChallenge({
+    challengeId: existing.id,
+    editorUserId: player.userId,
+    customTitle: titleRes.value,
+    customDescription: descRes.value,
+    mode,
+    ruleId: rule.id,
+    limitMs: limitSecRes.value,
+    sequence: lettersRes.value,
+    playerLimit: limitRes.value,
+    durationMs: timeRes.value.durationMs,
+    durationLabel: timeRes.value.label,
+    updateDuration: body.updateDuration !== false,
+    approveJoiners: Boolean(body.approveJoiners),
+    taunts: tauntRes.value,
+    confirmBoardReset: Boolean(body.confirmBoardReset),
+  });
+
+  if (!edited.ok) {
+    return c.json(
+      {
+        error: edited.error,
+        requiresConfirmReset: edited.requiresConfirmReset,
+        affectedPlayersCount: edited.affectedPlayersCount,
+      },
+      edited.status
+    );
+  }
+
+  const syncRes = await syncCustomChallengeRedditPost(edited.challenge);
+  const view = await getCustomChallengeView({
+    id: edited.challenge.id,
+    viewerUserId: player.userId,
+    dayKey: getUtcDayKey(),
+  });
+
+  return c.json(
+    {
+      view,
+      challengeId: edited.challenge.id,
+      boardReset: edited.boardReset,
+      needsHostSetupRun: edited.needsHostSetupRun,
+      reopened: edited.reopened,
+      postSync: syncRes,
+    },
+    200
+  );
 });
 
 v14Routes.post('/custom/close', async (c) => {

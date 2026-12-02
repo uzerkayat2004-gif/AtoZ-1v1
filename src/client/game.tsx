@@ -1481,6 +1481,7 @@ export function App() {
             soundMuted={settings.masterMuted}
             onToggleSound={toggleSound}
             onOpenChallenge={(challengeId) => void handleOpenChallengeFromMyList(challengeId)}
+            onPlayHostSetupRun={(challengeId) => void launchCustomChallengeRun(challengeId, true)}
             onJoinByCode={handleJoinChallengeByCode}
             onCreateChallenge={handleCreateCustomChallenge}
             onRequireLogin={handleRequireLogin}

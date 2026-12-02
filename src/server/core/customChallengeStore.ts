@@ -4,6 +4,7 @@ import {
   CUSTOM_CHALLENGE_LIVE_HOST_TIMEOUT_MS,
   CUSTOM_CHALLENGE_RULES,
   buildCustomChallengeView,
+  evaluateCustomChallengeEditImpact,
   getCustomChallengeJoinedCount,
   getCustomChallengeRule,
   getCustomChallengeSequence,
@@ -142,6 +143,10 @@ export async function createCustomChallenge(params: {
   dayKey: string;
   mode: CustomChallengeMode;
   ruleId: CustomChallengeRuleId;
+  customTitle?: string | null | undefined;
+  customDescription?: string | null | undefined;
+  limitMs?: number | undefined;
+  sequence?: string[] | undefined;
   playerLimit: CustomChallengeLimit;
   durationMs: number | null;
   durationLabel?: string | undefined;
@@ -163,7 +168,15 @@ export async function createCustomChallenge(params: {
   }
 
   const rule = getCustomChallengeRule(params.ruleId);
-  const sequence = getCustomChallengeSequence(params.ruleId);
+  const defaultSequence = getCustomChallengeSequence(params.ruleId);
+  const sequence =
+    params.sequence && params.sequence.length > 0 ? [...params.sequence] : defaultSequence;
+  const limitMs =
+    typeof params.limitMs === 'number' && Number.isFinite(params.limitMs)
+      ? params.limitMs
+      : rule.limitMs;
+  const customSequenceOrLimit =
+    sequence.join('') !== defaultSequence.join('') || limitMs !== rule.limitMs;
   const id = createRandomId('cc');
   const joinCode = await generateUniqueJoinCode(id);
   const expiresAt = params.durationMs !== null ? nowMs + params.durationMs : null;
@@ -173,7 +186,7 @@ export async function createCustomChallenge(params: {
   let initialStatus: CustomChallenge['status'] = 'awaiting-host';
   const initialEntries: CustomChallengeEntry[] = [];
 
-  if (params.usePbGhost && !params.skipGhost) {
+  if (params.usePbGhost && !params.skipGhost && !customSequenceOrLimit) {
     const pb = await getUserRulePbGhost(params.host.userId, rule.canonicalRuleId);
     if (pb) {
       hostTimeMs = pb.timeMs;
@@ -218,8 +231,10 @@ export async function createCustomChallenge(params: {
     explainerClipId: rule.explainerClipId,
     ruleLabel: rule.label,
     ruleDescription: rule.description,
+    ...(params.customTitle ? { customTitle: params.customTitle } : {}),
+    ...(params.customDescription ? { customDescription: params.customDescription } : {}),
     sequence,
-    limitMs: rule.limitMs,
+    limitMs,
     clickOnly: rule.clickOnly,
     suddenDeath: rule.suddenDeath,
     blackoutImmediate: rule.blackoutImmediate,
@@ -453,6 +468,157 @@ export async function getCustomChallengeView(params: {
     remainingDailyQuota: quota,
     nowMs,
   });
+}
+
+export type EditCustomChallengeResult =
+  | {
+      ok: true;
+      challenge: CustomChallenge;
+      boardReset: boolean;
+      needsHostSetupRun: boolean;
+      reopened: boolean;
+    }
+  | {
+      ok: false;
+      status: 400 | 403 | 404 | 409;
+      error: string;
+      requiresConfirmReset?: boolean | undefined;
+      affectedPlayersCount?: number | undefined;
+    };
+
+/**
+ * Edits an existing custom challenge IN PLACE without changing its id, joinCode,
+ * Reddit postId/postUrl, or consuming any of the host's daily challenge quota.
+ */
+export async function editCustomChallenge(params: {
+  challengeId: string;
+  editorUserId: string;
+  customTitle?: string | null | undefined;
+  customDescription?: string | null | undefined;
+  mode: CustomChallengeMode;
+  ruleId: CustomChallengeRuleId;
+  limitMs: number;
+  sequence: string[];
+  playerLimit: CustomChallengeLimit;
+  durationMs: number | null;
+  durationLabel?: string | undefined;
+  updateDuration?: boolean | undefined;
+  approveJoiners: boolean;
+  taunts?: FriendTauntConfig | undefined;
+  confirmBoardReset?: boolean | undefined;
+  nowMs?: number | undefined;
+}): Promise<EditCustomChallengeResult> {
+  const challenge = await getCustomChallenge(params.challengeId);
+  if (!challenge) {
+    return { ok: false, status: 404, error: 'Challenge not found.' };
+  }
+  if (challenge.hostUserId !== params.editorUserId) {
+    return { ok: false, status: 403, error: 'Only the host can edit this challenge.' };
+  }
+
+  const nowMs = params.nowMs ?? Date.now();
+  const joinedCount = getCustomChallengeJoinedCount(challenge);
+  if (params.playerLimit !== null && params.playerLimit < joinedCount) {
+    return {
+      ok: false,
+      status: 400,
+      error: `Cannot lower max players to ${params.playerLimit} — ${joinedCount} ${joinedCount === 1 ? 'player has' : 'players have'} already joined.`,
+    };
+  }
+
+  const rule = getCustomChallengeRule(params.ruleId);
+  const nextSequence =
+    params.sequence.length > 0 ? [...params.sequence] : getCustomChallengeSequence(params.ruleId);
+  const impact = evaluateCustomChallengeEditImpact({
+    existing: challenge,
+    playedCount: challenge.entries.length,
+    next: {
+      mode: params.mode,
+      ruleId: rule.id,
+      limitMs: params.limitMs,
+      sequence: nextSequence,
+    },
+  });
+
+  if (impact.requiresBoardReset && !params.confirmBoardReset) {
+    const n = impact.playedCount;
+    return {
+      ok: false,
+      status: 409,
+      requiresConfirmReset: true,
+      affectedPlayersCount: n,
+      error: `This resets the board. ${n} ${n === 1 ? "player's time" : "players' times"} will be cleared.`,
+    };
+  }
+
+  // Apply text & metadata updates (keeping id, joinCode, postId, postUrl, quotaCounted untouched)
+  challenge.customTitle = params.customTitle ?? null;
+  challenge.customDescription = params.customDescription ?? null;
+  challenge.mode = params.mode;
+  challenge.ruleId = rule.id;
+  challenge.canonicalRuleId = rule.canonicalRuleId;
+  challenge.explainerClipId = rule.explainerClipId;
+  challenge.ruleLabel = rule.label;
+  challenge.ruleDescription = rule.description;
+  challenge.clickOnly = rule.clickOnly;
+  challenge.suddenDeath = rule.suddenDeath;
+  challenge.blackoutImmediate = rule.blackoutImmediate;
+  challenge.mirrored = rule.mirrored;
+  challenge.limitMs = params.limitMs;
+  challenge.sequence = nextSequence;
+  challenge.playerLimit = params.playerLimit;
+  challenge.approveJoiners = params.approveJoiners;
+  if (params.taunts !== undefined) {
+    challenge.taunts = params.taunts;
+  }
+
+  // Handle duration updates & reopening finished/expired challenges
+  const wasClosedOrExpired =
+    challenge.status === 'closed' || (challenge.expiresAt !== null && nowMs >= challenge.expiresAt);
+  let reopened = false;
+  if (params.updateDuration || wasClosedOrExpired) {
+    challenge.durationMs = params.durationMs;
+    if (params.durationLabel) {
+      challenge.durationLabel = params.durationLabel;
+    } else {
+      delete challenge.durationLabel;
+    }
+    challenge.expiresAt = params.durationMs !== null ? nowMs + params.durationMs : null;
+    if (wasClosedOrExpired && (challenge.expiresAt === null || challenge.expiresAt > nowMs)) {
+      challenge.status = 'open';
+      challenge.closedAt = null;
+      reopened = true;
+    }
+  }
+
+  // Fairness: reset standings when gameplay changed after players have played
+  if (impact.requiresBoardReset) {
+    challenge.entries = [];
+    challenge.hostTimeMs = null;
+    challenge.hostGhost = null;
+    challenge.rulesChangedResetAt = nowMs;
+  }
+
+  // Ghost mode with changed rule/sequence/time-limit requires a fresh host setup run
+  if (impact.needsHostSetupRun) {
+    challenge.hostTimeMs = null;
+    challenge.hostGhost = null;
+    if (challenge.status !== 'closed') {
+      challenge.status = 'awaiting-host';
+    }
+  }
+
+  challenge.editedAt = nowMs;
+  challenge.hostLastActiveAt = nowMs;
+
+  await saveCustomChallenge(challenge, nowMs);
+  return {
+    ok: true,
+    challenge,
+    boardReset: impact.requiresBoardReset,
+    needsHostSetupRun: impact.needsHostSetupRun,
+    reopened,
+  };
 }
 
 export async function closeCustomChallenge(params: {
@@ -1319,7 +1485,13 @@ export async function getMyChallenges(
       continue;
     }
 
-    if (challenge.status === 'awaiting-host' && challenge.hostTimeMs === null && challenge.entries.length === 0) {
+    if (
+      challenge.status === 'awaiting-host' &&
+      challenge.hostTimeMs === null &&
+      challenge.entries.length === 0 &&
+      !challenge.editedAt &&
+      !challenge.quotaCounted
+    ) {
       continue;
     }
 
@@ -1376,6 +1548,9 @@ export async function getMyChallenges(
       postId: challenge.postId ?? null,
       postUrl: challenge.postUrl ?? null,
       createdAt: challenge.createdAt,
+      editedAt: challenge.editedAt ?? null,
+      rulesChangedResetAt: challenge.rulesChangedResetAt ?? null,
+      customDescription: challenge.customDescription ?? null,
       expiresAt: challenge.expiresAt,
       closedAt: challenge.closedAt ?? (view.isExpired ? challenge.expiresAt : null),
       timeLeftLabel: view.timeLeftLabel,

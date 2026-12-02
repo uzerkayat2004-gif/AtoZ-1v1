@@ -7,6 +7,7 @@ import {
   Ghost,
   Home,
   Lock,
+  Pencil,
   Play,
   Radio,
   RefreshCw,
@@ -32,6 +33,10 @@ import { soundEngine } from '../engine/soundEngine';
 import { formatLimitSeconds, formatMs } from '../engine/typingEngine';
 import { AvatarCircle } from './AvatarBadge';
 import { CountryFlag } from './CountryFlag';
+import {
+  CreateChallengeForm,
+  type EditCustomChallengeSubmitParams,
+} from './CreateCustomChallengeModal';
 import { ResultImageActions } from './ResultImageActions';
 import { TopAudioControls } from './TopAudioControls';
 
@@ -75,6 +80,9 @@ export function CustomChallengeViewPanel({
   const { challenge } = view;
   const [busy, setBusy] = useState(false);
   const [publishing, setPublishing] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [editSaving, setEditSaving] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [resultsHighlighted, setResultsHighlighted] = useState(initialFocusResults);
   const [trashMuted, setTrashMuted] = useState(() => soundEngine.getTrashTalkMuted());
@@ -334,6 +342,36 @@ export function CustomChallengeViewPanel({
     }
   };
 
+  const handleSaveChallengeEdit = async (params: EditCustomChallengeSubmitParams) => {
+    setEditSaving(true);
+    setEditError(null);
+    try {
+      const res = await apiClient.editCustomChallenge(params);
+      onUpdateView(res.view);
+      setEditing(false);
+      if (res.needsHostSetupRun) {
+        showToast({
+          appearance: 'success',
+          text: 'Rules updated! Play a new setup run to record your matching ghost.',
+        });
+        onPlayRun(res.challengeId, true);
+      } else if (res.boardReset) {
+        showToast({
+          appearance: 'success',
+          text: 'Challenge updated · Rules changed, board reset.',
+        });
+      } else if (res.reopened) {
+        showToast({ appearance: 'success', text: 'Challenge reopened and saved!' });
+      } else {
+        showToast({ appearance: 'success', text: 'Challenge updated!' });
+      }
+    } catch (err) {
+      setEditError(err instanceof Error ? err.message : 'Unable to save edits.');
+    } finally {
+      setEditSaving(false);
+    }
+  };
+
   const handleCloseChallenge = async () => {
     setBusy(true);
     try {
@@ -387,6 +425,77 @@ export function CustomChallengeViewPanel({
     : view.isFull && !view.viewerIsHost && view.viewerJoinStatus !== 'approved'
       ? 'This challenge is full.'
       : 'This challenge is closed.';
+
+  if (editing && view.viewerIsHost) {
+    return (
+      <div
+        className="mx-auto flex w-full max-w-2xl flex-col gap-4 p-3 pb-10 sm:p-5"
+        data-testid="custom-challenge-edit-screen"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setEditing(false);
+                setEditError(null);
+              }}
+              className="btn btn-ghost btn-sm px-2 text-xs"
+              data-testid="custom-edit-back-btn"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              Back to Challenge
+            </button>
+            <button
+              type="button"
+              onClick={onHome ?? onBack}
+              className="btn btn-ghost btn-sm px-2 text-xs"
+              aria-label="Home"
+              data-testid="nav-home-btn"
+            >
+              <Home className="h-3.5 w-3.5" />
+              Home
+            </button>
+          </div>
+          <TopAudioControls
+            musicEnabled={musicEnabled}
+            onToggleMusic={onToggleMusic}
+            soundMuted={soundMuted}
+            onToggleSound={onToggleSound}
+            compact
+          />
+        </div>
+
+        <div className="space-y-1">
+          <div className="inline-flex items-center gap-1.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-accent">
+            <Pencil className="h-3.5 w-3.5" />
+            Edit Challenge · Code {joinCode}
+          </div>
+          <h1 className="text-xl font-extrabold tracking-tight text-ink sm:text-2xl">
+            {view.title}
+          </h1>
+          <p className="text-xs font-medium text-ink-2">
+            Your link, 6-letter code and challenge post stay the same. Editing does not count
+            against your 3 challenges per day.
+          </p>
+        </div>
+
+        <CreateChallengeForm
+          key={`${challenge.id}-${challenge.editedAt ?? 0}`}
+          remainingQuota={view.remainingDailyQuota}
+          creating={editSaving}
+          error={editError}
+          editingView={view}
+          onCreateAndPlay={() => undefined}
+          onSaveEdit={handleSaveChallengeEdit}
+          onCancelEdit={() => {
+            setEditing(false);
+            setEditError(null);
+          }}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="mx-auto flex w-full max-w-2xl flex-col gap-4 p-3 sm:p-5" data-testid="custom-challenge-screen">
@@ -496,10 +605,32 @@ export function CustomChallengeViewPanel({
             </span>
           </div>
 
-          <h1 className="text-xl font-extrabold text-ink sm:text-2xl">{view.title}</h1>
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h1 className="text-xl font-extrabold text-ink sm:text-2xl" data-testid="custom-challenge-title">
+              {view.title}
+            </h1>
+            {challenge.editedAt && (
+              <span
+                className="rounded-full bg-black/5 px-2 py-0.5 font-mono text-[10px] font-bold text-ink-3 dark:bg-white/8"
+                data-testid="challenge-edited-label"
+              >
+                Edited · {formatLocalTimeWithZone(challenge.editedAt)}
+              </span>
+            )}
+          </div>
           <p className="text-xs font-medium text-ink-2">
+            {challenge.customDescription ? `${challenge.customDescription} · ` : ''}
             {challenge.ruleDescription} · {formatLimitSeconds(challenge.limitMs)} limit
           </p>
+
+          {challenge.rulesChangedResetAt && (
+            <div
+              className="rounded-xl border border-amber-400/40 bg-amber-500/12 px-3 py-2 text-xs font-extrabold text-amber-800 dark:text-amber-200"
+              data-testid="challenge-board-reset-badge"
+            >
+              Rules changed · board reset
+            </div>
+          )}
 
           {view.hostAbsentFallbackTriggered && (
             <div className="rounded-xl border border-amber-400/35 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-700 dark:text-amber-300">
@@ -636,9 +767,9 @@ export function CustomChallengeViewPanel({
                   <button
                     type="button"
                     onClick={() => onPlayRun(challenge.id, true)}
-                    className="btn btn-primary flex-1"
+                    className="btn btn-primary min-w-[168px] flex-1 whitespace-nowrap"
                   >
-                    <Play className="h-4 w-4 fill-current" />
+                    <Play className="h-4 w-4 shrink-0 fill-current" />
                     Set Your Time First
                   </button>
                 )}
@@ -647,10 +778,10 @@ export function CustomChallengeViewPanel({
                     type="button"
                     disabled={busy}
                     onClick={() => void handleStartLive()}
-                    className="btn btn-primary flex-1"
+                    className="btn btn-primary min-w-[168px] flex-1 whitespace-nowrap"
                     data-testid="custom-host-start-live-btn"
                   >
-                    <Play className="h-4 w-4 fill-current" />
+                    <Play className="h-4 w-4 shrink-0 fill-current" />
                     Start Live Race
                   </button>
                 )}
@@ -665,6 +796,18 @@ export function CustomChallengeViewPanel({
                     {publishing ? 'Publishing...' : 'Post Challenge to Subreddit'}
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditError(null);
+                    setEditing(true);
+                  }}
+                  className="btn btn-secondary"
+                  data-testid="custom-edit-btn"
+                >
+                  <Pencil className="h-4 w-4" />
+                  Edit
+                </button>
                 <button
                   type="button"
                   disabled={publishing}
