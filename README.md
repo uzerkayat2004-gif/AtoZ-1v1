@@ -133,7 +133,7 @@ npm run dev
 
 ## Project Timeline
 
-All commits in the repository git history fall within the hackathon window (Nov 11 – Dec 2, 2026), with no pre-existing commits prior to Nov 11:
+The hackathon submission period runs from **Nov 11, 2026 (12:00 PM PT)** to **Dec 8, 2026 (6:00 PM PT)**. This repository's git history starts on **Nov 29, 2026**, and every commit so far (Nov 29 – Dec 2, 2026) falls inside that period:
 
 - **Nov 29, 2026 (`0b592a1` -> `264949d`):** Core typing engine, Devvit Web 0.15 architecture, Redis leaderboards, live matchmaking, Smart Bot, Daylight/Carbon UI, and initial test suite.
 - **Nov 30, 2026 (`7c68177` -> `635c07e`):** Daily Cup tournament & match replays, Wordle comments & `!challenge` picks, Daily Twist + Boss, Daily Troll (The Gremlin), procedural SFX/music, and voiced cast sprites (`v0.0.10`–`v0.0.14`).
