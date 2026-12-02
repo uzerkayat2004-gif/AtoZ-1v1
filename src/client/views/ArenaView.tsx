@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   Check,
   Flame,
+  Home,
   Moon,
   Play,
   RotateCcw,
@@ -115,6 +116,9 @@ export type CustomChallengeStartPayload = {
 export type CustomChallengeFinishPayload = {
   accepted: boolean;
   isHostSetup: boolean;
+  isHostReplay?: boolean | undefined;
+  hostReclaimedCrown?: boolean | undefined;
+  tookLead?: boolean | undefined;
   timeMs: number | null;
   completed: boolean;
   passed: boolean;
@@ -255,6 +259,7 @@ type ArenaViewProps = {
     taunts?: FriendTauntConfig | undefined;
   }) => void;
   onExitArena: () => void;
+  onGoHome?: (() => void) | undefined;
 };
 
 type RoundRunnerProps = ArenaViewProps & {
@@ -320,6 +325,7 @@ function ArenaRoundRunner({
   onCustomComplete,
   onFriendGhostComplete,
   onExitArena,
+  onGoHome,
 }: RoundRunnerProps) {
   const cupRoundSpec = useMemo(() => {
     if (session.kind !== 'cup-match') return null;
@@ -2225,14 +2231,43 @@ function ArenaRoundRunner({
       }`}
     >
       <header className="mx-auto flex w-full max-w-5xl items-center justify-between gap-2">
-        <button
-          type="button"
-          onClick={() => void handleLeaveClick()}
-          className="btn btn-ghost btn-sm px-2 text-xs"
-        >
-          <ArrowLeft className="h-4 w-4" />
-          Leave
-        </button>
+        {typingState.phase === 'ready' && !isReadyCheck ? (
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => void handleLeaveClick()}
+              className="btn btn-ghost btn-sm px-2 text-xs"
+              aria-label="Back"
+              data-testid="nav-back-btn"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              Back
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.stopActiveVoice();
+                (onGoHome ?? onExitArena)();
+              }}
+              className="btn btn-ghost btn-sm px-2 text-xs"
+              aria-label="Home"
+              data-testid="nav-home-btn"
+            >
+              <Home className="h-3.5 w-3.5" />
+              Home
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => void handleLeaveClick()}
+            className="btn btn-ghost btn-sm px-2 text-xs"
+            data-testid="arena-leave-btn"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            Leave
+          </button>
+        )}
 
         <div className="min-w-0 text-center">
           <div className="truncate font-mono text-xs font-extrabold uppercase tracking-wider text-accent">

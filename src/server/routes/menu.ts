@@ -1,12 +1,29 @@
 import { Hono } from 'hono';
+import { context, reddit } from '@devvit/web/server';
 import type { UiResponse } from '@devvit/web/shared';
 import { formatMs } from '../../shared/typingEngine';
 import { listPendingFlaggedRuns } from '../core/redisStore';
 
 export const menu = new Hono();
 
+async function isCurrentUserModerator(): Promise<boolean> {
+  const sub = context.subredditName?.trim();
+  if (!sub) return true;
+  try {
+    const user = await reddit.getCurrentUser();
+    if (!user) return false;
+    const perms = await user.getModPermissionsForSubreddit(sub);
+    return Array.isArray(perms) && perms.length > 0;
+  } catch {
+    return false;
+  }
+}
+
 menu.post('/flagged-runs', async (c) => {
   try {
+    if (!(await isCurrentUserModerator())) {
+      return c.json<UiResponse>({ showToast: 'Moderator permissions required.' }, 403);
+    }
     const pending = await listPendingFlaggedRuns();
     if (pending.length === 0) {
       return c.json<UiResponse>(

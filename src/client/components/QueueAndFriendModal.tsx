@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { connectRealtime, showToast } from '@devvit/web/client';
 import { buildFriendRoomSharePayload } from '../../shared/shareLinks';
-import { Check, Copy, Link2, Loader2, Play, Swords, Users, X } from 'lucide-react';
+import { ArrowLeft, Check, Copy, Home, Link2, Loader2, Play, Swords, Users, X } from 'lucide-react';
 import { formatLocalAndUtcTime } from '../../shared/calendar';
 import {
   FRIEND_ROOM_CONFIG,
@@ -32,6 +32,7 @@ type QueueOverlayProps = {
   challengeName: string;
   onMatched: (match: MatchState) => void;
   onCancel: () => void;
+  onHome?: (() => void) | undefined;
 };
 
 function QueueSearchDialog({
@@ -40,12 +41,14 @@ function QueueSearchDialog({
   challengeName,
   onMatched,
   onCancel,
+  onHome,
 }: {
   queue: QueueType;
   userId: string;
   challengeName: string;
   onMatched: (match: MatchState) => void;
   onCancel: () => void;
+  onHome?: (() => void) | undefined;
 }) {
   const [waitedMs, setWaitedMs] = useState(0);
   const [botOfferAvailable, setBotOfferAvailable] = useState(false);
@@ -141,6 +144,34 @@ function QueueSearchDialog({
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
       <div className="glass-bezel w-full max-w-sm">
         <div className="glass-chamber space-y-5 p-6 text-center">
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                void apiClient.leaveQueue().catch(() => undefined);
+                onCancel();
+              }}
+              className="btn btn-ghost btn-sm px-2 text-xs"
+              aria-label="Back"
+              data-testid="nav-back-btn"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              Back
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void apiClient.leaveQueue().catch(() => undefined);
+                (onHome ?? onCancel)();
+              }}
+              className="btn btn-ghost btn-sm px-2 text-xs"
+              aria-label="Home"
+              data-testid="nav-home-btn"
+            >
+              <Home className="h-3.5 w-3.5" />
+              Home
+            </button>
+          </div>
           <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-accent/15 text-accent">
             <Loader2 className={`h-6 w-6 ${botOfferAvailable ? '' : 'animate-spin'}`} />
           </div>
@@ -209,6 +240,7 @@ export function QueueOverlay({
   challengeName,
   onMatched,
   onCancel,
+  onHome,
 }: QueueOverlayProps) {
   if (!queue) return null;
   return (
@@ -219,6 +251,7 @@ export function QueueOverlay({
       challengeName={challengeName}
       onMatched={onMatched}
       onCancel={onCancel}
+      onHome={onHome}
     />
   );
 }
@@ -232,6 +265,7 @@ type FriendDuelModalProps = {
   onMatched: (match: MatchState) => void;
   onRecordGhostForRoom?: ((room: FriendRoom) => void) | undefined;
   onClose: () => void;
+  onHome?: (() => void) | undefined;
 };
 
 function FriendDuelDialogBody({
@@ -242,6 +276,7 @@ function FriendDuelDialogBody({
   onMatched,
   onRecordGhostForRoom,
   onClose,
+  onHome,
 }: {
   userId: string;
   initialJoinCode?: string | undefined;
@@ -250,6 +285,7 @@ function FriendDuelDialogBody({
   onMatched: (match: MatchState) => void;
   onRecordGhostForRoom?: ((room: FriendRoom) => void) | undefined;
   onClose: () => void;
+  onHome?: (() => void) | undefined;
 }) {
   const [tab, setTab] = useState<'create' | 'join'>(initialJoinCode ? 'join' : 'create');
   const [sequenceMode, setSequenceMode] = useState<SequenceMode>('classic');
@@ -353,18 +389,41 @@ function FriendDuelDialogBody({
     >
       <div className="glass-bezel max-h-[92dvh] w-full max-w-md overflow-y-auto overflow-x-hidden">
         <div className="glass-chamber space-y-3 p-4 sm:p-5">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Users className="h-4 w-4 text-accent" />
-              <h2 className="text-lg font-extrabold text-ink">Invite a Friend</h2>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={onClose}
+                className="btn btn-ghost btn-sm px-2 text-xs"
+                aria-label="Back"
+                data-testid="nav-back-btn"
+              >
+                <ArrowLeft className="h-4 w-4" />
+                Back
+              </button>
+              <button
+                type="button"
+                onClick={onHome ?? onClose}
+                className="btn btn-ghost btn-sm px-2 text-xs"
+                aria-label="Home"
+                data-testid="nav-home-btn"
+              >
+                <Home className="h-3.5 w-3.5" />
+                Home
+              </button>
             </div>
             <button
               type="button"
               onClick={onClose}
               className="btn btn-ghost btn-sm px-2"
+              aria-label="Close"
             >
               <X className="h-4 w-4" />
             </button>
+          </div>
+          <div className="flex items-center gap-2">
+            <Users className="h-4 w-4 text-accent" />
+            <h2 className="text-lg font-extrabold text-ink">Invite a Friend</h2>
           </div>
 
           <div className="grid grid-cols-2 gap-1 rounded-xl border border-line bg-black/5 p-1 dark:bg-black/25">
@@ -584,6 +643,7 @@ export function FriendDuelModal({
   onMatched,
   onRecordGhostForRoom,
   onClose,
+  onHome,
 }: FriendDuelModalProps) {
   if (!open) return null;
   return (
@@ -596,6 +656,7 @@ export function FriendDuelModal({
       onMatched={onMatched}
       onRecordGhostForRoom={onRecordGhostForRoom}
       onClose={onClose}
+      onHome={onHome}
     />
   );
 }

@@ -13,12 +13,14 @@ import {
 } from '../../shared/communityChallenge';
 import { BOARD_CONFIG } from '../../shared/config';
 import { canReceiveCupChampionRewards } from '../../shared/cup';
+import { formatChallengeGapSeconds } from '../../shared/customChallenge';
 import { formatRankedUserFlair } from '../../shared/elo';
 import { ALPHABET } from '../../shared/sequences';
 import { buildRedditPostPermalink } from '../../shared/shareLinks';
 import { getTwistForDay } from '../../shared/twists';
+import { formatMs } from '../../shared/typingEngine';
 import type { KeyLogEntry } from '../../shared/types';
-import { REDIS_KEYS, fetchBoard, getOrCreateProfile, getProfile } from './redisStore';
+import { REDIS_KEYS, fetchBoard, getOrCreateProfile, getProfile, tryAcquireAtomicLock } from './redisStore';
 
 export type ResolvedRedditPlayer = {
   userId: string;
@@ -406,6 +408,88 @@ export async function updatePinnedResultsComment(params: {
   } catch (err) {
     console.warn(`[pinned] Failed to update pinned results comment ${commentId}:`, err);
     return false;
+  }
+}
+
+export type AppCommentExecutor = (opts: {
+  id: `t3_${string}`;
+  text: string;
+  runAs: 'APP';
+}) => Promise<{ id: string }>;
+
+/**
+ * Posts at most ONE official APP comment per lead change mentioning u/<host>
+ * when a human challenger takes #1 in a challenge.
+ * Respects host opt-out (`challengeLeadAlerts === false`) and skips bots.
+ */
+export async function submitCustomChallengeLeadAlertComment(params: {
+  challengeId: string;
+  postId: string | null | undefined;
+  hostUserId: string;
+  hostUsername: string;
+  challengerUserId: string;
+  challengerUsername: string;
+  ruleLabel: string;
+  challengerTimeMs: number;
+  hostTimeMs: number | null;
+  leaderChangedAt: number;
+  executor?: AppCommentExecutor | undefined;
+}): Promise<{ posted: boolean; reason?: string; commentId?: string }> {
+  if (!params.postId) {
+    return { posted: false, reason: 'no_post' };
+  }
+  const t3PostId = params.postId.startsWith('t3_') ? params.postId : `t3_${params.postId}`;
+  if (!isT3(t3PostId)) {
+    return { posted: false, reason: 'invalid_post_id' };
+  }
+  if (
+    !params.challengerUserId ||
+    params.challengerUserId === params.hostUserId ||
+    params.challengerUserId.startsWith('bot_') ||
+    params.challengerUsername.toLowerCase().endsWith('_bot')
+  ) {
+    return { posted: false, reason: 'skipped_bot_or_host' };
+  }
+
+  const hostProfile = await getProfile(params.hostUserId);
+  if (hostProfile && hostProfile.challengeLeadAlerts === false) {
+    return { posted: false, reason: 'opted_out' };
+  }
+
+  const lockKey = REDIS_KEYS.customLeadAlertLock(params.challengeId, params.leaderChangedAt);
+  const acquired = await tryAcquireAtomicLock(lockKey, 7 * 86_400);
+  if (!acquired) {
+    return { posted: false, reason: 'already_alerted_this_lead' };
+  }
+
+  const cleanHost = params.hostUsername.replace(/[^\w-]/g, '').slice(0, 30) || 'host';
+  const cleanChallenger =
+    params.challengerUsername.replace(/[^\w-]/g, '').slice(0, 30) || 'challenger';
+  const challengerTimeStr = formatMs(params.challengerTimeMs);
+  const text =
+    params.hostTimeMs !== null && params.challengerTimeMs < params.hostTimeMs
+      ? `👑 u/${cleanHost} — u/${cleanChallenger} just beat your ${params.ruleLabel} challenge by ${formatChallengeGapSeconds(params.hostTimeMs - params.challengerTimeMs)} (${challengerTimeStr} vs ${formatMs(params.hostTimeMs)}) and took #1!`
+      : `👑 u/${cleanHost} — u/${cleanChallenger} just took #1 in your ${params.ruleLabel} challenge (${challengerTimeStr})!`;
+
+  const exec: AppCommentExecutor =
+    params.executor ??
+    ((opts) =>
+      reddit.submitComment({
+        id: opts.id,
+        text: opts.text,
+        runAs: 'APP',
+      }));
+
+  try {
+    const created = await exec({
+      id: t3PostId,
+      text,
+      runAs: 'APP',
+    });
+    return { posted: true, commentId: created.id };
+  } catch (err) {
+    console.warn(`[customChallenge] Failed to post lead alert on ${t3PostId}:`, err);
+    return { posted: false, reason: 'reddit_error' };
   }
 }
 

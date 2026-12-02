@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Flag, Moon, Play, Sun, Volume2, VolumeX, X } from 'lucide-react';
+import { ArrowLeft, Flag, Home, Moon, Play, Sun, Volume2, VolumeX, X } from 'lucide-react';
 import { APP_VERSION } from '../../shared/config';
 import { getCountryByCode } from '../../shared/countries';
 import type {
@@ -14,6 +14,7 @@ import { CountryFlag } from './CountryFlag';
 type SettingsModalProps = {
   open: boolean;
   onClose: () => void;
+  onHome?: (() => void) | undefined;
   theme: ThemeMode;
   onToggleTheme: () => void;
   audioProfile: AudioProfile;
@@ -23,6 +24,7 @@ type SettingsModalProps = {
   profile: PlayerProfile | null;
   onOpenCountryPicker: () => void;
   onToggleShowRankFlair?: ((next: boolean) => void) | undefined;
+  onToggleChallengeLeadAlerts?: ((next: boolean) => void) | undefined;
 };
 
 const AUDIO_OPTIONS: Array<{ value: AudioProfile; label: string }> = [
@@ -90,6 +92,7 @@ function VolumeRow({
 export function SettingsModal({
   open,
   onClose,
+  onHome,
   theme,
   onToggleTheme,
   audioProfile,
@@ -99,6 +102,7 @@ export function SettingsModal({
   profile,
   onOpenCountryPicker,
   onToggleShowRankFlair,
+  onToggleChallengeLeadAlerts,
 }: SettingsModalProps) {
   const [testingVoice, setTestingVoice] = useState(false);
   const [testResult, setTestResult] = useState<string | null>(null);
@@ -131,8 +135,30 @@ export function SettingsModal({
     >
       <div className="glass-bezel max-h-[90dvh] w-full max-w-md overflow-y-auto">
         <div className="glass-chamber space-y-3.5 p-4 sm:p-5">
-          <div className="flex items-center justify-between">
-            <h2 className="text-lg font-extrabold text-ink">Settings</h2>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={onClose}
+                className="btn btn-ghost btn-sm px-2 text-xs"
+                aria-label="Back"
+                data-testid="nav-back-btn"
+              >
+                <ArrowLeft className="h-4 w-4" />
+                Back
+              </button>
+              <button
+                type="button"
+                onClick={onHome ?? onClose}
+                className="btn btn-ghost btn-sm px-2 text-xs"
+                aria-label="Home"
+                data-testid="nav-home-btn"
+              >
+                <Home className="h-3.5 w-3.5" />
+                Home
+              </button>
+            </div>
+            <h2 className="text-base font-extrabold text-ink">Settings</h2>
             <button
               type="button"
               onClick={onClose}
@@ -357,6 +383,18 @@ export function SettingsModal({
                   checked={profile.showRankFlair !== false}
                   onChange={(v) => onToggleShowRankFlair(v)}
                 />
+              )}
+              {profile && onToggleChallengeLeadAlerts && (
+                <div className="space-y-0.5 rounded-xl bg-black/3 px-1 py-0.5 dark:bg-white/4">
+                  <CreamySwitch
+                    label="Challenge lead alerts"
+                    checked={profile.challengeLeadAlerts !== false}
+                    onChange={(v) => onToggleChallengeLeadAlerts(v)}
+                  />
+                  <p className="px-2 pb-1 text-[11px] font-medium text-ink-3">
+                    Mention me in a comment when someone takes #1 on my challenge.
+                  </p>
+                </div>
               )}
             </div>
           </div>

@@ -1,6 +1,6 @@
 import { realtime, redis } from '@devvit/web/server';
 import { generateSmartBotRoundSchedule } from '../../shared/bots';
-import { getUtcMonthKey, getYesterdayDayKey } from '../../shared/calendar';
+import { getUtcDayKey, getUtcMonthKey, getYesterdayDayKey } from '../../shared/calendar';
 import {
   ELO_CONFIG,
   GAME_CONFIG,
@@ -539,7 +539,7 @@ async function applyMatchCompletionRewards(
         isBot: hasBot,
       });
 
-      const matchesAfter = matchesBefore + 1;
+      const matchesAfter = calc.botCutoffZero ? matchesBefore : matchesBefore + 1;
       const placedBefore = isPlaced(matchesBefore);
       const placedAfter = isPlaced(matchesAfter);
       const tierBefore = getTierInfo(prof.rating).tier.name;
@@ -547,21 +547,24 @@ async function applyMatchCompletionRewards(
       const idxBefore = getTierOrderIndex(tierBefore);
       const idxAfter = getTierOrderIndex(tierAfter);
 
-      const promoted = placedAfter && (!placedBefore || idxAfter > idxBefore);
-      const demoted = placedBefore && placedAfter && idxAfter < idxBefore;
+      const promoted = !calc.botCutoffZero && placedAfter && (!placedBefore || idxAfter > idxBefore);
+      const demoted = !calc.botCutoffZero && placedBefore && placedAfter && idxAfter < idxBefore;
 
-      await updateRankedRatingAndRecord(
-        p.userId,
-        calc.afterElo,
-        won,
-        calc.newWinStreak,
-        nowMs
-      );
+      // 1500+ Ranked bot fallback is unranked practice: do not mutate Elo, W/L, win streak, or decay timer
+      if (!calc.botCutoffZero) {
+        await updateRankedRatingAndRecord(
+          p.userId,
+          calc.afterElo,
+          won,
+          calc.newWinStreak,
+          nowMs
+        );
+      }
       const bestRoundMs = match.roundHistory
         .map((r) => r.players[p.userId]?.validTimeMs ?? null)
         .filter((t): t is number => t !== null && t > 0)
         .sort((a, b) => a - b)[0] ?? null;
-      if (bestRoundMs !== null) {
+      if (bestRoundMs !== null && !calc.botCutoffZero) {
         await recordProfileModePb({
           userId: p.userId,
           key: '1v1:ranked',
@@ -573,7 +576,7 @@ async function applyMatchCompletionRewards(
       await appendProfileRecentMatch(p.userId, {
         id: match.matchId,
         mode: 'ranked',
-        ruleName: 'Ranked 1v1',
+        ruleName: calc.botCutoffZero ? 'Ranked 1v1 (Unranked vs Bot)' : 'Ranked 1v1',
         result: won ? 'win' : 'loss',
         timeMs: bestRoundMs,
         opponent: oppParticipant?.username ?? 'Opponent',
@@ -581,7 +584,9 @@ async function applyMatchCompletionRewards(
         dayKey: match.dayKey,
         atMs: nowMs,
       });
-      await syncUserRankedAndCupFlair(p.userId).catch(() => false);
+      if (!calc.botCutoffZero) {
+        await syncUserRankedAndCupFlair(p.userId).catch(() => false);
+      }
 
       eloChanges[p.userId] = {
         before: prof.rating,
@@ -817,8 +822,14 @@ export function sanitizeMatchForClient(match: MatchState): MatchState {
   };
 }
 
-export async function fetchSyncedMatchState(matchId: string): Promise<MatchState | null> {
+export async function fetchSyncedMatchState(
+  matchId: string,
+  viewerUserId?: string | undefined
+): Promise<MatchState | null> {
   const out = await mutateMatchAtomic(matchId, (current, nowMs) => {
+    if (viewerUserId && !current.playerIds.includes(viewerUserId)) {
+      return null;
+    }
     const res = advanceClockOnMatch(current, nowMs);
     return {
       match: res.next,
@@ -838,7 +849,13 @@ export async function relayMatchProgress(
   const index = Math.max(0, Math.floor(rawIndex));
   const out = await mutateMatchAtomic(matchId, (current, nowMs) => {
     if (!current.playerIds.includes(userId)) return null;
-    const clamped = Math.min(current.letterCount, index);
+    if (current.status !== 'racing' || current.roundStartAt <= 0 || nowMs < current.roundStartAt) {
+      return null;
+    }
+    // Cap live progress cursor to feasible human pace so /match/progress cannot spoof timeout wins
+    const elapsedMs = Math.max(0, nowMs - current.roundStartAt);
+    const maxPlausibleIndex = Math.min(current.letterCount, Math.floor(elapsedMs / 40) + 1);
+    const clamped = Math.min(maxPlausibleIndex, index);
     const prevIdx = current.lastProgressIndex[userId] ?? 0;
     const updated: InternalMatchState = {
       ...current,
@@ -895,19 +912,41 @@ export async function submitMatchRoundFinish(params: {
   keyLog: KeyLogEntry[];
   falseStarted: boolean;
   timedOut: boolean;
+  practiceGuideUsed?: boolean | undefined;
 }): Promise<{ ok: true; match: MatchState } | { ok: false; error: string }> {
+  if (params.practiceGuideUsed) {
+    return { ok: false, error: 'Keyboard guide is disabled in 1v1 matches.' };
+  }
   const rawMatch = await redis.get(REDIS_KEYS.match(params.matchId));
   if (!rawMatch) {
     return { ok: false, error: 'Match not found.' };
   }
-  const peek = JSON.parse(rawMatch) as MatchState;
+  let peek: MatchState;
+  try {
+    peek = JSON.parse(rawMatch) as MatchState;
+  } catch {
+    return { ok: false, error: 'Match data unavailable.' };
+  }
   const nowMs = Date.now();
 
   if (!peek.playerIds.includes(params.userId)) {
     return { ok: false, error: 'You are not a participant in this match.' };
   }
+  if (
+    (peek.status !== 'racing' && peek.status !== 'countdown') ||
+    peek.roundStartAt <= 0 ||
+    nowMs < peek.roundStartAt - 300
+  ) {
+    return { ok: false, error: 'Round has not started yet.' };
+  }
+  if (params.round !== peek.currentRound) {
+    return { ok: false, error: 'Round mismatch.' };
+  }
 
-  const allowIncomplete = params.timedOut || nowMs >= peek.roundStartAt + peek.roundLimitMs;
+  const allowIncomplete =
+    params.timedOut ||
+    Boolean(peek.suddenDeath) ||
+    nowMs >= peek.roundStartAt + peek.roundLimitMs;
   const validation = validateKeyLog({
     keyLog: params.keyLog,
     expectedLength: peek.letterCount,
@@ -915,35 +954,24 @@ export async function submitMatchRoundFinish(params: {
     serverNowMs: nowMs,
     falseStarted: params.falseStarted,
     allowIncomplete,
+    maxWallClockLagMs: 12_000,
+    maxKeyTimestampMs: peek.roundLimitMs + 2_000,
   });
 
   if (!validation.valid) {
     return { ok: false, error: `Rejected keyLog: ${validation.reason}` };
   }
 
-  if (
-    validation.completed &&
-    validation.timeMs !== null &&
-    !validation.flaggedUnverified &&
-    peek.ruleId
-  ) {
-    const player = peek.players.find((p) => p.userId === params.userId);
-    const offsetsMs = extractOffsetsFromKeyLog(params.keyLog);
-    if (player && offsetsMs.length > 0) {
-      void saveUserRulePbGhostIfFaster({
-        userId: player.userId,
-        username: player.username,
-        snoovatarUrl: player.snoovatarUrl,
-        ruleId: peek.ruleId,
-        timeMs: validation.timeMs,
-        offsetsMs,
-        nowMs,
-      }).catch(() => undefined);
-    }
-  }
+  const suddenDeathFailed = Boolean(peek.suddenDeath && validation.mistakesInLog > 0);
+  let recordedNewSubmission = false;
 
   const out = await mutateMatchAtomic(params.matchId, (current, atomicNow) => {
-    if (current.status === 'finished') {
+    if (
+      current.status === 'finished' ||
+      current.status === 'cancelled' ||
+      current.status === 'ready-check' ||
+      current.roundStartAt <= 0
+    ) {
       return { match: current, events: [], applyEndRewards: false };
     }
     if (params.round !== current.currentRound) {
@@ -953,7 +981,11 @@ export async function submitMatchRoundFinish(params: {
       return { match: current, events: [], applyEndRewards: false };
     }
 
+    recordedNewSubmission = true;
+    // Flagged (< 2.6s equivalent) or Sudden Death mistake runs cannot win the round or earn Elo
     const finishedWithinLimit =
+      !suddenDeathFailed &&
+      !validation.flaggedUnverified &&
       validation.completed &&
       validation.timeMs !== null &&
       validation.timeMs <= current.roundLimitMs;
@@ -993,6 +1025,53 @@ export async function submitMatchRoundFinish(params: {
     return { ok: false, error: 'Unable to record round finish.' };
   }
 
+  if (recordedNewSubmission && validation.flaggedUnverified && validation.timeMs !== null) {
+    const player = out.match.players.find((p) => p.userId === params.userId);
+    if (player && !player.isBot) {
+      await recordFlaggedRun({
+        id: createRandomId('flag'),
+        userId: player.userId,
+        username: player.username,
+        dayKey: out.match.dayKey,
+        mode: out.match.mode === 'ranked' ? 'ranked' : 'duel-daily',
+        timeMs: validation.timeMs,
+        equivalent26Ms: validation.equivalent26Ms ?? validation.timeMs,
+        letterCount: out.match.letterCount,
+        scoreValue: validation.timeMs,
+        boardKey:
+          out.match.mode === 'ranked'
+            ? REDIS_KEYS.rankWorld
+            : REDIS_KEYS.lbDuel(out.match.dayKey),
+        matchId: out.match.matchId,
+        createdAt: nowMs,
+        status: 'pending',
+      }).catch(() => undefined);
+    }
+  }
+
+  if (
+    recordedNewSubmission &&
+    !suddenDeathFailed &&
+    validation.completed &&
+    validation.timeMs !== null &&
+    !validation.flaggedUnverified &&
+    out.match.ruleId
+  ) {
+    const player = out.match.players.find((p) => p.userId === params.userId);
+    const offsetsMs = extractOffsetsFromKeyLog(params.keyLog);
+    if (player && !player.isBot && offsetsMs.length > 0) {
+      void saveUserRulePbGhostIfFaster({
+        userId: player.userId,
+        username: player.username,
+        snoovatarUrl: player.snoovatarUrl,
+        ruleId: out.match.ruleId,
+        timeMs: validation.timeMs,
+        offsetsMs,
+        nowMs,
+      }).catch(() => undefined);
+    }
+  }
+
   return { ok: true, match: sanitizeMatchForClient(out.match) };
 }
 
@@ -1001,6 +1080,9 @@ export async function forfeitActiveMatch(
   userId: string
 ): Promise<MatchState | null> {
   const out = await mutateMatchAtomic(matchId, (current, nowMs) => {
+    if (!current.playerIds.includes(userId)) {
+      return null;
+    }
     const res = resolveForfeitState({
       status: current.status,
       playerIds: current.playerIds,
@@ -1154,8 +1236,12 @@ export async function requestMatchRematch(
     }
 
     const deadline = current.rematchDeadlineAt ?? current.updatedAt + LIVE_MATCH_CONFIG.rematchWindowMs;
-    if (nowMs > deadline && !current.players.some((p) => p.isBot)) {
+    if (nowMs > deadline) {
       return { match: current, events: [], applyEndRewards: false };
+    }
+    // Never allow a pre-midnight duel-daily match to rematch into yesterday's finalized board
+    if (current.mode === 'duel-daily' && current.dayKey !== getUtcDayKey(nowMs)) {
+      return null;
     }
 
     const votes = { ...(current.rematchVotes ?? {}), [userId]: true };
@@ -1218,9 +1304,10 @@ export async function requestMatchRematch(
   };
 
   const newMatchId = createRandomId('rm');
+  const rematchDayKey = getUtcDayKey(nowMs);
   const newMatch = buildInitialMatchState({
     matchId: newMatchId,
-    dayKey: match.dayKey,
+    dayKey: rematchDayKey,
     mode: match.mode,
     queueOrigin: match.queueOrigin,
     unrankedBotFallback:

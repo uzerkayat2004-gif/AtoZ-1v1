@@ -9,6 +9,10 @@ export type KeyLogValidationInput = {
   falseStarted: boolean;
   allowIncomplete?: boolean | undefined;
   wallClockToleranceMs?: number | undefined;
+  /** Optional upper wall-clock bound (ms over finalMs) to reject slow-motion / wait-and-forge attacks. */
+  maxWallClockLagMs?: number | undefined;
+  /** Optional race time limit (ms); when set, incomplete keyLog timestamps cannot exceed limitMs + 1500ms. */
+  maxKeyTimestampMs?: number | undefined;
   minInterKeyGapMs?: number | undefined;
   minValid26Ms?: number | undefined;
   flagBelow26EquivalentMs?: number | undefined;
@@ -51,12 +55,15 @@ export function validateKeyLog(input: KeyLogValidationInput): KeyLogValidationRe
   } = input;
 
   const wallTolerance = input.wallClockToleranceMs ?? ANTI_CHEAT_CONFIG.wallClockToleranceMs;
+  const maxWallClockLagMs = input.maxWallClockLagMs;
+  const maxKeyTimestampMs = input.maxKeyTimestampMs;
   const minGap = input.minInterKeyGapMs ?? ANTI_CHEAT_CONFIG.minInterKeyGapMs;
   const minValid26 = input.minValid26Ms ?? ANTI_CHEAT_CONFIG.minValid26Ms;
   const flagThreshold26 =
     input.flagBelow26EquivalentMs ?? ANTI_CHEAT_CONFIG.flagBelow26EquivalentMs;
 
-  if (!Array.isArray(keyLog) || expectedLength <= 0) {
+  const maxLogEntries = Math.max(expectedLength * 10, 512);
+  if (!Array.isArray(keyLog) || expectedLength <= 0 || keyLog.length > maxLogEntries) {
     return { valid: false, reason: 'invalid-log-shape' };
   }
 
@@ -83,6 +90,15 @@ export function validateKeyLog(input: KeyLogValidationInput): KeyLogValidationRe
       typeof correct !== 'boolean'
     ) {
       return { valid: false, reason: 'invalid-log-shape' };
+    }
+
+    // Never allow indices outside [0, expectedLength - 1] or extra keystrokes past completion
+    if (letterIndex < 0 || letterIndex >= expectedLength || expectedCursor >= expectedLength) {
+      return { valid: false, reason: 'wrong-letter-order' };
+    }
+
+    if (maxKeyTimestampMs !== undefined && msSinceStart > maxKeyTimestampMs) {
+      return { valid: false, reason: 'wall-clock-mismatch' };
     }
 
     if (i === 0 && falseStarted && msSinceStart < ANTI_CHEAT_CONFIG.falseStartStunMs - 2) {
@@ -133,13 +149,33 @@ export function validateKeyLog(input: KeyLogValidationInput): KeyLogValidationRe
     if (!allowIncomplete) {
       return { valid: false, reason: 'incomplete-sequence' };
     }
+    if (expectedCursor > 0 && prevCorrectMs !== null) {
+      const partialServerElapsedMs = serverNowMs - startedAtMs;
+      if (partialServerElapsedMs < prevCorrectMs - wallTolerance) {
+        return { valid: false, reason: 'wall-clock-mismatch' };
+      }
+      if (expectedCursor >= 5) {
+        const minPartialMs = Math.round(
+          (expectedCursor / GAME_CONFIG.alphabetLength) * minValid26
+        );
+        if (prevCorrectMs < minPartialMs) {
+          return { valid: false, reason: 'too-fast' };
+        }
+      }
+    }
+    const partialEq26 =
+      expectedCursor > 0 && prevCorrectMs !== null && prevCorrectMs > 0
+        ? Math.round((prevCorrectMs * GAME_CONFIG.alphabetLength) / expectedCursor)
+        : null;
+    const partialFlagged =
+      partialEq26 !== null && expectedCursor >= 5 && partialEq26 < flagThreshold26;
     return {
       valid: true,
       completed: false,
       reachedIndex: expectedCursor,
       timeMs: null,
-      equivalent26Ms: null,
-      flaggedUnverified: false,
+      equivalent26Ms: partialEq26,
+      flaggedUnverified: partialFlagged,
       mistakesInLog,
       accuracyPct,
     };
@@ -159,6 +195,9 @@ export function validateKeyLog(input: KeyLogValidationInput): KeyLogValidationRe
 
   const serverElapsedMs = serverNowMs - startedAtMs;
   if (serverElapsedMs < finalMs - wallTolerance) {
+    return { valid: false, reason: 'wall-clock-mismatch' };
+  }
+  if (maxWallClockLagMs !== undefined && serverElapsedMs > finalMs + maxWallClockLagMs) {
     return { valid: false, reason: 'wall-clock-mismatch' };
   }
 

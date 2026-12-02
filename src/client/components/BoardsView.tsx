@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeft, Crown, Globe, MapPin, Medal, RefreshCw, Swords, Trophy, Zap } from 'lucide-react';
+import { ArrowLeft, Crown, Globe, Home, MapPin, Medal, RefreshCw, Swords, Trophy, Zap } from 'lucide-react';
 import { CONTINENTS, COUNTRIES, getCountryByCode } from '../../shared/countries';
 import { TIERS, formatPlacementLabel, getTierInfo, isPlaced } from '../../shared/elo';
 import type {
@@ -29,6 +29,7 @@ type BoardsViewProps = {
   onRefresh?: (() => void) | undefined;
   refreshing?: boolean | undefined;
   onBack?: (() => void) | undefined;
+  onHome?: (() => void) | undefined;
   archiveDateLabel?: string | undefined;
   onPlayToday?: (() => void) | undefined;
 };
@@ -222,6 +223,7 @@ export function BoardsView({
   onRefresh,
   refreshing = false,
   onBack,
+  onHome,
   archiveDateLabel,
   onPlayToday,
 }: BoardsViewProps) {
@@ -317,18 +319,34 @@ export function BoardsView({
         : 'No scores posted yet — be the first!';
 
   return (
-    <div className="flex w-full flex-col gap-3 px-2 pt-2 sm:px-2 sm:pt-3">
+    <div
+      className="flex w-full flex-col gap-3 px-2 pt-2 sm:px-2 sm:pt-3"
+      data-testid={archiveDateLabel ? 'final-boards-view' : 'boards-view'}
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           {onBack && (
             <button
               type="button"
               onClick={onBack}
-              className="btn btn-ghost btn-sm px-2"
+              className="btn btn-ghost btn-sm px-2 text-xs"
               aria-label="Back"
+              data-testid="nav-back-btn"
             >
               <ArrowLeft className="h-4 w-4" />
               Back
+            </button>
+          )}
+          {onHome && (
+            <button
+              type="button"
+              onClick={onHome}
+              className="btn btn-ghost btn-sm px-2 text-xs"
+              aria-label="Home"
+              data-testid="nav-home-btn"
+            >
+              <Home className="h-3.5 w-3.5" />
+              Home
             </button>
           )}
           <div className="flex items-center gap-2">
@@ -352,7 +370,12 @@ export function BoardsView({
             </button>
           )}
           {onPlayToday && (
-            <button type="button" onClick={onPlayToday} className="btn btn-primary btn-sm">
+            <button
+              type="button"
+              onClick={onPlayToday}
+              className="btn btn-primary btn-sm"
+              data-testid="final-boards-play-today-btn"
+            >
               Play today&apos;s challenge
             </button>
           )}

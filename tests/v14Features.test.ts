@@ -237,7 +237,7 @@ describe('Custom Challenge rules, limits, approval, and views v0.0.14', () => {
     });
 
     expect(view.joinedCount).toBe(3);
-    expect(view.slotsLabel).toBe('3/5 joined');
+    expect(view.slotsLabel).toBe('3/5 challengers joined');
     expect(view.isFull).toBe(false);
     expect(view.isClosed).toBe(false);
     expect(view.viewerJoinStatus).toBe('pending');

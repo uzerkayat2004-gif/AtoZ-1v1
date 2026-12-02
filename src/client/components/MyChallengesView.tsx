@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
-import { showToast } from '@devvit/web/client';
+import { useCallback, useEffect, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import { canRunAsUser, showToast } from '@devvit/web/client';
 import {
   ArrowLeft,
   Check,
@@ -9,8 +9,10 @@ import {
   ExternalLink,
   Ghost,
   History,
+  Home,
   Loader2,
   LogIn,
+  Pencil,
   Plus,
   Radio,
   RefreshCw,
@@ -20,20 +22,26 @@ import {
   Users,
   XCircle,
 } from 'lucide-react';
+import { formatLocalTimeWithZone } from '../../shared/calendar';
 import { CUSTOM_CHALLENGE_DAILY_LIMIT } from '../../shared/customChallenge';
 import { buildCustomChallengeSharePayload } from '../../shared/shareLinks';
-import type { MyChallengesResponse, MyChallengeSummary } from '../../shared/types';
+import type {
+  CustomChallengeView,
+  MyChallengesResponse,
+  MyChallengeSummary,
+} from '../../shared/types';
 import { apiClient } from '../engine/apiClient';
 import { copyTextToClipboard } from '../engine/shareCard';
 import { formatMs } from '../engine/typingEngine';
 import {
   CreateChallengeForm,
   type CreateCustomChallengeSubmitParams,
+  type EditCustomChallengeSubmitParams,
 } from './CreateCustomChallengeModal';
 import { TopAudioControls } from './TopAudioControls';
 
 type MyChallengesTab = 'active' | 'joined' | 'finished';
-type HubStep = 'list' | 'create';
+type HubStep = 'list' | 'create' | 'edit';
 
 type MyChallengesViewProps = {
   loggedIn?: boolean | undefined;
@@ -49,10 +57,12 @@ type MyChallengesViewProps = {
   soundMuted?: boolean | undefined;
   onToggleSound?: (() => void) | undefined;
   onOpenChallenge: (challengeId: string) => void;
+  onPlayHostSetupRun?: ((challengeId: string) => void) | undefined;
   onJoinByCode: (code: string) => Promise<void> | void;
   onCreateChallenge: (params: CreateCustomChallengeSubmitParams) => Promise<boolean> | void;
   onRequireLogin?: (() => void) | undefined;
   onBack: () => void;
+  onHome?: (() => void) | undefined;
 };
 
 function formatShortDate(ms: number): string {
@@ -129,12 +139,18 @@ export function MyChallengesView({
   soundMuted = false,
   onToggleSound,
   onOpenChallenge,
+  onPlayHostSetupRun,
   onJoinByCode,
   onCreateChallenge,
   onRequireLogin,
   onBack,
+  onHome,
 }: MyChallengesViewProps) {
   const [step, setStep] = useState<HubStep>('list');
+  const [editingView, setEditingView] = useState<CustomChallengeView | null>(null);
+  const [editSaving, setEditSaving] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [loadingEditId, setLoadingEditId] = useState<string | null>(null);
   const [tab, setTab] = useState<MyChallengesTab>('active');
   const [data, setData] = useState<MyChallengesResponse | null>(null);
   const [loading, setLoading] = useState(loggedIn);
@@ -197,19 +213,76 @@ export function MyChallengesView({
     }
   };
 
-  const handleCopyChallengeLink = async (item: MyChallengeSummary) => {
-    const payload = buildItemSharePayload(item, subredditName, todayPostUrl);
+  const ensureItemHasPost = async (
+    item: MyChallengeSummary,
+    nativeEvent?: globalThis.MouseEvent
+  ): Promise<MyChallengeSummary> => {
+    if (item.postId && item.postUrl) return item;
+    if (!item.viewerIsHost) return item;
+    try {
+      let allowRunAsUser = true;
+      if (nativeEvent) {
+        try {
+          allowRunAsUser = await canRunAsUser(nativeEvent);
+        } catch {
+          allowRunAsUser = false;
+        }
+      } else {
+        allowRunAsUser = false;
+      }
+      const res = await apiClient.publishCustomChallengePost({
+        challengeId: item.challengeId,
+        allowRunAsUser,
+      });
+      if (res.postId && res.postUrl) {
+        const updated: MyChallengeSummary = {
+          ...item,
+          postId: res.postId,
+          postUrl: res.postUrl,
+        };
+        setData((prev) => {
+          if (!prev) return prev;
+          const patch = (list: MyChallengeSummary[]) =>
+            list.map((c) => (c.challengeId === item.challengeId ? updated : c));
+          return {
+            active: patch(prev.active),
+            joined: patch(prev.joined),
+            finished: patch(prev.finished),
+          };
+        });
+        return updated;
+      }
+    } catch {
+      // Fallback to existing item payload
+    }
+    return item;
+  };
+
+  const handleCopyChallengeLink = async (
+    item: MyChallengeSummary,
+    e: ReactMouseEvent<HTMLButtonElement>
+  ) => {
+    const resolvedItem = await ensureItemHasPost(item, e.nativeEvent);
+    const payload = buildItemSharePayload(resolvedItem, subredditName, todayPostUrl);
     await copyTextToClipboard(payload.copyLink);
     setCopiedId(item.challengeId);
     showToast({
       appearance: 'success',
       text: payload.isPostPermalink
         ? 'Challenge Reddit link copied!'
-        : `Copied invite + join code ${item.joinCode}!`,
+        : `Copied invite + join code ${resolvedItem.joinCode}!`,
     });
     window.setTimeout(() => {
       setCopiedId((prev) => (prev === item.challengeId ? null : prev));
     }, 1800);
+  };
+
+  const handleShareChallenge = async (
+    item: MyChallengeSummary,
+    e: ReactMouseEvent<HTMLButtonElement>
+  ) => {
+    const resolvedItem = await ensureItemHasPost(item, e.nativeEvent);
+    await shareChallengeSummary(resolvedItem, subredditName, todayPostUrl);
   };
 
   const handleCloseChallenge = async (challengeId: string) => {
@@ -230,11 +303,136 @@ export function MyChallengesView({
     onOpenChallenge(challengeId);
   };
 
+  const handleStartEdit = async (challengeId: string) => {
+    setLoadingEditId(challengeId);
+    setEditError(null);
+    try {
+      const res = await apiClient.getCustomChallenge(challengeId);
+      setEditingView(res.view);
+      setStep('edit');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to load challenge for editing.');
+    } finally {
+      setLoadingEditId(null);
+    }
+  };
+
+  const handleSaveEdit = async (params: EditCustomChallengeSubmitParams) => {
+    setEditSaving(true);
+    setEditError(null);
+    try {
+      const res = await apiClient.editCustomChallenge(params);
+      setEditingView(null);
+      setStep('list');
+      if (res.reopened) {
+        setTab('active');
+      }
+      await loadData();
+      if (res.needsHostSetupRun) {
+        showToast({
+          appearance: 'success',
+          text: 'Challenge updated! Play a new setup run to record your matching ghost.',
+        });
+        onPlayHostSetupRun?.(res.challengeId);
+      } else if (res.boardReset) {
+        showToast({
+          appearance: 'success',
+          text: 'Challenge updated · Rules changed, board reset.',
+        });
+      } else if (res.reopened) {
+        showToast({ appearance: 'success', text: 'Challenge reopened and saved!' });
+      } else {
+        showToast({ appearance: 'success', text: 'Challenge updated!' });
+      }
+    } catch (err) {
+      setEditError(err instanceof Error ? err.message : 'Unable to save challenge edits.');
+    } finally {
+      setEditSaving(false);
+    }
+  };
+
   const activeList = data?.active ?? [];
   const joinedList = data?.joined ?? [];
   const finishedList = data?.finished ?? [];
   const currentItems =
     tab === 'active' ? activeList : tab === 'joined' ? joinedList : finishedList;
+
+  // Step 3: Inline Edit Challenge view INSIDE the same Challenges hub page
+  if (step === 'edit' && editingView) {
+    return (
+      <div
+        className="mx-auto w-full max-w-2xl space-y-4 overflow-x-hidden px-3 py-3 pb-10 sm:px-5 sm:py-5"
+        data-testid="challenges-hub-edit-step"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setEditingView(null);
+                setEditError(null);
+                setStep('list');
+              }}
+              className="btn btn-ghost btn-sm"
+              data-testid="hub-edit-back-btn"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              Back to Challenges
+            </button>
+            <button
+              type="button"
+              onClick={onHome ?? onBack}
+              className="btn btn-ghost btn-sm px-2 text-xs"
+              aria-label="Home"
+              data-testid="nav-home-btn"
+            >
+              <Home className="h-3.5 w-3.5" />
+              Home
+            </button>
+          </div>
+
+          {onToggleMusic && onToggleSound && (
+            <TopAudioControls
+              musicEnabled={musicEnabled}
+              onToggleMusic={onToggleMusic}
+              soundMuted={soundMuted}
+              onToggleSound={onToggleSound}
+              compact
+            />
+          )}
+        </div>
+
+        <div className="space-y-1">
+          <div className="inline-flex items-center gap-1.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-accent">
+            <Pencil className="h-3.5 w-3.5" />
+            Edit Challenge · Code {editingView.challenge.joinCode}
+          </div>
+          <h1 className="text-xl font-extrabold tracking-tight text-ink sm:text-2xl">
+            {editingView.title}
+          </h1>
+          <p className="text-xs font-medium text-ink-2">
+            Your link, 6-letter code and challenge post stay the same. Editing does not use your
+            daily limit.
+          </p>
+        </div>
+
+        <CreateChallengeForm
+          key={editingView.challenge.id}
+          remainingQuota={remainingQuota}
+          creating={editSaving}
+          error={editError}
+          editingView={editingView}
+          onCreateAndPlay={() => undefined}
+          onSaveEdit={handleSaveEdit}
+          onCancelEdit={() => {
+            setEditingView(null);
+            setEditError(null);
+            setStep('list');
+          }}
+        />
+      </div>
+    );
+  }
 
   // Step 2: Inline Create Challenge view INSIDE the same Challenges hub page
   if (step === 'create') {
@@ -243,17 +441,29 @@ export function MyChallengesView({
         className="mx-auto w-full max-w-2xl space-y-4 overflow-x-hidden px-3 py-3 pb-10 sm:px-5 sm:py-5"
         data-testid="challenges-hub-create-step"
       >
-        {/* Same Hub Top Bar with Back Arrow to List */}
+        {/* Same Hub Top Bar with Back Arrow + Home */}
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={() => setStep('list')}
-            className="btn btn-ghost btn-sm"
-            data-testid="hub-create-back-btn"
-          >
-            <ArrowLeft className="h-4 w-4" />
-            Back to Challenges
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setStep('list')}
+              className="btn btn-ghost btn-sm"
+              data-testid="hub-create-back-btn"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              Back to Challenges
+            </button>
+            <button
+              type="button"
+              onClick={onHome ?? onBack}
+              className="btn btn-ghost btn-sm px-2 text-xs"
+              aria-label="Home"
+              data-testid="nav-home-btn"
+            >
+              <Home className="h-3.5 w-3.5" />
+              Home
+            </button>
+          </div>
 
           {onToggleMusic && onToggleSound && (
             <TopAudioControls
@@ -301,15 +511,27 @@ export function MyChallengesView({
     >
       {/* Top Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <button
-          type="button"
-          onClick={onBack}
-          className="btn btn-ghost btn-sm"
-          data-testid="my-challenges-back-btn"
-        >
-          <ArrowLeft className="h-4 w-4" />
-          Back
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={onBack}
+            className="btn btn-ghost btn-sm"
+            data-testid="my-challenges-back-btn"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            Back
+          </button>
+          <button
+            type="button"
+            onClick={onHome ?? onBack}
+            className="btn btn-ghost btn-sm px-2 text-xs"
+            aria-label="Home"
+            data-testid="nav-home-btn"
+          >
+            <Home className="h-3.5 w-3.5" />
+            Home
+          </button>
+        </div>
 
         <div className="flex items-center gap-1.5">
           {onToggleMusic && onToggleSound && (
@@ -572,7 +794,7 @@ export function MyChallengesView({
                   >
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="truncate text-sm font-extrabold text-ink">
-                        {item.ruleLabel}
+                        {item.title}
                       </span>
                       <span className="inline-flex items-center gap-1 rounded-full bg-accent/12 px-2 py-0.5 font-mono text-[10px] font-extrabold text-accent">
                         {item.mode === 'live' ? (
@@ -585,8 +807,30 @@ export function MyChallengesView({
                       <span className="rounded-full bg-black/6 px-2 py-0.5 font-mono text-[10px] font-bold text-ink-2 dark:bg-white/10">
                         {item.joinCode}
                       </span>
+                      {item.editedAt && (
+                        <span
+                          className="rounded-full bg-black/5 px-2 py-0.5 font-mono text-[9.5px] font-bold text-ink-3 dark:bg-white/8"
+                          data-testid="challenge-edited-label"
+                        >
+                          Edited · {formatLocalTimeWithZone(item.editedAt)}
+                        </span>
+                      )}
                     </div>
+                    {item.customDescription && (
+                      <div className="mt-0.5 truncate text-[11px] font-medium text-ink-2">
+                        {item.customDescription}
+                      </div>
+                    )}
+                    {item.rulesChangedResetAt && (
+                      <div
+                        className="mt-1 inline-flex rounded-full bg-amber-500/15 px-2 py-0.5 font-mono text-[9.5px] font-extrabold text-amber-700 dark:text-amber-300"
+                        data-testid="challenge-board-reset-badge"
+                      >
+                        Rules changed · board reset
+                      </div>
+                    )}
                     <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] font-semibold text-ink-2">
+                      <span>{item.ruleLabel}</span>
                       {!item.viewerIsHost && <span>Host u/{item.hostUsername}</span>}
                       <span className="inline-flex items-center gap-1">
                         <Users className="h-3 w-3 text-ink-3" />
@@ -687,7 +931,7 @@ export function MyChallengesView({
                     <>
                       <button
                         type="button"
-                        onClick={() => void handleCopyChallengeLink(item)}
+                        onClick={(e) => void handleCopyChallengeLink(item, e)}
                         className="btn btn-secondary btn-sm"
                         data-testid={`my-challenge-copy-link-${item.challengeId}`}
                       >
@@ -701,13 +945,26 @@ export function MyChallengesView({
 
                       <button
                         type="button"
-                        onClick={() => void shareChallengeSummary(item, subredditName, todayPostUrl)}
+                        onClick={(e) => void handleShareChallenge(item, e)}
                         className="btn btn-secondary btn-sm"
                         data-testid={`my-challenge-share-${item.challengeId}`}
                       >
                         <Share2 className="h-3.5 w-3.5" />
                         Share
                       </button>
+
+                      {item.viewerIsHost && (
+                        <button
+                          type="button"
+                          disabled={loadingEditId === item.challengeId}
+                          onClick={() => void handleStartEdit(item.challengeId)}
+                          className="btn btn-secondary btn-sm"
+                          data-testid={`my-challenge-edit-${item.challengeId}`}
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                          {loadingEditId === item.challengeId ? 'Loading...' : 'Edit'}
+                        </button>
+                      )}
 
                       {item.viewerIsHost && item.status !== 'closed' && (
                         <button
@@ -722,6 +979,19 @@ export function MyChallengesView({
                         </button>
                       )}
                     </>
+                  )}
+
+                  {tab === 'finished' && item.viewerIsHost && (
+                    <button
+                      type="button"
+                      disabled={loadingEditId === item.challengeId}
+                      onClick={() => void handleStartEdit(item.challengeId)}
+                      className="btn btn-secondary btn-sm"
+                      data-testid={`my-challenge-edit-${item.challengeId}`}
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                      {loadingEditId === item.challengeId ? 'Loading...' : 'Edit / Reopen'}
+                    </button>
                   )}
                 </div>
               </div>

@@ -133,7 +133,7 @@ async function fetchJson<T>(
 }
 
 export const apiClient = {
-  getInit(): Promise<InitPayload> {
+  getInit(postDataChallengeId?: string | null): Promise<InitPayload> {
     const qs = new URLSearchParams();
     try {
       if (typeof window !== 'undefined' && window.location?.search) {
@@ -145,6 +145,9 @@ export const apiClient = {
       }
     } catch {
       // ignore query errors
+    }
+    if (!qs.has('challenge') && postDataChallengeId?.trim()) {
+      qs.set('challenge', postDataChallengeId.trim());
     }
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return fetchJson<InitPayload>(`/api/init${suffix}`, { cache: 'no-store' }, 2);
@@ -335,11 +338,14 @@ export const apiClient = {
       body: JSON.stringify(body),
     });
   },
-  updatePreferences(showRankFlair: boolean): Promise<{ profile: PlayerProfile | null }> {
+  updatePreferences(
+    prefs: boolean | { showRankFlair?: boolean; challengeLeadAlerts?: boolean }
+  ): Promise<{ profile: PlayerProfile | null }> {
+    const body = typeof prefs === 'boolean' ? { showRankFlair: prefs } : prefs;
     return fetchJson<{ profile: PlayerProfile | null }>('/api/profile/preferences', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ showRankFlair }),
+      body: JSON.stringify(body),
     });
   },
   getCupState(dayKey?: string): Promise<CupTournamentView> {
@@ -481,6 +487,10 @@ export const apiClient = {
   createCustomChallenge(body: {
     mode: CustomChallengeMode;
     ruleId: CustomChallengeRuleId;
+    customTitle?: string | null | undefined;
+    customDescription?: string | null | undefined;
+    limitSec?: number | null | undefined;
+    customLetters?: string | undefined;
     playerLimit: number | null;
     playerNoLimit: boolean;
     durationValue: number | null;
@@ -489,9 +499,40 @@ export const apiClient = {
     approveJoiners: boolean;
     usePbGhost?: boolean | undefined;
     skipGhost?: boolean | undefined;
+    allowRunAsUser?: boolean | undefined;
     taunts?: FriendTauntConfig | undefined;
   }): Promise<{ view: CustomChallengeView; challengeId: string }> {
     return fetchJson<{ view: CustomChallengeView; challengeId: string }>('/api/custom/create', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  },
+  editCustomChallenge(body: {
+    challengeId: string;
+    customTitle?: string | null | undefined;
+    customDescription?: string | null | undefined;
+    mode: CustomChallengeMode;
+    ruleId: CustomChallengeRuleId;
+    limitSec?: number | null | undefined;
+    customLetters?: string | undefined;
+    playerLimit: number | null;
+    playerNoLimit: boolean;
+    durationValue: number | null;
+    durationUnit: CustomChallengeDurationUnit;
+    durationNoLimit: boolean;
+    updateDuration?: boolean | undefined;
+    approveJoiners: boolean;
+    taunts?: FriendTauntConfig | undefined;
+    confirmBoardReset?: boolean | undefined;
+  }): Promise<{
+    view: CustomChallengeView;
+    challengeId: string;
+    boardReset: boolean;
+    needsHostSetupRun: boolean;
+    reopened: boolean;
+  }> {
+    return fetchJson('/api/custom/edit', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
@@ -550,6 +591,9 @@ export const apiClient = {
   }): Promise<{
     accepted: boolean;
     isHostSetup: boolean;
+    isHostReplay?: boolean | undefined;
+    hostReclaimedCrown?: boolean | undefined;
+    tookLead?: boolean | undefined;
     timeMs: number | null;
     completed: boolean;
     passed: boolean;
@@ -574,7 +618,7 @@ export const apiClient = {
     challengeId: string;
     allowRunAsUser?: boolean | undefined;
   }): Promise<{
-    postedAs: 'USER' | 'LINK_FALLBACK';
+    postedAs: 'USER' | 'APP' | 'LINK_FALLBACK';
     postId: string | null;
     postUrl: string | null;
     authorName?: string | null | undefined;

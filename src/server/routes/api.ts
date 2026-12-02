@@ -3,8 +3,10 @@ import { context, redis } from '@devvit/web/server';
 import { DAILY_BOSSES, pickBossForDay } from '../../shared/bosses';
 import {
   isRedditSafeChallengeText,
+  sanitizeUserVisibleText,
   type SuggestedChallengeRule,
 } from '../../shared/communityChallenge';
+import type { DevvitClientPlatform } from '../../shared/types';
 import {
   getUtcDayKey,
   getUtcMonthKey,
@@ -12,6 +14,7 @@ import {
   isValidDayKey,
 } from '../../shared/calendar';
 import { BOARD_CONFIG, ELO_CONFIG } from '../../shared/config';
+import { resolveCustomChallengeIdForPost } from '../../shared/challengeRouting';
 import {
   analyzeKeyLogHeatmap,
   countBeatenGhosts,
@@ -89,6 +92,7 @@ import {
   appendNormalizedRecentTime,
   appendProfileRecentMatch,
   applyDailyCompletionStreak,
+  checkRateLimit,
   consumeRaceToken,
   consumeTwistRaceToken,
   createRandomId,
@@ -117,6 +121,7 @@ import {
   recordTwistDailyFinish,
   saveUserRulePbGhostIfFaster,
   triggerSoloRaceCountdown,
+  tryAcquireAtomicLock,
   updatePlayerCountry,
   updatePlayerPreferences,
   updateSprintPbIfFaster,
@@ -131,14 +136,6 @@ function readDayKeyFromPostData(postData: unknown): string | null {
   if (!postData || typeof postData !== 'object') return null;
   if ('dayKey' in postData && typeof postData.dayKey === 'string' && isValidDayKey(postData.dayKey)) {
     return postData.dayKey;
-  }
-  return null;
-}
-
-function readCustomChallengeIdFromPostData(postData: unknown): string | null {
-  if (!postData || typeof postData !== 'object') return null;
-  if ('customChallengeId' in postData && typeof postData.customChallengeId === 'string') {
-    return postData.customChallengeId;
   }
   return null;
 }
@@ -170,6 +167,20 @@ function buildPostUrl(subredditName: string | undefined, postId: string | null):
   return `https://www.reddit.com/r/${subredditName}/comments/${bareId}`;
 }
 
+function detectServerDevvitClientPlatform(params: {
+  devvitUa?: string | undefined;
+  userAgent?: string | undefined;
+}): DevvitClientPlatform {
+  const ctxClient = (context as { client?: { name?: string } }).client?.name?.toUpperCase();
+  if (ctxClient === 'ANDROID') return 'android-app';
+  if (ctxClient === 'IOS') return 'ios-app';
+  const combined = `${params.devvitUa ?? ''} ${params.userAgent ?? ''}`;
+  if (/Reddit(?:App)?/i.test(combined)) {
+    return /Android/i.test(combined) ? 'android-app' : 'ios-app';
+  }
+  return 'unknown';
+}
+
 api.get('/time', (c) => {
   return c.json({ serverNow: Date.now() }, 200);
 });
@@ -179,6 +190,10 @@ api.get('/init', async (c) => {
   const todayKey = getUtcDayKey(nowMs);
   const postId = context.postId ?? null;
   const subredditName = context.subredditName ?? null;
+  const clientPlatform = detectServerDevvitClientPlatform({
+    devvitUa: c.req.header('devvit-user-agent'),
+    userAgent: c.req.header('user-agent'),
+  });
 
   let postDayKey = readDayKeyFromPostData(context.postData);
   if (!postDayKey && postId) {
@@ -191,24 +206,24 @@ api.get('/init', async (c) => {
 
   const resolvedPlayer = await resolveCurrentRedditPlayer();
   const profile = resolvedPlayer ? await getProfile(resolvedPlayer.userId) : null;
-  const viewerId = profile?.userId ?? null;
+  const viewerId = profile?.userId ?? resolvedPlayer?.userId ?? null;
 
-  const isPastDayPost = activePostDayKey !== todayKey;
+  const rawQueryChallengeId = c.req.query('challenge')?.trim() || null;
+  const queryChallengeId =
+    rawQueryChallengeId && /^cc_[a-z0-9_]{6,48}$/i.test(rawQueryChallengeId)
+      ? rawQueryChallengeId
+      : null;
+  const rawQueryRoomCode = c.req.query('room')?.trim().toUpperCase() || null;
+  const queryRoomCode =
+    rawQueryRoomCode && /^[A-Z0-9]{5}$/.test(rawQueryRoomCode) ? rawQueryRoomCode : null;
+  const customChallengeId = await resolveCustomChallengeIdForPost({
+    queryChallengeId,
+    postData: context.postData,
+    postId,
+    readPostMapping: (keyId) => redis.get(REDIS_KEYS.postCustomChallenge(keyId)),
+  });
+  const isPastDayPost = customChallengeId ? false : activePostDayKey !== todayKey;
   const boardMonthKey = getUtcMonthKey(activePostDayKey);
-
-  const queryChallengeId = c.req.query('challenge')?.trim() || null;
-  const queryRoomCode = c.req.query('room')?.trim().toUpperCase() || null;
-  let customChallengeId =
-    queryChallengeId ?? readCustomChallengeIdFromPostData(context.postData);
-  if (!customChallengeId && postId) {
-    const barePostId = postId.replace(/^t3_/, '');
-    customChallengeId =
-      (await redis.get(REDIS_KEYS.postCustomChallenge(postId))) ??
-      (barePostId !== postId
-        ? await redis.get(REDIS_KEYS.postCustomChallenge(barePostId))
-        : null) ??
-      null;
-  }
   const inviteRoomCode = queryRoomCode ?? readRoomCodeFromPostData(context.postData);
 
   const [
@@ -230,11 +245,11 @@ api.get('/init', async (c) => {
       ? getOrAssignPostNumber(todayKey, false)
       : getOrAssignPostNumber(activePostDayKey, false),
     redis.get(REDIS_KEYS.dailyPost(todayKey)),
-    getSoloStatus(viewerId, activePostDayKey),
-    getDuelDailyStatus(viewerId, activePostDayKey),
-    getTwistStatus(viewerId, activePostDayKey),
-    getTrollStatus(viewerId, activePostDayKey),
-    getCupSummaryForInit(activePostDayKey, viewerId, nowMs),
+    getSoloStatus(viewerId, todayKey),
+    getDuelDailyStatus(viewerId, todayKey),
+    getTwistStatus(viewerId, todayKey),
+    getTrollStatus(viewerId, todayKey),
+    getCupSummaryForInit(todayKey, viewerId, nowMs),
     fetchAllBoards(viewerId, activePostDayKey, boardMonthKey),
     getFeedActivityStats(activePostDayKey),
     profile ? getRankedStanding(profile) : Promise.resolve(null),
@@ -249,7 +264,9 @@ api.get('/init', async (c) => {
   ]);
 
   const rawPostNum = readPostNumberFromPostData(context.postData);
-  const postNumber = Math.max(rawPostNum ?? postDayNumber, postDayNumber);
+  // Trust the post's own stored postNumber (from when its "AtoZ Day N" title was created)
+  // so old posts and new posts always show the exact same day number on title and card.
+  const postNumber = rawPostNum ?? postDayNumber;
   const [daily, postDaily, postedCommentLock] = await Promise.all([
     getEffectiveDailyMetadata(todayKey, todayPostNumber),
     getEffectiveDailyMetadata(activePostDayKey, postNumber),
@@ -278,6 +295,7 @@ api.get('/init', async (c) => {
   const payload: InitPayload = {
     loggedIn: Boolean(profile),
     serverNow: nowMs,
+    clientPlatform,
     postId,
     postDayKey: activePostDayKey,
     todayKey,
@@ -299,6 +317,7 @@ api.get('/init', async (c) => {
     trollStatus,
     cupSummary,
     inviteRoomCode,
+    postCustomChallengeId: customChallengeId,
     customChallenge,
     postedResultToday: Boolean(postedCommentLock),
     voiceState,
@@ -371,15 +390,26 @@ api.post('/profile/preferences', async (c) => {
   if (!player) {
     return c.json({ error: 'Log in required.' }, 401);
   }
-  const body = await c.req.json<{ showRankFlair?: boolean }>();
-  if (typeof body.showRankFlair !== 'boolean') {
+  const body = await c.req.json<{
+    showRankFlair?: boolean;
+    challengeLeadAlerts?: boolean;
+  }>();
+  if (
+    typeof body.showRankFlair !== 'boolean' &&
+    typeof body.challengeLeadAlerts !== 'boolean'
+  ) {
     return c.json({ error: 'Invalid preferences payload.' }, 400);
   }
   const updated = await updatePlayerPreferences({
     userId: player.userId,
-    showRankFlair: body.showRankFlair,
+    ...(typeof body.showRankFlair === 'boolean' ? { showRankFlair: body.showRankFlair } : {}),
+    ...(typeof body.challengeLeadAlerts === 'boolean'
+      ? { challengeLeadAlerts: body.challengeLeadAlerts }
+      : {}),
   });
-  await syncUserRankedAndCupFlair(player.userId).catch(() => false);
+  if (typeof body.showRankFlair === 'boolean') {
+    await syncUserRankedAndCupFlair(player.userId).catch(() => false);
+  }
   return c.json({ profile: updated }, 200);
 });
 
@@ -543,6 +573,8 @@ api.post('/solo/finish', async (c) => {
     serverNowMs: nowMs,
     falseStarted: Boolean(body.falseStarted),
     allowIncomplete,
+    maxWallClockLagMs: 12_000,
+    maxKeyTimestampMs: token.limitMs ? token.limitMs + 2_000 : undefined,
   });
 
   if (!validation.valid) {
@@ -551,13 +583,22 @@ api.post('/solo/finish', async (c) => {
 
   const typoPenaltyMs =
     token.typoTaxMs && token.typoTaxMs > 0 ? validation.mistakesInLog * token.typoTaxMs : 0;
+  const rawCountdownEqMs =
+    token.countdownSprint && validation.reachedIndex > 0
+      ? Math.round((10_000 / Math.max(1, validation.reachedIndex)) * 26)
+      : null;
+  if (rawCountdownEqMs !== null && rawCountdownEqMs < 1_500) {
+    return c.json({ error: 'Validation rejected: too-fast', reason: 'too-fast' }, 400);
+  }
   const effectiveTimeMs = token.countdownSprint
-    ? validation.reachedIndex > 0
-      ? Math.max(1000, Math.round((10_000 / Math.max(1, validation.reachedIndex)) * 26))
-      : null
+    ? rawCountdownEqMs
     : validation.timeMs !== null
       ? validation.timeMs + typoPenaltyMs
       : null;
+  const effectiveFlaggedUnverified = Boolean(
+    validation.flaggedUnverified ||
+      (rawCountdownEqMs !== null && rawCountdownEqMs < 2_600)
+  );
 
   const evalRes = token.countdownSprint
     ? {
@@ -635,9 +676,9 @@ api.post('/solo/finish', async (c) => {
     await mergePlayerLetterStats(player.userId, heat.aggregatedByLetter);
   }
 
-  if (evalRes.completed && effectiveTimeMs !== null && !validation.flaggedUnverified) {
+  if (evalRes.completed && effectiveTimeMs !== null && !effectiveFlaggedUnverified) {
     await appendNormalizedRecentTime(player.userId, effectiveTimeMs, token.sequence.length);
-    if (offsetsMs.length > 0) {
+    if (offsetsMs.length > 0 && !token.countdownSprint) {
       await saveUserRulePbGhostIfFaster({
         userId: player.userId,
         username: player.username,
@@ -683,7 +724,7 @@ api.post('/solo/finish', async (c) => {
 
   if (token.mode === 'solo-daily') {
     if (evalRes.passed && effectiveTimeMs !== null) {
-      if (!validation.flaggedUnverified) {
+      if (!effectiveFlaggedUnverified && !token.countdownSprint) {
         await recordGhostRun({
           mode: 'solo-daily',
           dayKey: token.dayKey,
@@ -697,55 +738,51 @@ api.post('/solo/finish', async (c) => {
 
       const existingDone = await redis.get(REDIS_KEYS.soloDone(token.dayKey, player.userId));
       if (!existingDone) {
-        isOfficialFirstFinish = true;
-        isPractice = false;
-
         const boardRes = await recordSoloDailyBoardEntry({
           userId: player.userId,
           dayKey: token.dayKey,
           timeMs: effectiveTimeMs,
-          unverified: validation.flaggedUnverified,
+          unverified: effectiveFlaggedUnverified,
           nowMs,
         });
+        isOfficialFirstFinish = boardRes.recorded;
+        isPractice = !boardRes.recorded;
         rank = boardRes.rank;
         totalPlayers = boardRes.totalPlayers;
         percentileFaster =
           rank !== null ? computePercentileFaster(rank, totalPlayers) : null;
 
-        const yesterdayKey = getYesterdayDayKey(token.dayKey);
-        const streakRes = await applyDailyCompletionStreak(
-          player.userId,
-          token.dayKey,
-          yesterdayKey
-        );
-
-        if (
-          validation.flaggedUnverified &&
-          effectiveTimeMs !== null &&
-          validation.equivalent26Ms !== null
-        ) {
-          await recordFlaggedRun({
-            id: createRandomId('flag'),
-            userId: player.userId,
-            username: player.username,
-            mode: 'solo-daily',
-            dayKey: token.dayKey,
-            timeMs: effectiveTimeMs,
-            equivalent26Ms: validation.equivalent26Ms,
-            letterCount: token.sequence.length,
-            scoreValue: effectiveTimeMs,
-            boardKey: REDIS_KEYS.lbSolo(token.dayKey),
-            lockKey: REDIS_KEYS.soloDone(token.dayKey, player.userId),
-            createdAt: nowMs,
-            status: 'pending',
-          });
-        } else {
-          await updateFlairAfterDailyCompletion({
-            userId: player.userId,
-            username: player.username,
-            dayKey: token.dayKey,
-            streak: streakRes.streak,
-          });
+        if (boardRes.recorded) {
+          if (effectiveFlaggedUnverified && effectiveTimeMs !== null) {
+            await recordFlaggedRun({
+              id: createRandomId('flag'),
+              userId: player.userId,
+              username: player.username,
+              mode: 'solo-daily',
+              dayKey: token.dayKey,
+              timeMs: effectiveTimeMs,
+              equivalent26Ms: validation.equivalent26Ms ?? effectiveTimeMs,
+              letterCount: token.sequence.length,
+              scoreValue: effectiveTimeMs,
+              boardKey: REDIS_KEYS.lbSolo(token.dayKey),
+              lockKey: REDIS_KEYS.soloDone(token.dayKey, player.userId),
+              createdAt: nowMs,
+              status: 'pending',
+            });
+          } else {
+            const yesterdayKey = getYesterdayDayKey(token.dayKey);
+            const streakRes = await applyDailyCompletionStreak(
+              player.userId,
+              token.dayKey,
+              yesterdayKey
+            );
+            await updateFlairAfterDailyCompletion({
+              userId: player.userId,
+              username: player.username,
+              dayKey: token.dayKey,
+              streak: streakRes.streak,
+            });
+          }
         }
       } else {
         isPractice = true;
@@ -1012,8 +1049,24 @@ api.get('/room/status', async (c) => {
   if (!player) {
     return c.json({ error: 'Log in required.' }, 401);
   }
+  const allowed = await checkRateLimit({
+    scope: 'room-status',
+    subject: player.userId,
+    maxCount: 30,
+    windowSec: 60,
+  });
+  if (!allowed) {
+    return c.json({ error: 'Too many room lookups. Please wait a moment.' }, 429);
+  }
   const code = c.req.query('code') ?? '';
   const status = await getFriendRoomStatus(code);
+  if (
+    status.room &&
+    status.room.host.userId !== player.userId &&
+    (!status.match || !status.match.playerIds.includes(player.userId))
+  ) {
+    return c.json({ error: 'Forbidden.' }, 403);
+  }
   return c.json(status, 200);
 });
 
@@ -1021,6 +1074,15 @@ api.post('/room/join', async (c) => {
   const player = await resolveCurrentRedditPlayer();
   if (!player) {
     return c.json({ error: 'Log in to Reddit to join a Friend Duel.' }, 401);
+  }
+  const allowed = await checkRateLimit({
+    scope: 'room-join',
+    subject: player.userId,
+    maxCount: 15,
+    windowSec: 60,
+  });
+  if (!allowed) {
+    return c.json({ error: 'Too many room join attempts. Please wait a minute.' }, 429);
   }
 
   const profile = await getProfile(player.userId);
@@ -1035,7 +1097,7 @@ api.post('/room/join', async (c) => {
       isBot: false,
       recentTimes: profile?.recentTimes ?? [],
     },
-    body.code ?? ''
+    typeof body.code === 'string' ? body.code : ''
   );
 
   if (!res.ok) {
@@ -1050,10 +1112,10 @@ api.get('/match/state', async (c) => {
     return c.json({ error: 'Log in required.' }, 401);
   }
   const matchId = c.req.query('matchId');
-  if (!matchId) {
-    return c.json({ error: 'Missing matchId.' }, 400);
+  if (!matchId || !/^(m|fr|rm)_[a-z0-9]+_[a-f0-9]{12}$/i.test(matchId)) {
+    return c.json({ error: 'Missing or invalid matchId.' }, 400);
   }
-  const match = await fetchSyncedMatchState(matchId);
+  const match = await fetchSyncedMatchState(matchId, player.userId);
   if (!match) {
     return c.json({ error: 'Match not found.' }, 404);
   }
@@ -1100,6 +1162,7 @@ api.post('/match/finish', async (c) => {
     keyLog?: KeyLogEntry[];
     falseStarted?: boolean;
     timedOut?: boolean;
+    practiceGuideUsed?: boolean;
   }>();
 
   if (!body.matchId || typeof body.round !== 'number' || !Array.isArray(body.keyLog)) {
@@ -1113,6 +1176,7 @@ api.post('/match/finish', async (c) => {
     keyLog: body.keyLog,
     falseStarted: Boolean(body.falseStarted),
     timedOut: Boolean(body.timedOut),
+    practiceGuideUsed: Boolean(body.practiceGuideUsed),
   });
 
   if (!res.ok) {
@@ -1200,15 +1264,28 @@ api.post('/share', async (c) => {
   }
 
   const body = await c.req.json<ShareRequest>();
-  const dayKey = isValidDayKey(body.dayKey) ? body.dayKey : getUtcDayKey();
-  const kind = body.challengeKind ?? 'solo-daily';
+  const todayKey = getUtcDayKey();
+  // Lock sharing to today's UTC day so client dayKey cannot bypass the 1/day comment limit
+  const dayKey = todayKey;
+  const ALLOWED_SHARE_KINDS = new Set([
+    'solo-daily',
+    'duel-daily',
+    'twist-daily',
+    'troll-daily',
+    'cup-daily',
+  ] as const);
+  const kind =
+    typeof body.challengeKind === 'string' &&
+    ALLOWED_SHARE_KINDS.has(body.challengeKind as 'solo-daily')
+      ? body.challengeKind
+      : 'solo-daily';
   const rawNote =
     typeof body.userNote === 'string'
-      ? body.userNote.replace(/[\r\n]+/g, ' ').trim().slice(0, 140)
+      ? sanitizeUserVisibleText(body.userNote).slice(0, 140)
       : '';
 
   if (rawNote && !isRedditSafeChallengeText(rawNote)) {
-    return c.json({ error: 'Please keep your note Reddit-safe and friendly.' }, 400);
+    return c.json({ error: 'Please keep your note Reddit-safe and free of links.' }, 400);
   }
 
   // Once per user per day comment lock across daily results
@@ -1236,9 +1313,9 @@ api.post('/share', async (c) => {
 
   const targetPostId = postIdFromDay ?? context.postId ?? '';
   const daily = await getEffectiveDailyMetadata(dayKey, postNumber);
-  let officialTimeMs: number | null = body.timeMs ?? null;
-  let rank: number | null = body.rank ?? null;
-  let challengeLabel = body.challengeName ?? daily.solo.name;
+  let officialTimeMs: number | null = null;
+  let rank: number | null = null;
+  let challengeLabel = daily.solo.name;
 
   if (kind === 'solo-daily') {
     const status = await getSoloStatus(player.userId, dayKey);
@@ -1259,63 +1336,92 @@ api.post('/share', async (c) => {
   } else if (kind === 'twist-daily') {
     const status = await getTwistStatus(player.userId, dayKey);
     challengeLabel = `${status.twist.name} Twist`;
-    if (status.completed && status.officialTimeMs !== null) {
-      officialTimeMs = status.officialTimeMs;
-      rank = status.rank;
-    } else if (body.timeMs === undefined) {
-      return c.json({ error: 'Play today’s Twist before posting.' }, 400);
+    if (!status.completed || status.officialTimeMs === null) {
+      return c.json({ error: 'Complete today’s Twist before posting.' }, 400);
     }
+    officialTimeMs = status.officialTimeMs;
+    rank = status.rank;
   } else if (kind === 'troll-daily') {
     const status = await getTrollStatus(player.userId, dayKey);
     challengeLabel = 'Daily Troll (Gremlin)';
-    if (status.completed && status.officialTimeMs !== null) {
-      officialTimeMs = status.officialTimeMs;
-      rank = status.rank;
-    } else if (body.timeMs === undefined) {
-      return c.json({ error: 'Play today’s Daily Troll before posting.' }, 400);
+    if (!status.completed || status.officialTimeMs === null) {
+      return c.json({ error: 'Complete today’s Daily Troll before posting.' }, 400);
     }
+    officialTimeMs = status.officialTimeMs;
+    rank = status.rank;
+  } else if (kind === 'cup-daily') {
+    const cupView = await getCupTournamentView(dayKey, player.userId, Date.now());
+    if (!cupView.joined) {
+      return c.json({ error: 'Join and play today’s Daily Cup before posting.' }, 400);
+    }
+    challengeLabel = 'Daily Cup';
+    const isChamp = cupView.champion?.userId === player.userId;
+    rank = isChamp ? 1 : null;
+    officialTimeMs = null;
   }
 
-  const pinnedCommentId =
-    !rawNote && targetPostId
-      ? await ensurePinnedDailyResultsComment({
-          postId: targetPostId,
-          dayKey,
-          postNumber,
-          soloName: daily.solo.name,
-          formattedDate: daily.formattedDate,
-        }).catch(() => null)
-      : null;
+  // Atomic lock before submitting comment so parallel /api/share calls cannot post duplicates
+  const shareInFlightKey = `${dailyLockKey}:inflight`;
+  const wonShareLock = await tryAcquireAtomicLock(shareInFlightKey, 30);
+  if (!wonShareLock) {
+    return c.json(
+      {
+        ok: false,
+        alreadyShared: true,
+        postedAs: 'USER',
+        parentId: null,
+        commentText: '',
+        error: 'Your daily result post is already being submitted.',
+      },
+      200
+    );
+  }
 
-  const result = await submitDailyShareComment({
-    postId: targetPostId,
-    pinnedCommentId,
-    username: player.username,
-    postNumber,
-    challengeName: challengeLabel,
-    timeMs: officialTimeMs,
-    rank,
-    streak:
-      kind === 'twist-daily'
-        ? profile?.twistStreak ?? 0
-        : profile?.streak ?? 0,
-    allowRunAsUser: Boolean(body.allowRunAsUser),
-    userNote: rawNote || undefined,
-    sequence: body.sequence,
-    keyLog: body.keyLog,
-  });
+  let result;
+  try {
+    const pinnedCommentId =
+      !rawNote && targetPostId
+        ? await ensurePinnedDailyResultsComment({
+            postId: targetPostId,
+            dayKey,
+            postNumber,
+            soloName: daily.solo.name,
+            formattedDate: daily.formattedDate,
+          }).catch(() => null)
+        : null;
 
-  if (result.postedAs === 'USER') {
-    await Promise.all([
-      redis.set(dailyLockKey, '1', {
-        expiration: new Date(Date.now() + BOARD_CONFIG.dailyKeyTtlSec * 1000),
-      }),
-      kind === 'solo-daily' || kind === 'duel-daily' || kind === 'twist-daily'
-        ? redis.set(REDIS_KEYS.shareLock(dayKey, kind, player.userId), '1', {
-            expiration: new Date(Date.now() + BOARD_CONFIG.dailyKeyTtlSec * 1000),
-          })
-        : Promise.resolve(),
-    ]);
+    result = await submitDailyShareComment({
+      postId: targetPostId,
+      pinnedCommentId,
+      username: player.username,
+      postNumber,
+      challengeName: challengeLabel,
+      timeMs: officialTimeMs,
+      rank,
+      streak:
+        kind === 'twist-daily'
+          ? profile?.twistStreak ?? 0
+          : profile?.streak ?? 0,
+      allowRunAsUser: Boolean(body.allowRunAsUser),
+      userNote: rawNote || undefined,
+      sequence: body.sequence,
+      keyLog: body.keyLog,
+    });
+
+    if (result.postedAs === 'USER') {
+      await Promise.all([
+        redis.set(dailyLockKey, '1', {
+          expiration: new Date(Date.now() + BOARD_CONFIG.dailyKeyTtlSec * 1000),
+        }),
+        kind === 'solo-daily' || kind === 'duel-daily' || kind === 'twist-daily'
+          ? redis.set(REDIS_KEYS.shareLock(dayKey, kind, player.userId), '1', {
+              expiration: new Date(Date.now() + BOARD_CONFIG.dailyKeyTtlSec * 1000),
+            })
+          : Promise.resolve(),
+      ]);
+    }
+  } finally {
+    await redis.del(shareInFlightKey).catch(() => undefined);
   }
 
   return c.json(
@@ -1336,18 +1442,37 @@ api.post('/challenge/suggest', async (c) => {
   if (!player) {
     return c.json({ error: 'Log in required to suggest a challenge.' }, 401);
   }
+  const dayKey = getUtcDayKey();
+  const cooldownOk = await checkRateLimit({
+    scope: 'suggest-cd',
+    subject: player.userId,
+    maxCount: 1,
+    windowSec: 60,
+  });
+  if (!cooldownOk) {
+    return c.json({ error: 'Please wait a minute before suggesting another challenge.' }, 429);
+  }
+  const dailyKey = REDIS_KEYS.suggestDailyCount(dayKey, player.userId);
+  const dailyCount = await redis.incrBy(dailyKey, 1);
+  if (dailyCount === 1) {
+    await redis.expire(dailyKey, 48 * 3600);
+  }
+  if (dailyCount > 3) {
+    return c.json({ error: 'You can suggest up to 3 challenges per day.' }, 429);
+  }
+
   const body = await c.req.json<ChallengeSuggestRequest>();
   const kind = body.kind === 'duel' ? 'duel' : 'solo';
   const validRules: SuggestedChallengeRule[] = ['classic', 'reverse', 'shuffled', 'double', 'triple'];
   const rule = validRules.includes(body.rule) ? body.rule : 'classic';
   const limitSec = Math.max(8, Math.min(90, Math.round(Number(body.limitSec) || 25)));
-  const cleanName = body.name ? body.name.trim() : undefined;
+  const cleanName =
+    typeof body.name === 'string' ? sanitizeUserVisibleText(body.name).slice(0, 32) : undefined;
 
   if (cleanName && !isRedditSafeChallengeText(cleanName)) {
-    return c.json({ error: 'Please keep challenge names Reddit-safe and friendly.' }, 400);
+    return c.json({ error: 'Please keep challenge names Reddit-safe and free of links.' }, 400);
   }
 
-  const dayKey = getUtcDayKey();
   const postId = (await redis.get(REDIS_KEYS.dailyPost(dayKey))) ?? context.postId ?? '';
 
   const res = await submitChallengeSuggestionComment({
@@ -1459,17 +1584,18 @@ api.post('/twist/start', async (c) => {
   if (!player) {
     return c.json({ error: 'Log in to Reddit to play Daily Twist.' }, 401);
   }
-
-  let requestedDayKey: string | undefined;
-  try {
-    const body = await c.req.json<{ dayKey?: string }>();
-    requestedDayKey = body.dayKey;
-  } catch {
-    requestedDayKey = undefined;
+  const rateOk = await checkRateLimit({
+    scope: 'twist-start',
+    subject: player.userId,
+    maxCount: 30,
+    windowSec: 600,
+  });
+  if (!rateOk) {
+    return c.json({ error: 'Too many starts. Please wait a few minutes.' }, 429);
   }
 
-  const dayKey =
-    requestedDayKey && isValidDayKey(requestedDayKey) ? requestedDayKey : getUtcDayKey();
+  // Always derive dayKey server-side so past-day FINAL boards are immutable and streaks can't be farmed
+  const dayKey = getUtcDayKey();
   const postNumber = await getOrAssignPostNumber(dayKey, false);
   const lockedSchedule = await getOrLockDailySchedule(dayKey);
   const twist = getTwistSpecByRuleId(lockedSchedule.twistRuleId);
@@ -1550,6 +1676,7 @@ api.post('/twist/finish', async (c) => {
     serverNowMs: nowMs,
     falseStarted: Boolean(body.falseStarted),
     allowIncomplete,
+    maxKeyTimestampMs: token.limitMs + 2_000,
   });
 
   if (!validation.valid) {

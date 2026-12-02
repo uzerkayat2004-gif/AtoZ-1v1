@@ -219,6 +219,7 @@ export type PlayerProfile = {
   bossesBeaten?: number | undefined;
   bossBadges?: string[] | undefined;
   showRankFlair?: boolean | undefined;
+  challengeLeadAlerts?: boolean | undefined;
   cupChampUntil?: number | undefined;
   letterStats: Record<string, { totalMs: number; count: number }>;
   createdAt: number;
@@ -508,6 +509,7 @@ export type CupFinishMatchRequest = {
     falseStarted: boolean;
     timedOut: boolean;
   }>;
+  practiceGuideUsed?: boolean | undefined;
 };
 
 export type CupFinishMatchResponse = {
@@ -834,6 +836,8 @@ export type CustomChallenge = {
   explainerClipId: string;
   ruleLabel: string;
   ruleDescription: string;
+  customTitle?: string | null | undefined;
+  customDescription?: string | null | undefined;
   sequence: string[];
   limitMs: number;
   clickOnly: boolean;
@@ -846,6 +850,8 @@ export type CustomChallenge = {
   durationLabel?: string | undefined;
   approveJoiners: boolean;
   createdAt: number;
+  editedAt?: number | null | undefined;
+  rulesChangedResetAt?: number | null | undefined;
   expiresAt: number | null;
   closedAt?: number | null | undefined;
   quotaCounted?: boolean | undefined;
@@ -858,6 +864,10 @@ export type CustomChallenge = {
   taunts?: FriendTauntConfig | undefined;
   participants: Record<string, CustomChallengeParticipant>;
   entries: CustomChallengeEntry[];
+  leaderChangedAt?: number | null | undefined;
+  hostReclaimedAt?: number | null | undefined;
+  lastLeadAlertLeaderUserId?: string | null | undefined;
+  lastLeadAlertAt?: number | null | undefined;
   liveInviteRoomByUser?: Record<string, string> | undefined;
 };
 
@@ -875,10 +885,20 @@ export type CustomChallengeView = {
   viewerIsHost: boolean;
   viewerJoinStatus: CustomChallengeJoinStatus;
   viewerBestTimeMs: number | null;
+  viewerRank: number | null;
   viewerLiveInviteRoomCode: string | null;
   pendingParticipants: CustomChallengeParticipant[];
   approvedParticipants: CustomChallengeParticipant[];
-  standings: Array<CustomChallengeEntry & { rank: number }>;
+  standings: Array<CustomChallengeEntry & { rank: number; gapToFirstMs: number | null }>;
+  leaderUserId: string | null;
+  leaderUsername: string | null;
+  leaderTimeMs: number | null;
+  leaderChangedAt: number | null;
+  isNewLeaderRecent: boolean;
+  leaderBannerText: string | null;
+  hostBeatenByUsername: string | null;
+  hostBeatenByTimeMs: number | null;
+  hostBeatenByGapMs: number | null;
   remainingDailyQuota: number;
 };
 
@@ -895,6 +915,9 @@ export type MyChallengeSummary = {
   postId: string | null;
   postUrl: string | null;
   createdAt: number;
+  editedAt?: number | null | undefined;
+  rulesChangedResetAt?: number | null | undefined;
+  customDescription?: string | null | undefined;
   expiresAt: number | null;
   closedAt: number | null;
   timeLeftLabel: string;
@@ -933,9 +956,12 @@ export type VoiceSessionState = {
   seenExplainersToday: Record<string, boolean>;
 };
 
+export type DevvitClientPlatform = 'android-app' | 'ios-app' | 'shreddit-web' | 'unknown';
+
 export type InitPayload = {
   loggedIn: boolean;
   serverNow: number;
+  clientPlatform?: DevvitClientPlatform | undefined;
   postId: string | null;
   postDayKey: string;
   todayKey: string;
@@ -957,6 +983,7 @@ export type InitPayload = {
   trollStatus?: TrollStatus | undefined;
   cupSummary: CupSummary;
   inviteRoomCode?: string | null | undefined;
+  postCustomChallengeId?: string | null | undefined;
   customChallenge?: CustomChallengeView | null | undefined;
   postedResultToday?: boolean | undefined;
   voiceState?: VoiceSessionState | undefined;

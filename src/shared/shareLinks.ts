@@ -1,3 +1,4 @@
+import type { DevvitClientPlatform } from './types';
 import { formatMs } from './typingEngine';
 
 export const REDDIT_APP_STORE_LINKS = {
@@ -70,6 +71,15 @@ export function generateChallengeJoinCode(seed?: string): string {
       h = Math.imul(h ^ (h >>> 15), 2246822519) >>> 0;
       h = (h + 0x9e3779b9) >>> 0;
       out += chars[h % chars.length]!;
+    }
+    return out;
+  }
+
+  const bytes = new Uint8Array(CHALLENGE_JOIN_CODE_LENGTH);
+  if (typeof globalThis.crypto?.getRandomValues === 'function') {
+    globalThis.crypto.getRandomValues(bytes);
+    for (let i = 0; i < CHALLENGE_JOIN_CODE_LENGTH; i++) {
+      out += chars[bytes[i]! % chars.length]!;
     }
     return out;
   }
@@ -171,13 +181,124 @@ export function buildFriendRoomSharePayload(params: {
   };
 }
 
+export type MobileWebDetectionInput = {
+  userAgent?: string | undefined;
+  devvitClientName?: string | null | undefined;
+  bridgeClientCode?: number | null | undefined;
+  hasNativeVersion?: boolean | undefined;
+  hasShredditVersion?: boolean | undefined;
+  serverClientPlatform?: DevvitClientPlatform | null | undefined;
+};
+
+type BridgeInspectShape = {
+  client?: number;
+  nativeVersion?: unknown;
+  shredditVersion?: unknown;
+};
+
+function readRawBridgeFromWindow(): BridgeInspectShape | null {
+  const g = globalThis as {
+    window?: { name?: string };
+    location?: { hash?: string };
+  };
+  try {
+    const winName = g.window?.name;
+    if (typeof winName === 'string' && winName.trim().startsWith('{')) {
+      const parsed = JSON.parse(winName) as BridgeInspectShape;
+      if (parsed && typeof parsed === 'object') return parsed;
+    }
+  } catch {
+    // ignore malformed window.name
+  }
+  try {
+    const hash = g.location?.hash;
+    if (typeof hash === 'string' && hash.length > 1) {
+      const decoded = decodeURIComponent(hash.slice(1));
+      if (decoded.trim().startsWith('{')) {
+        const parsed = JSON.parse(decoded) as BridgeInspectShape;
+        if (parsed && typeof parsed === 'object') return parsed;
+      }
+    }
+  } catch {
+    // ignore malformed location.hash
+  }
+  return null;
+}
+
+export function readDevvitClientSignalsFromRuntime(
+  serverClientPlatform?: DevvitClientPlatform | null | undefined
+): MobileWebDetectionInput {
+  const g = globalThis as {
+    devvit?: {
+      context?: {
+        client?: { name?: string; version?: unknown } | undefined;
+      };
+    };
+    navigator?: { userAgent?: string };
+  };
+  const bridge = readRawBridgeFromWindow();
+  const ua = typeof g.navigator?.userAgent === 'string' ? g.navigator.userAgent : '';
+  return {
+    userAgent: ua,
+    devvitClientName: g.devvit?.context?.client?.name ?? null,
+    bridgeClientCode: typeof bridge?.client === 'number' ? bridge.client : null,
+    hasNativeVersion: Boolean(g.devvit?.context?.client?.version || bridge?.nativeVersion),
+    hasShredditVersion: Boolean(bridge?.shredditVersion),
+    serverClientPlatform: serverClientPlatform ?? null,
+  };
+}
+
+/**
+ * Classifies Devvit's host runtime platform from official Devvit context & bridge signals.
+ * Bridge client enum (@devvit/protos): 1 = ANDROID, 2 = IOS, 3 = SHREDDIT, 0 = UNSPECIFIED.
+ */
+export function resolveDevvitClientPlatform(
+  signals: MobileWebDetectionInput
+): DevvitClientPlatform {
+  const name = signals.devvitClientName?.trim().toUpperCase();
+  const ua = signals.userAgent ?? '';
+
+  if (name === 'ANDROID' || signals.bridgeClientCode === 1 || signals.serverClientPlatform === 'android-app') {
+    return 'android-app';
+  }
+  if (name === 'IOS' || signals.bridgeClientCode === 2 || signals.serverClientPlatform === 'ios-app') {
+    return 'ios-app';
+  }
+  if (signals.hasNativeVersion || /Reddit(?:App)?/i.test(ua)) {
+    return /Android/i.test(ua) ? 'android-app' : 'ios-app';
+  }
+  if (
+    signals.bridgeClientCode === 3 ||
+    signals.hasShredditVersion ||
+    signals.serverClientPlatform === 'shreddit-web'
+  ) {
+    return 'shreddit-web';
+  }
+  return 'unknown';
+}
+
+/**
+ * Shows the "Open in Reddit app" banner ONLY when we are certain the user is
+ * viewing on a mobile web browser (e.g. Chrome/Safari on reddit.com Shreddit).
+ * Returns false inside Reddit Android/iOS native apps, on desktop, or whenever
+ * Devvit platform signals are absent/ambiguous.
+ */
 export function isMobileBrowserOutsideRedditApp(
-  userAgent?: string
+  input?: string | MobileWebDetectionInput
 ): boolean {
-  const ua =
-    userAgent ?? (typeof navigator !== 'undefined' ? navigator.userAgent : '');
+  const signals: MobileWebDetectionInput =
+    typeof input === 'string'
+      ? { ...readDevvitClientSignalsFromRuntime(), userAgent: input }
+      : input ?? readDevvitClientSignalsFromRuntime();
+
+  const platform = resolveDevvitClientPlatform(signals);
+  if (platform !== 'shreddit-web') {
+    return false;
+  }
+
+  const ua = signals.userAgent ?? '';
   if (!ua) return false;
   const isMobileUa = /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
-  const isRedditApp = /Reddit/i.test(ua);
-  return isMobileUa && !isRedditApp;
+  const isRedditAppUa = /Reddit(?:App)?/i.test(ua);
+  return isMobileUa && !isRedditAppUa;
 }

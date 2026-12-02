@@ -8,7 +8,7 @@ import {
   LIVE_MATCH_CONFIG,
 } from '../../shared/config';
 import { pickBossForDay } from '../../shared/bosses';
-import { getCountryByCode, isValidCountryCode } from '../../shared/countries';
+import { CONTINENTS, getCountryByCode, isValidCountryCode } from '../../shared/countries';
 import { computeInactivityDecay } from '../../shared/elo';
 import {
   buildBotGhostOffsets,
@@ -37,6 +37,7 @@ import {
   getDuelChallengeForDay,
   getSoloChallengeForDay,
   getUtcDayKey,
+  getYesterdayDayKey,
 } from '../../shared/calendar';
 import type { LockedDailySchedule } from '../../shared/rules';
 import { getDailyAnnouncerForDay } from '../../shared/voices';
@@ -86,6 +87,8 @@ export const REDIS_KEYS = {
   customRace: (raceId: string) => `custom:race:${raceId}`,
   postCustomChallenge: (postId: string) => `post:${postId}:customChallengeId`,
   challengePost: (challengeId: string) => `custom:post:${challengeId}`,
+  customLeadAlertLock: (challengeId: string, changedAtMs: number) =>
+    `custom:leadAlert:${challengeId}:${changedAtMs}`,
   customJoinCode: (code: string) => `custom:code:${code.trim().toUpperCase()}`,
   userChallengesMade: (userId: string) => `custom:made:${userId}`,
   userChallengesJoined: (userId: string) => `custom:joined:${userId}`,
@@ -141,7 +144,53 @@ export const REDIS_KEYS = {
   voiceWelcomeSeen: (userId: string) => `voice:welcome:${userId}`,
   voiceExplainerSeen: (dayKey: string, userId: string, ruleId: string) =>
     `voice:explainer:${dayKey}:${userId}:${ruleId}`,
+  rateLimitBucket: (scope: string, subject: string, bucket: number) =>
+    `ratelimit:${scope}:${subject}:${bucket}`,
+  suggestDailyCount: (dayKey: string, userId: string) => `suggest:daily:${dayKey}:${userId}`,
+  customPostLock: (challengeId: string) => `custom:postlock:${challengeId}`,
+  liveRequestCooldown: (challengeId: string, userId: string) =>
+    `custom:livereqcd:${challengeId}:${userId}`,
+  cupSession: (dayKey: string, matchId: string, userId: string) =>
+    `cup:session:${dayKey}:${matchId}:${userId}`,
 };
+
+/**
+ * Atomic per-window rate limiter using Redis INCRBY.
+ * Returns true if the request is within `maxCount` for the current `windowSec` bucket.
+ */
+export async function checkRateLimit(params: {
+  scope: string;
+  subject: string;
+  maxCount: number;
+  windowSec: number;
+  nowMs?: number | undefined;
+}): Promise<boolean> {
+  const nowMs = params.nowMs ?? Date.now();
+  const bucket = Math.floor(nowMs / (params.windowSec * 1000));
+  const key = REDIS_KEYS.rateLimitBucket(params.scope, params.subject, bucket);
+  try {
+    const count = await redis.incrBy(key, 1);
+    if (count === 1) {
+      await redis.expire(key, params.windowSec + 5);
+    }
+    return count <= params.maxCount;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Atomic one-shot lock acquisition via Redis INCRBY.
+ * Returns true ONLY for the first caller while the key is live (ttlSec).
+ */
+export async function tryAcquireAtomicLock(lockKey: string, ttlSec: number): Promise<boolean> {
+  const count = await redis.incrBy(lockKey, 1);
+  if (count === 1) {
+    await redis.expire(lockKey, Math.max(1, Math.ceil(ttlSec)));
+    return true;
+  }
+  return false;
+}
 
 export function createRandomId(prefix: string): string {
   const bytes = new Uint8Array(6);
@@ -153,13 +202,21 @@ export function createRandomId(prefix: string): string {
 /**
  * Adds a tiny monotonic tiebreaker fraction so equal scores sort by earliest submission.
  * Note: Math.floor(score) always recovers the exact integer ms / composite score.
+ * - For Win Streak composite scores (>= 1e9, single-day board), uses UTC day-offset
+ *   scaled by 1e8 so float64 preserves sub-second tie precision without collapsing.
+ * - For normal scores (< 1e9), uses ms since 2023-11-14 scaled by 1e12 (monotonic to 2055).
  */
 export function buildTieBreakScore(rawIntScore: number, nowMs: number = Date.now()): number {
-  const epochOrigin = 1_790_000_000_000;
+  const base = Math.floor(rawIntScore);
+  if (base >= BOARD_CONFIG.winStreakLateOffset) {
+    const dayOffsetMs = ((nowMs % 86_400_000) + 86_400_000) % 86_400_000;
+    const fraction = Math.min(0.99, Math.max(0.000001, dayOffsetMs / 100_000_000));
+    return base + fraction;
+  }
+  const epochOrigin = 1_700_000_000_000; // 2023-11-14T22:13:20Z
   const clamped = Math.max(0, nowMs - epochOrigin);
-  const scale = rawIntScore >= BOARD_CONFIG.winStreakLateOffset ? 1e12 : 1e11;
-  const fraction = Math.min(0.99, Math.max(0.000001, clamped / scale));
-  return Math.floor(rawIntScore) + fraction;
+  const fraction = Math.min(0.99, Math.max(0.000001, clamped / 1e12));
+  return base + fraction;
 }
 
 function parseIntOrDefault(val: string | undefined, fallback: number): number {
@@ -321,6 +378,36 @@ export async function getProfile(
     parseIntOrDefault(raw['challengeMakerCount'], 0)
   );
 
+  const todayKey = getUtcDayKey(nowMs);
+  const yesterdayKey = getYesterdayDayKey(todayKey);
+  const lastStreakDay = raw['lastStreakDay'] ? raw['lastStreakDay'] : null;
+  const activeDailyStreak =
+    lastStreakDay === todayKey || lastStreakDay === yesterdayKey
+      ? parseIntOrDefault(raw['streak'], 0)
+      : 0;
+  const lastTwistStreakDay = raw['lastTwistStreakDay'] ? raw['lastTwistStreakDay'] : null;
+  const activeTwistStreak =
+    lastTwistStreakDay === todayKey || lastTwistStreakDay === yesterdayKey
+      ? parseIntOrDefault(raw['twistStreak'], 0)
+      : 0;
+  const lastTrollStreakDay = raw['lastTrollStreakDay'] ? raw['lastTrollStreakDay'] : null;
+  const activeTrollStreak =
+    lastTrollStreakDay === todayKey || lastTrollStreakDay === yesterdayKey
+      ? parseIntOrDefault(raw['trollStreak'], 0)
+      : 0;
+
+  let bossBadges: string[] = [];
+  if (raw['bossBadges']) {
+    try {
+      const parsed: unknown = JSON.parse(raw['bossBadges']);
+      if (Array.isArray(parsed)) {
+        bossBadges = parsed.filter((b): b is string => typeof b === 'string');
+      }
+    } catch {
+      bossBadges = [];
+    }
+  }
+
   return {
     userId,
     username: rawUsername,
@@ -337,7 +424,7 @@ export async function getProfile(
       parseIntOrDefault(raw['rankedWinStreak'], 0)
     ),
     eloDeltaToday:
-      raw['eloDeltaDayKey'] === getUtcDayKey(nowMs)
+      raw['eloDeltaDayKey'] === todayKey
         ? parseIntOrDefault(raw['eloDeltaToday'], 0)
         : 0,
     eloDeltaDayKey: raw['eloDeltaDayKey'] ? raw['eloDeltaDayKey'] : undefined,
@@ -348,23 +435,24 @@ export async function getProfile(
     sprintPbMs: Number.isFinite(sprintParsed) && sprintParsed > 0 ? sprintParsed : null,
     pbOffsetsMs: parsePbOffsets(raw['pbOffsetsMs']),
     recentTimes: parseRecentTimes(raw['recentTimes']),
-    streak: parseIntOrDefault(raw['streak'], 0),
+    streak: activeDailyStreak,
     bestStreak: parseIntOrDefault(raw['bestStreak'], 0),
-    lastStreakDay: raw['lastStreakDay'] ? raw['lastStreakDay'] : null,
+    lastStreakDay,
     cupWins: parseIntOrDefault(raw['cupWins'], 0),
     cupPodiums: parseIntOrDefault(raw['cupPodiums'], 0),
     challengeMakerCount: effectiveChallengeMakerCount,
-    twistStreak: parseIntOrDefault(raw['twistStreak'], 0),
+    twistStreak: activeTwistStreak,
     bestTwistStreak: parseIntOrDefault(raw['bestTwistStreak'], 0),
-    lastTwistStreakDay: raw['lastTwistStreakDay'] ? raw['lastTwistStreakDay'] : null,
-    trollStreak: parseIntOrDefault(raw['trollStreak'], 0),
+    lastTwistStreakDay,
+    trollStreak: activeTrollStreak,
     bestTrollStreak: parseIntOrDefault(raw['bestTrollStreak'], 0),
-    lastTrollStreakDay: raw['lastTrollStreakDay'] ? raw['lastTrollStreakDay'] : null,
+    lastTrollStreakDay,
     gremlinsSlain: parseIntOrDefault(raw['gremlinsSlain'], 0),
     gremlinBadgeUnlocked: raw['gremlinBadgeUnlocked'] === '1',
     bossesBeaten: parseIntOrDefault(raw['bossesBeaten'], 0),
-    bossBadges: raw['bossBadges'] ? (JSON.parse(raw['bossBadges']) as string[]) : [],
+    bossBadges,
     showRankFlair: raw['showRankFlair'] !== '0',
+    challengeLeadAlerts: raw['challengeLeadAlerts'] !== '0',
     cupChampUntil: parseIntOrDefault(raw['cupChampUntil'], 0),
     letterStats: parseLetterStats(raw['letterStats']),
     createdAt: parseIntOrDefault(raw['createdAt'], Date.now()),
@@ -413,6 +501,7 @@ export async function getOrCreateProfile(params: {
       bossesBeaten: 0,
       bossBadges: [],
       showRankFlair: true,
+      challengeLeadAlerts: true,
       cupChampUntil: 0,
       letterStats: {},
       createdAt: nowMs,
@@ -449,6 +538,7 @@ export async function getOrCreateProfile(params: {
       bossesBeaten: '0',
       bossBadges: '[]',
       showRankFlair: '1',
+      challengeLeadAlerts: '1',
       cupChampUntil: '0',
       letterStats: '{}',
       createdAt: String(nowMs),
@@ -526,10 +616,14 @@ export async function updatePlayerCountry(params: {
     countryCode: nextCountry.code,
     countryUpdatedAt: String(nowMs),
   });
-  await syncUserGeoSortedSets(params.userId, existing.rating, nextCountry.code);
+  // Re-read current rating so a concurrent ranked finish isn't clobbered with stale Elo
+  const freshRatingRaw = await redis.hGet(REDIS_KEYS.profile(params.userId), 'rating');
+  const freshRating = parseIntOrDefault(freshRatingRaw, existing.rating);
+  await syncUserGeoSortedSets(params.userId, freshRating, nextCountry.code);
 
   const updated: PlayerProfile = {
     ...existing,
+    rating: freshRating,
     countryCode: nextCountry.code,
     countryUpdatedAt: nowMs,
     countryChosen: true,
@@ -595,7 +689,8 @@ export async function updateRankedRatingAndRecord(
   newWinStreak: number = 0,
   nowMs: number = Date.now()
 ): Promise<PlayerProfile | null> {
-  const profile = await getProfile(userId);
+  if (!Number.isFinite(newRating)) return null;
+  const profile = await getProfile(userId, nowMs);
   if (!profile) return null;
   const clamped = Math.max(0, Math.round(newRating));
   const rankedWins = profile.rankedWins + (won ? 1 : 0);
@@ -980,25 +1075,32 @@ export async function recordSoloDailyBoardEntry(params: {
   timeMs: number;
   unverified: boolean;
   nowMs?: number | undefined;
-}): Promise<{ rank: number | null; totalPlayers: number }> {
+}): Promise<{ rank: number | null; totalPlayers: number; recorded: boolean }> {
   const doneKey = REDIS_KEYS.soloDone(params.dayKey, params.userId);
   const boardKey = REDIS_KEYS.lbSolo(params.dayKey);
 
-  await redis.set(
-    doneKey,
-    JSON.stringify({
-      officialTimeMs: params.timeMs,
-      passed: true,
-      unverified: params.unverified,
-      createdAt: params.nowMs ?? Date.now(),
-    }),
-    { expiration: new Date(Date.now() + BOARD_CONFIG.dailyKeyTtlSec * 1000) }
+  // Atomic first-finish lock so concurrent tabs/requests can never overwrite the official first finish
+  const wonFirstLock = await tryAcquireAtomicLock(
+    `${doneKey}:lock`,
+    BOARD_CONFIG.dailyKeyTtlSec
   );
+  if (wonFirstLock) {
+    await redis.set(
+      doneKey,
+      JSON.stringify({
+        officialTimeMs: params.timeMs,
+        passed: true,
+        unverified: params.unverified,
+        createdAt: params.nowMs ?? Date.now(),
+      }),
+      { expiration: new Date(Date.now() + BOARD_CONFIG.dailyKeyTtlSec * 1000) }
+    );
 
-  if (!params.unverified) {
-    const score = buildTieBreakScore(params.timeMs, params.nowMs);
-    await redis.zAdd(boardKey, { member: params.userId, score });
-    await redis.expire(boardKey, BOARD_CONFIG.dailyKeyTtlSec);
+    if (!params.unverified) {
+      const score = buildTieBreakScore(params.timeMs, params.nowMs);
+      await redis.zAdd(boardKey, { member: params.userId, score });
+      await redis.expire(boardKey, BOARD_CONFIG.dailyKeyTtlSec);
+    }
   }
 
   const [rankZero, total] = await Promise.all([
@@ -1009,6 +1111,7 @@ export async function recordSoloDailyBoardEntry(params: {
   return {
     rank: rankZero !== undefined ? rankZero + 1 : null,
     totalPlayers: total,
+    recorded: wonFirstLock,
   };
 }
 
@@ -1023,29 +1126,40 @@ export async function recordDuelDailyBoardEntry(params: {
   streakClean: boolean;
   unverified: boolean;
   nowMs?: number | undefined;
-}): Promise<{ rank: number | null; totalPlayers: number; percentileFaster: number | null }> {
+}): Promise<{
+  rank: number | null;
+  totalPlayers: number;
+  percentileFaster: number | null;
+  recorded: boolean;
+}> {
   const doneKey = REDIS_KEYS.duelDone(params.dayKey, params.userId);
   const boardKey = REDIS_KEYS.lbDuel(params.dayKey);
 
-  await redis.set(
-    doneKey,
-    JSON.stringify({
-      officialScore: params.boardScore,
-      officialTimeMs: params.officialTimeMs,
-      streakCount: params.streakCount,
-      streakGamesPlayed: params.streakGamesPlayed,
-      streakTimesMs: params.streakTimesMs,
-      streakClean: params.streakClean,
-      unverified: params.unverified,
-      createdAt: params.nowMs ?? Date.now(),
-    }),
-    { expiration: new Date(Date.now() + BOARD_CONFIG.dailyKeyTtlSec * 1000) }
+  const wonFirstLock = await tryAcquireAtomicLock(
+    `${doneKey}:lock`,
+    BOARD_CONFIG.dailyKeyTtlSec
   );
+  if (wonFirstLock) {
+    await redis.set(
+      doneKey,
+      JSON.stringify({
+        officialScore: params.boardScore,
+        officialTimeMs: params.officialTimeMs,
+        streakCount: params.streakCount,
+        streakGamesPlayed: params.streakGamesPlayed,
+        streakTimesMs: params.streakTimesMs,
+        streakClean: params.streakClean,
+        unverified: params.unverified,
+        createdAt: params.nowMs ?? Date.now(),
+      }),
+      { expiration: new Date(Date.now() + BOARD_CONFIG.dailyKeyTtlSec * 1000) }
+    );
 
-  if (!params.unverified) {
-    const score = buildTieBreakScore(params.boardScore, params.nowMs);
-    await redis.zAdd(boardKey, { member: params.userId, score });
-    await redis.expire(boardKey, BOARD_CONFIG.dailyKeyTtlSec);
+    if (!params.unverified) {
+      const score = buildTieBreakScore(params.boardScore, params.nowMs);
+      await redis.zAdd(boardKey, { member: params.userId, score });
+      await redis.expire(boardKey, BOARD_CONFIG.dailyKeyTtlSec);
+    }
   }
 
   const [rankZero, total] = await Promise.all([
@@ -1055,7 +1169,7 @@ export async function recordDuelDailyBoardEntry(params: {
 
   const rank = rankZero !== undefined ? rankZero + 1 : null;
   const percentileFaster = rank !== null ? computePercentileFaster(rank, total) : null;
-  return { rank, totalPlayers: total, percentileFaster };
+  return { rank, totalPlayers: total, percentileFaster, recorded: wonFirstLock };
 }
 
 export type StoredStreakProgress = {
@@ -1308,10 +1422,13 @@ function getBoardConfig(
       return { key: REDIS_KEYS.lbCupWins, reverse: true };
     case 'ranked': {
       if (scope === 'continent' && filterCode) {
-        return { key: REDIS_KEYS.rankCont(filterCode), reverse: true };
+        const cleanCont = filterCode.trim().toUpperCase();
+        if (CONTINENTS.some((c) => c.code === cleanCont)) {
+          return { key: REDIS_KEYS.rankCont(cleanCont), reverse: true };
+        }
       }
-      if (scope === 'country' && filterCode) {
-        return { key: REDIS_KEYS.rankCountry(filterCode), reverse: true };
+      if (scope === 'country' && filterCode && isValidCountryCode(filterCode)) {
+        return { key: REDIS_KEYS.rankCountry(filterCode.trim().toUpperCase()), reverse: true };
       }
       return { key: REDIS_KEYS.rankWorld, reverse: true };
     }
@@ -1495,11 +1612,19 @@ export async function fetchBoard(
 
 export async function updatePlayerPreferences(params: {
   userId: string;
-  showRankFlair: boolean;
+  showRankFlair?: boolean | undefined;
+  challengeLeadAlerts?: boolean | undefined;
 }): Promise<PlayerProfile | null> {
-  await redis.hSet(REDIS_KEYS.profile(params.userId), {
-    showRankFlair: params.showRankFlair ? '1' : '0',
-  });
+  const fields: Record<string, string> = {};
+  if (typeof params.showRankFlair === 'boolean') {
+    fields['showRankFlair'] = params.showRankFlair ? '1' : '0';
+  }
+  if (typeof params.challengeLeadAlerts === 'boolean') {
+    fields['challengeLeadAlerts'] = params.challengeLeadAlerts ? '1' : '0';
+  }
+  if (Object.keys(fields).length > 0) {
+    await redis.hSet(REDIS_KEYS.profile(params.userId), fields);
+  }
   return getProfile(params.userId);
 }
 
@@ -1940,7 +2065,13 @@ export async function getUserRulePbGhosts(
   userId: string,
   ruleIds: readonly string[]
 ): Promise<Record<string, UserRulePbGhost>> {
-  const unique = [...new Set(ruleIds.filter(Boolean))];
+  const unique = [
+    ...new Set(
+      ruleIds
+        .filter((id): id is string => typeof id === 'string' && /^[a-z0-9:_-]{2,64}$/i.test(id))
+        .slice(0, 50)
+    ),
+  ];
   const entries = await Promise.all(
     unique.map(async (ruleId) => [ruleId, await getUserRulePbGhost(userId, ruleId)] as const)
   );
@@ -2097,12 +2228,44 @@ export async function consumeTwistRaceToken(
   raceId: string,
   userId: string
 ): Promise<StoredTwistToken | null> {
+  if (!/^twist_[a-z0-9]+_[a-f0-9]{12}$/i.test(raceId)) return null;
   const key = REDIS_KEYS.twistRace(raceId);
+  if (typeof redis.watch === 'function') {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const txn = await redis.watch(key);
+      const raw = await redis.get(key);
+      if (!raw) {
+        await txn.unwatch();
+        return null;
+      }
+      let parsed: StoredTwistToken;
+      try {
+        parsed = JSON.parse(raw) as StoredTwistToken;
+      } catch {
+        await txn.unwatch();
+        return null;
+      }
+      if (parsed.used || parsed.userId !== userId) {
+        await txn.unwatch();
+        return null;
+      }
+      await txn.multi();
+      await txn.set(key, JSON.stringify({ ...parsed, used: true }), {
+        expiration: new Date(Date.now() + 60_000),
+      });
+      const res = await txn.exec();
+      if (res) return parsed;
+    }
+    return null;
+  }
+
   const raw = await redis.get(key);
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as StoredTwistToken;
     if (parsed.used || parsed.userId !== userId) return null;
+    const won = await tryAcquireAtomicLock(`${key}:used`, 120);
+    if (!won) return null;
     await redis.set(key, JSON.stringify({ ...parsed, used: true }), {
       expiration: new Date(Date.now() + 60_000),
     });
@@ -2138,67 +2301,89 @@ export async function recordTwistDailyFinish(params: {
   let isOfficialFirstFinish = false;
 
   if (!existingDone && params.passed && params.timeMs !== null) {
-    isOfficialFirstFinish = true;
-    await Promise.all([
-      redis.set(
-        doneKey,
-        JSON.stringify({
-          officialTimeMs: params.timeMs,
-          beatBoss: params.beatBoss,
-          deadAtLetter: params.deadAtLetter,
-        }),
-        { expiration: new Date(nowMs + BOARD_CONFIG.dailyKeyTtlSec * 1000) }
-      ),
-      redis.zAdd(lbKey, {
-        member: params.userId,
-        score: buildTieBreakScore(params.timeMs, nowMs),
-      }),
-      redis.expire(lbKey, BOARD_CONFIG.dailyKeyTtlSec),
-    ]);
-
-    // Track real run times for adaptive Boss difficulty
-    const timesRaw = await redis.get(REDIS_KEYS.twistTimes(params.dayKey));
-    const prevTimes: number[] = timesRaw ? (JSON.parse(timesRaw) as number[]) : [];
-    const nextTimes = [...prevTimes, params.timeMs].slice(-100);
-    await redis.set(REDIS_KEYS.twistTimes(params.dayKey), JSON.stringify(nextTimes), {
-      expiration: new Date(nowMs + BOARD_CONFIG.dailyKeyTtlSec * 1000),
-    });
-
-    // Advance Twist streak independently from Solo/1v1 streak
-    const profRaw = await redis.hGetAll(REDIS_KEYS.profile(params.userId));
-    const prevTwistStreak = parseIntOrDefault(profRaw['twistStreak'], 0);
-    const prevBest = parseIntOrDefault(profRaw['bestTwistStreak'], 0);
-    const lastDay = profRaw['lastTwistStreakDay'] ? profRaw['lastTwistStreakDay'] : null;
-    const streakOut = advanceDailyStreak(
-      {
-        streak: prevTwistStreak,
-        bestStreak: prevBest,
-        lastStreakDay: lastDay,
-      },
-      params.dayKey,
-      params.yesterdayKey
+    const wonFirstLock = await tryAcquireAtomicLock(
+      `${doneKey}:lock`,
+      BOARD_CONFIG.dailyKeyTtlSec
     );
-    await redis.hSet(REDIS_KEYS.profile(params.userId), {
-      twistStreak: String(streakOut.streak),
-      bestTwistStreak: String(streakOut.bestStreak),
-      lastTwistStreakDay: streakOut.lastStreakDay ?? params.dayKey,
-    });
+    if (wonFirstLock) {
+      isOfficialFirstFinish = true;
+      await Promise.all([
+        redis.set(
+          doneKey,
+          JSON.stringify({
+            officialTimeMs: params.timeMs,
+            beatBoss: params.beatBoss,
+            deadAtLetter: params.deadAtLetter,
+          }),
+          { expiration: new Date(nowMs + BOARD_CONFIG.dailyKeyTtlSec * 1000) }
+        ),
+        redis.zAdd(lbKey, {
+          member: params.userId,
+          score: buildTieBreakScore(params.timeMs, nowMs),
+        }),
+        redis.expire(lbKey, BOARD_CONFIG.dailyKeyTtlSec),
+      ]);
+
+      // Track real run times for adaptive Boss difficulty
+      const timesRaw = await redis.get(REDIS_KEYS.twistTimes(params.dayKey));
+      let prevTimes: number[] = [];
+      if (timesRaw) {
+        try {
+          const parsed: unknown = JSON.parse(timesRaw);
+          if (Array.isArray(parsed)) {
+            prevTimes = parsed.filter((n): n is number => typeof n === 'number' && Number.isFinite(n));
+          }
+        } catch {
+          prevTimes = [];
+        }
+      }
+      const nextTimes = [...prevTimes, params.timeMs].slice(-100);
+      await redis.set(REDIS_KEYS.twistTimes(params.dayKey), JSON.stringify(nextTimes), {
+        expiration: new Date(nowMs + BOARD_CONFIG.dailyKeyTtlSec * 1000),
+      });
+
+      // Advance Twist streak independently from Solo/1v1 streak
+      const profRaw = await redis.hGetAll(REDIS_KEYS.profile(params.userId));
+      const prevTwistStreak = parseIntOrDefault(profRaw['twistStreak'], 0);
+      const prevBest = parseIntOrDefault(profRaw['bestTwistStreak'], 0);
+      const lastDay = profRaw['lastTwistStreakDay'] ? profRaw['lastTwistStreakDay'] : null;
+      const streakOut = advanceDailyStreak(
+        {
+          streak: prevTwistStreak,
+          bestStreak: prevBest,
+          lastStreakDay: lastDay,
+        },
+        params.dayKey,
+        params.yesterdayKey
+      );
+      await redis.hSet(REDIS_KEYS.profile(params.userId), {
+        twistStreak: String(streakOut.streak),
+        bestTwistStreak: String(streakOut.bestStreak),
+        lastTwistStreakDay: streakOut.lastStreakDay ?? params.dayKey,
+      });
+    }
   }
 
-  // Boss beaten credit (if first time beating today's Boss on any attempt!)
+  // Boss beaten credit (atomic per user per day so concurrent calls cannot double-count)
   if (params.beatBoss) {
-    const prof = await getProfile(params.userId, nowMs);
-    const badges = prof?.bossBadges ?? [];
-    if (!badges.includes(params.bossBadgeLabel)) {
-      const updatedBadges = [params.bossBadgeLabel, ...badges].slice(0, 50);
-      await Promise.all([
-        redis.incrBy(REDIS_KEYS.twistBeaten(params.dayKey), 1),
-        redis.hIncrBy(REDIS_KEYS.profile(params.userId), 'bossesBeaten', 1),
-        redis.hSet(REDIS_KEYS.profile(params.userId), {
-          bossBadges: JSON.stringify(updatedBadges),
-        }),
-      ]);
-      await redis.expire(REDIS_KEYS.twistBeaten(params.dayKey), BOARD_CONFIG.dailyKeyTtlSec);
+    const wonBossCredit = await tryAcquireAtomicLock(
+      `twist:bossCredit:${params.dayKey}:${params.userId}`,
+      BOARD_CONFIG.dailyKeyTtlSec
+    );
+    if (wonBossCredit) {
+      const prof = await getProfile(params.userId, nowMs);
+      const badges = prof?.bossBadges ?? [];
+      if (!badges.includes(params.bossBadgeLabel)) {
+        const updatedBadges = [params.bossBadgeLabel, ...badges].slice(0, 50);
+        await Promise.all([
+          redis.incrBy(REDIS_KEYS.twistBeaten(params.dayKey), 1),
+          redis.hIncrBy(REDIS_KEYS.profile(params.userId), 'bossesBeaten', 1),
+          redis.hSet(REDIS_KEYS.profile(params.userId), {
+            bossBadges: JSON.stringify(updatedBadges),
+          }),
+        ]);
+        await redis.expire(REDIS_KEYS.twistBeaten(params.dayKey), BOARD_CONFIG.dailyKeyTtlSec);
+      }
     }
   }
 
@@ -2329,12 +2514,44 @@ export async function consumeTrollRaceToken(
   raceId: string,
   userId: string
 ): Promise<StoredTrollToken | null> {
+  if (!/^troll_[a-z0-9]+_[a-f0-9]{12}$/i.test(raceId)) return null;
   const key = REDIS_KEYS.trollRace(raceId);
+  if (typeof redis.watch === 'function') {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const txn = await redis.watch(key);
+      const raw = await redis.get(key);
+      if (!raw) {
+        await txn.unwatch();
+        return null;
+      }
+      let parsed: StoredTrollToken;
+      try {
+        parsed = JSON.parse(raw) as StoredTrollToken;
+      } catch {
+        await txn.unwatch();
+        return null;
+      }
+      if (parsed.used || parsed.userId !== userId) {
+        await txn.unwatch();
+        return null;
+      }
+      await txn.multi();
+      await txn.set(key, JSON.stringify({ ...parsed, used: true }), {
+        expiration: new Date(Date.now() + 60_000),
+      });
+      const res = await txn.exec();
+      if (res) return parsed;
+    }
+    return null;
+  }
+
   const raw = await redis.get(key);
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as StoredTrollToken;
     if (parsed.used || parsed.userId !== userId) return null;
+    const won = await tryAcquireAtomicLock(`${key}:used`, 120);
+    if (!won) return null;
     await redis.set(key, JSON.stringify({ ...parsed, used: true }), {
       expiration: new Date(Date.now() + 60_000),
     });
@@ -2369,57 +2586,77 @@ export async function recordTrollDailyFinish(params: {
   let isOfficialFirstFinish = false;
 
   if (!existingDone && params.passed && params.timeMs !== null) {
-    isOfficialFirstFinish = true;
-    await Promise.all([
-      redis.set(
-        doneKey,
-        JSON.stringify({
-          officialTimeMs: params.timeMs,
-          beatGremlin: params.beatGremlin,
-        }),
-        { expiration: new Date(nowMs + BOARD_CONFIG.dailyKeyTtlSec * 1000) }
-      ),
-      redis.zAdd(lbKey, {
-        member: params.userId,
-        score: buildTieBreakScore(params.timeMs, nowMs),
-      }),
-      redis.expire(lbKey, BOARD_CONFIG.dailyKeyTtlSec),
-    ]);
-
-    const timesRaw = await redis.get(REDIS_KEYS.trollTimes(params.dayKey));
-    const prevTimes: number[] = timesRaw ? (JSON.parse(timesRaw) as number[]) : [];
-    const nextTimes = [...prevTimes, params.timeMs].slice(-100);
-    await redis.set(REDIS_KEYS.trollTimes(params.dayKey), JSON.stringify(nextTimes), {
-      expiration: new Date(nowMs + BOARD_CONFIG.dailyKeyTtlSec * 1000),
-    });
-
-    const profRaw = await redis.hGetAll(REDIS_KEYS.profile(params.userId));
-    const prevStreak = parseIntOrDefault(profRaw['trollStreak'], 0);
-    const prevBest = parseIntOrDefault(profRaw['bestTrollStreak'], 0);
-    const lastDay = profRaw['lastTrollStreakDay'] ? profRaw['lastTrollStreakDay'] : null;
-    const streakOut = advanceDailyStreak(
-      {
-        streak: prevStreak,
-        bestStreak: prevBest,
-        lastStreakDay: lastDay,
-      },
-      params.dayKey,
-      params.yesterdayKey
+    const wonFirstLock = await tryAcquireAtomicLock(
+      `${doneKey}:lock`,
+      BOARD_CONFIG.dailyKeyTtlSec
     );
-    await redis.hSet(REDIS_KEYS.profile(params.userId), {
-      trollStreak: String(streakOut.streak),
-      bestTrollStreak: String(streakOut.bestStreak),
-      lastTrollStreakDay: streakOut.lastStreakDay ?? params.dayKey,
-    });
+    if (wonFirstLock) {
+      isOfficialFirstFinish = true;
+      await Promise.all([
+        redis.set(
+          doneKey,
+          JSON.stringify({
+            officialTimeMs: params.timeMs,
+            beatGremlin: params.beatGremlin,
+          }),
+          { expiration: new Date(nowMs + BOARD_CONFIG.dailyKeyTtlSec * 1000) }
+        ),
+        redis.zAdd(lbKey, {
+          member: params.userId,
+          score: buildTieBreakScore(params.timeMs, nowMs),
+        }),
+        redis.expire(lbKey, BOARD_CONFIG.dailyKeyTtlSec),
+      ]);
+
+      const timesRaw = await redis.get(REDIS_KEYS.trollTimes(params.dayKey));
+      let prevTimes: number[] = [];
+      if (timesRaw) {
+        try {
+          const parsed: unknown = JSON.parse(timesRaw);
+          if (Array.isArray(parsed)) {
+            prevTimes = parsed.filter((n): n is number => typeof n === 'number' && Number.isFinite(n));
+          }
+        } catch {
+          prevTimes = [];
+        }
+      }
+      const nextTimes = [...prevTimes, params.timeMs].slice(-100);
+      await redis.set(REDIS_KEYS.trollTimes(params.dayKey), JSON.stringify(nextTimes), {
+        expiration: new Date(nowMs + BOARD_CONFIG.dailyKeyTtlSec * 1000),
+      });
+
+      const profRaw = await redis.hGetAll(REDIS_KEYS.profile(params.userId));
+      const prevStreak = parseIntOrDefault(profRaw['trollStreak'], 0);
+      const prevBest = parseIntOrDefault(profRaw['bestTrollStreak'], 0);
+      const lastDay = profRaw['lastTrollStreakDay'] ? profRaw['lastTrollStreakDay'] : null;
+      const streakOut = advanceDailyStreak(
+        {
+          streak: prevStreak,
+          bestStreak: prevBest,
+          lastStreakDay: lastDay,
+        },
+        params.dayKey,
+        params.yesterdayKey
+      );
+      await redis.hSet(REDIS_KEYS.profile(params.userId), {
+        trollStreak: String(streakOut.streak),
+        bestTrollStreak: String(streakOut.bestStreak),
+        lastTrollStreakDay: streakOut.lastStreakDay ?? params.dayKey,
+      });
+    }
   }
 
   let badgeNewlyUnlocked = false;
   if (params.beatGremlin) {
-    const prof = await getProfile(params.userId, nowMs);
-    if (prof && !prof.gremlinBadgeUnlocked) {
-      badgeNewlyUnlocked = true;
-    }
-    if (isOfficialFirstFinish || badgeNewlyUnlocked) {
+    const wonSlainCredit = await tryAcquireAtomicLock(
+      `troll:slainCredit:${params.dayKey}:${params.userId}`,
+      BOARD_CONFIG.dailyKeyTtlSec
+    );
+    if (wonSlainCredit) {
+      const prof = await getProfile(params.userId, nowMs);
+      if (prof && !prof.gremlinBadgeUnlocked) {
+        badgeNewlyUnlocked = true;
+      }
       await Promise.all([
         redis.incrBy(REDIS_KEYS.trollBeaten(params.dayKey), 1),
         redis.hIncrBy(REDIS_KEYS.profile(params.userId), 'gremlinsSlain', 1),

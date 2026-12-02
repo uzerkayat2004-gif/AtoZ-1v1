@@ -3,6 +3,7 @@ import './index.css';
 import { StrictMode, useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
+  context,
   getShareData,
   navigateTo,
   navigateToPost,
@@ -11,6 +12,8 @@ import {
 } from '@devvit/web/client';
 import { isT3 } from '@devvit/shared-types/tid.js';
 import { Loader2, MessageSquareQuote, Play, RefreshCw, SkipForward, Swords } from 'lucide-react';
+import { readCustomChallengeIdFromPostData } from '../shared/challengeRouting';
+import { resolveInitialAppLanding } from '../shared/navigation';
 import { generateSequence } from '../shared/sequences';
 import { getViewerCupCeremonyOutcome, type CupCeremonyOutcome } from '../shared/cup';
 import { RULE_REGISTRY } from '../shared/rules';
@@ -47,6 +50,7 @@ import { CustomChallengeViewPanel } from './components/CustomChallengeView';
 import { MyChallengesView } from './components/MyChallengesView';
 import { OpenInRedditAppCard } from './components/OpenInRedditAppCard';
 import { FriendDuelModal, QueueOverlay } from './components/QueueAndFriendModal';
+import { ScreenNavBar } from './components/ScreenNavBar';
 import { SettingsModal } from './components/SettingsModal';
 import { TopAudioControls } from './components/TopAudioControls';
 import { apiClient, syncServerClock } from './engine/apiClient';
@@ -63,18 +67,26 @@ import { ResultView, type AnyResultPayload } from './views/ResultView';
 
 type ScreenState =
   | { kind: 'home' }
+  | { kind: 'final-boards' }
   | { kind: 'arena'; session: ArenaSession }
   | { kind: 'result'; payload: AnyResultPayload }
-  | { kind: 'custom-challenge'; view: CustomChallengeView }
+  | { kind: 'custom-challenge'; view: CustomChallengeView; focusResults?: boolean | undefined }
+  | { kind: 'custom-challenge-missing'; challengeId: string }
   | { kind: 'my-challenges' };
 
 type LaunchIntent = {
-  tab?: 'today' | '1v1' | 'cup';
+  tab?: 'today' | '1v1' | 'cup' | 'rankings';
   autoStartSolo?: boolean;
   startTwist?: boolean;
   cupAction?: 'join' | 'watch-final';
   inviteRoomCode?: string;
   customChallengeId?: string;
+  autoStartChallenge?: boolean;
+  autoJoinChallenge?: boolean;
+  focusResults?: boolean;
+  openChallengesHub?: boolean;
+  viewFinalBoards?: boolean;
+  playToday?: boolean;
 };
 
 type OfflineFriendOffer = {
@@ -183,6 +195,7 @@ export function App() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [screen, setScreen] = useState<ScreenState>({ kind: 'home' });
+  const screenHistoryRef = useRef<ScreenState[]>([]);
 
   useEffect(() => {
     if (screen.kind === 'home') {
@@ -210,7 +223,13 @@ export function App() {
   const [customCreating, setCustomCreating] = useState(false);
   const [customCreateError, setCustomCreateError] = useState<string | null>(null);
   const [joiningCodeLoading, setJoiningCodeLoading] = useState(false);
-  const [challengeBackTarget, setChallengeBackTarget] = useState<'home' | 'my-challenges'>('home');
+  const [postDataChallengeId] = useState<string | null>(() => {
+    try {
+      return readCustomChallengeIdFromPostData(context?.postData);
+    } catch {
+      return null;
+    }
+  });
   const [hubRefreshSeq, setHubRefreshSeq] = useState(0);
   const [offlineFriendOffer, setOfflineFriendOffer] = useState<OfflineFriendOffer | null>(null);
   const [ghostLoading, setGhostLoading] = useState(false);
@@ -219,6 +238,40 @@ export function App() {
     dayKey: string;
     outcome: CupCeremonyOutcome;
   } | null>(null);
+
+  const navigateScreen = useCallback((next: ScreenState, pushCurrent = true) => {
+    setScreen((prev) => {
+      if (pushCurrent && prev.kind !== next.kind && prev.kind !== 'arena') {
+        screenHistoryRef.current = [...screenHistoryRef.current.slice(-15), prev];
+      }
+      return next;
+    });
+  }, []);
+
+  const goHomeScreen = useCallback(() => {
+    screenHistoryRef.current = [];
+    setSettingsOpen(false);
+    setCountryPickerOpen(false);
+    setPendingRankedQueue(false);
+    setActiveQueue(null);
+    setFriendOpen(false);
+    setOfflineFriendOffer(null);
+    setCupCeremony(null);
+    setHomeTab('today');
+    setScreen({ kind: 'home' });
+  }, []);
+
+  const goBackScreen = useCallback((fallback: ScreenState = { kind: 'home' }) => {
+    const prev = screenHistoryRef.current.pop();
+    if (prev) {
+      setScreen(prev);
+      return;
+    }
+    if (fallback.kind === 'home') {
+      setHomeTab('today');
+    }
+    setScreen(fallback);
+  }, []);
 
   const autoLaunchRanRef = useRef(false);
   const welcomeTriggeredRef = useRef(false);
@@ -350,7 +403,7 @@ export function App() {
   const refreshInit = useCallback(async () => {
     try {
       await syncServerClock();
-      const data = await apiClient.getInit();
+      const data = await apiClient.getInit(postDataChallengeId);
       setLoadError(null);
       setInit(data);
       void refreshCup(data.postDayKey);
@@ -361,7 +414,7 @@ export function App() {
     } finally {
       setLoading(false);
     }
-  }, [refreshCup]);
+  }, [postDataChallengeId, refreshCup]);
 
   const handleRequireLogin = useCallback(() => {
     try {
@@ -387,9 +440,10 @@ export function App() {
 
   useEffect(() => {
     let active = true;
-    void syncServerClock()
-      .then(() => apiClient.getInit())
-      .then((data) => {
+    void (async () => {
+      try {
+        await syncServerClock();
+        const data = await apiClient.getInit(postDataChallengeId);
         if (!active) return;
         setLoadError(null);
         setInit(data);
@@ -403,32 +457,146 @@ export function App() {
             !autoLaunchRanRef.current
           ) {
             autoLaunchRanRef.current = true;
-            void apiClient.joinCup(data.postDayKey).then((joinedView) => {
-              if (active) {
-                setCup(joinedView);
-                showToast({ appearance: 'success', text: "Joined today's Daily Cup!" });
-              }
-            }).catch(() => undefined);
+            void apiClient
+              .joinCup(data.postDayKey)
+              .then((joinedView) => {
+                if (active) {
+                  setCup(joinedView);
+                  showToast({ appearance: 'success', text: "Joined today's Daily Cup!" });
+                }
+              })
+              .catch(() => undefined);
           }
         });
 
-        // 1. Direct Custom Challenge link / post landing
-        const targetChallengeId =
-          data.customChallenge?.challenge.id ??
-          initialLaunchIntent?.customChallengeId ??
-          initialUrlTokens.challengeId;
-        if (targetChallengeId && !autoLaunchRanRef.current) {
+        // 1. Unified initial landing: Custom Challenge, Past-Day Final Boards, Play Today, or Home
+        const landing = resolveInitialAppLanding({
+          init: data,
+          launchIntent: initialLaunchIntent,
+          postDataChallengeId,
+          urlChallengeId: initialUrlTokens.challengeId,
+        });
+
+        if (landing.screen === 'my-challenges' && !autoLaunchRanRef.current) {
           autoLaunchRanRef.current = true;
-          if (data.customChallenge) {
-            setScreen({ kind: 'custom-challenge', view: data.customChallenge });
-          } else {
+          setScreen({ kind: 'my-challenges' });
+          return;
+        }
+
+        if (landing.screen === 'custom-challenge' && !autoLaunchRanRef.current) {
+          autoLaunchRanRef.current = true;
+          if (landing.missingChallenge) {
+            setScreen({ kind: 'custom-challenge-missing', challengeId: landing.challengeId });
+            return;
+          }
+
+          let resolvedView = landing.view;
+          if (!resolvedView) {
+            try {
+              const res = await apiClient.getCustomChallenge(landing.challengeId);
+              if (!active) return;
+              resolvedView = res.view;
+            } catch {
+              if (!active) return;
+              setScreen({
+                kind: 'custom-challenge-missing',
+                challengeId: landing.challengeId,
+              });
+              return;
+            }
+          }
+
+          if (!active) return;
+          setCustomQuota(resolvedView.remainingDailyQuota);
+          setScreen({
+            kind: 'custom-challenge',
+            view: resolvedView,
+            focusResults: landing.focusResults,
+          });
+
+          // From Splash "Start challenge" button:
+          // - Ghost mode: auto-join (if open) and jump straight into countdown vs host's ghost
+          // - Live mode: auto-join the Live lobby
+          if (
+            (landing.autoStartGhost || landing.autoJoinLive) &&
+            !resolvedView.viewerIsHost &&
+            !resolvedView.isClosed &&
+            !resolvedView.isExpired &&
+            !(resolvedView.isFull && resolvedView.viewerJoinStatus !== 'approved') &&
+            resolvedView.challenge.status !== 'awaiting-host'
+          ) {
+            if (!data.profile) {
+              handleRequireLogin();
+              return;
+            }
+            let viewAfterJoin = resolvedView;
+            if (
+              viewAfterJoin.viewerJoinStatus === 'none' &&
+              !viewAfterJoin.challenge.approveJoiners
+            ) {
+              try {
+                const joined = await apiClient.joinCustomChallenge(viewAfterJoin.challenge.id);
+                if (!active) return;
+                viewAfterJoin = joined.view;
+                setScreen({
+                  kind: 'custom-challenge',
+                  view: viewAfterJoin,
+                  focusResults: false,
+                });
+              } catch {
+                return;
+              }
+            }
+
+            if (
+              landing.autoStartGhost &&
+              viewAfterJoin.viewerJoinStatus === 'approved' &&
+              viewAfterJoin.challenge.mode === 'ghost'
+            ) {
+              try {
+                const customSession = await apiClient.startCustomChallenge(
+                  viewAfterJoin.challenge.id,
+                  false
+                );
+                if (!active) return;
+                setScreen({
+                  kind: 'arena',
+                  session: {
+                    kind: 'custom-challenge',
+                    customSession,
+                    viewer: data.profile,
+                  },
+                });
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : 'Unable to start challenge');
+              }
+            }
+          }
+          return;
+        }
+
+        if (landing.screen === 'final-boards' && !autoLaunchRanRef.current) {
+          autoLaunchRanRef.current = true;
+          setScreen({ kind: 'final-boards' });
+          return;
+        }
+
+        if (landing.screen === 'home' && initialLaunchIntent?.playToday && !autoLaunchRanRef.current) {
+          autoLaunchRanRef.current = true;
+          setHomeTab('today');
+          setScreen({ kind: 'home' });
+          if (data.profile) {
             void apiClient
-              .getCustomChallenge(targetChallengeId)
-              .then((res) => {
-                if (active) setScreen({ kind: 'custom-challenge', view: res.view });
+              .startRace({ mode: 'solo-daily' })
+              .then((race) => {
+                if (!active) return;
+                setScreen({
+                  kind: 'arena',
+                  session: { kind: 'solo', race, viewer: data.profile ?? null },
+                });
               })
               .catch(() => {
-                showToast('Custom challenge not found or expired.');
+                // Keep player on Today Home tab if solo start fails
               });
           }
           return;
@@ -480,7 +648,11 @@ export function App() {
                   // Fall through to ghost offer if join raced or host closed
                 }
               }
-              if (statusRes.room && statusRes.room.host.userId === viewerProf.userId && !statusRes.room.matchId) {
+              if (
+                statusRes.room &&
+                statusRes.room.host.userId === viewerProf.userId &&
+                !statusRes.room.matchId
+              ) {
                 setSharedRoomCode(inviteCode);
                 setFriendOpen(true);
                 return;
@@ -550,26 +722,33 @@ export function App() {
             handleRequireLogin();
           }
         }
-      })
-      .catch((err) => {
+      } catch (err) {
         if (!active) return;
         setLoadError(err instanceof Error ? err.message : 'Unable to connect to game server.');
-      })
-      .finally(() => {
+      } finally {
         if (active) setLoading(false);
-      });
+      }
+    })();
     return () => {
       active = false;
     };
   }, [
     handleRequireLogin,
+    initialLaunchIntent?.autoJoinChallenge,
+    initialLaunchIntent?.autoStartChallenge,
     initialLaunchIntent?.autoStartSolo,
     initialLaunchIntent?.cupAction,
     initialLaunchIntent?.customChallengeId,
+    initialLaunchIntent?.focusResults,
     initialLaunchIntent?.inviteRoomCode,
+    initialLaunchIntent?.openChallengesHub,
+    initialLaunchIntent?.playToday,
     initialLaunchIntent?.startTwist,
+    initialLaunchIntent?.viewFinalBoards,
+    initialLaunchIntent,
     initialUrlTokens.challengeId,
     initialUrlTokens.roomCode,
+    postDataChallengeId,
     refreshCup,
   ]);
 
@@ -604,7 +783,7 @@ export function App() {
   const launchTwistRace = useCallback(async () => {
     try {
       await syncServerClock();
-      const twistSession = await apiClient.startTwist(init?.postDayKey);
+      const twistSession = await apiClient.startTwist(init?.todayKey);
       setScreen({
         kind: 'arena',
         session: { kind: 'twist', twistSession, viewer: init?.profile ?? null },
@@ -639,7 +818,7 @@ export function App() {
   const launchTrollRace = useCallback(async () => {
     try {
       await syncServerClock();
-      const trollSession = await apiClient.startTroll(init?.postDayKey);
+      const trollSession = await apiClient.startTroll(init?.todayKey);
       setScreen({
         kind: 'arena',
         session: { kind: 'troll', trollSession, viewer: init?.profile ?? null },
@@ -726,37 +905,35 @@ export function App() {
 
   const openChallengesHub = useCallback(() => {
     setCustomCreateError(null);
-    setScreen({ kind: 'my-challenges' });
+    navigateScreen({ kind: 'my-challenges' });
     if (init?.profile) {
       void apiClient
         .getCustomQuota()
         .then((res) => setCustomQuota(res.remainingDailyQuota))
         .catch(() => undefined);
     }
-  }, [init?.profile]);
+  }, [init?.profile, navigateScreen]);
 
   const handleJoinChallengeByCode = useCallback(async (code: string) => {
     setJoiningCodeLoading(true);
     try {
       const res = await apiClient.getCustomChallengeByCode(code);
-      setChallengeBackTarget('my-challenges');
-      setScreen({ kind: 'custom-challenge', view: res.view });
+      navigateScreen({ kind: 'custom-challenge', view: res.view });
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'No challenge found for that code.');
     } finally {
       setJoiningCodeLoading(false);
     }
-  }, []);
+  }, [navigateScreen]);
 
   const handleOpenChallengeFromMyList = useCallback(async (challengeId: string) => {
     try {
       const res = await apiClient.getCustomChallenge(challengeId);
-      setChallengeBackTarget('my-challenges');
-      setScreen({ kind: 'custom-challenge', view: res.view });
+      navigateScreen({ kind: 'custom-challenge', view: res.view });
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unable to open challenge.');
     }
-  }, []);
+  }, [navigateScreen]);
 
   const handleCreateCustomChallenge = useCallback(
     async (params: CreateCustomChallengeSubmitParams): Promise<boolean> => {
@@ -995,7 +1172,7 @@ export function App() {
     }
     setCupJoining(true);
     try {
-      const view = await apiClient.joinCup(init.postDayKey);
+      const view = await apiClient.joinCup(init.todayKey);
       setCup(view);
       showToast({ appearance: 'success', text: "Joined today's Daily Cup!" });
       void refreshInit();
@@ -1015,7 +1192,7 @@ export function App() {
       setCupStartingMatch(true);
       try {
         await syncServerClock();
-        const cupSession = await apiClient.startCupMatch(match.matchId, init.postDayKey);
+        const cupSession = await apiClient.startCupMatch(match.matchId, init.todayKey);
         setScreen({
           kind: 'arena',
           session: { kind: 'cup-match', cupSession, viewer: init.profile },
@@ -1075,23 +1252,32 @@ export function App() {
 
   const handlePlayTodayNavigation = useCallback(() => {
     if (!init) return;
-    if (init.todayPostId) {
+    if (init.todayPostId && init.todayPostId !== init.postId) {
       const t3Id = init.todayPostId.startsWith('t3_') ? init.todayPostId : `t3_${init.todayPostId}`;
       if (isT3(t3Id)) {
         try {
           navigateToPost(t3Id, { presentation: 'expanded' });
           return;
         } catch {
-          // fallback to URL navigation below
+          // fallback to URL or in-app today run below
         }
       }
     }
-    if (init.todayPostUrl) {
-      navigateTo(init.todayPostUrl);
-      return;
+    if (init.todayPostUrl && init.todayPostId && init.todayPostId !== init.postId) {
+      try {
+        navigateTo(init.todayPostUrl);
+        return;
+      } catch {
+        // fallback to in-app today run below
+      }
     }
-    showToast("Today's daily post hasn't been posted yet — check the subreddit feed!");
-  }, [init]);
+    // Always work even if today's separate Reddit post isn't created yet or navigateTo is unavailable
+    setHomeTab('today');
+    setScreen({ kind: 'home' });
+    if (init.profile) {
+      void launchSoloRace('solo-daily');
+    }
+  }, [init, launchSoloRace]);
 
   if (loading && !init) {
     return (
@@ -1131,49 +1317,6 @@ export function App() {
   }
 
   if (!init) return null;
-
-  if (init.isPastDayPost) {
-    return (
-      <div className="dot-matrix min-h-dvh overflow-x-hidden bg-[var(--color-bg)] text-ink">
-        <AmbientAlphabetBg theme={theme} hidden={!settings.showAmbientBg} />
-        <div className="relative z-10">
-          <div className="flex items-center justify-end px-3 pt-2 sm:px-6">
-            <TopAudioControls
-              musicEnabled={settings.musicEnabled}
-              onToggleMusic={toggleMusic}
-              soundMuted={settings.masterMuted}
-              onToggleSound={toggleSound}
-              compact
-            />
-          </div>
-          <BoardsView
-            boards={init.boards}
-            cupSummary={init.cupSummary}
-            dayKey={init.postDayKey}
-            profile={init.profile}
-            rankedStanding={init.rankedStanding}
-            initialTab="daily"
-            archiveDateLabel={init.postDaily.formattedDate}
-            onPlayToday={handlePlayTodayNavigation}
-            onRefresh={() => void handleRefreshBoards()}
-            refreshing={refreshingBoards}
-          />
-          {init.todayPostUrl && (
-            <div className="mx-auto max-w-3xl px-4 pb-6 text-center text-xs text-ink-3">
-              Today&apos;s post link:{' '}
-              <button
-                type="button"
-                onClick={handlePlayTodayNavigation}
-                className="cursor-pointer font-semibold text-accent underline"
-              >
-                {init.todayPostUrl}
-              </button>
-            </div>
-          )}
-        </div>
-      </div>
-    );
-  }
 
   const mergedSeenExplainers: Record<string, boolean> = (() => {
     const dayKey = init.postDayKey;
@@ -1275,8 +1418,52 @@ export function App() {
             onOpenMyChallenges={openChallengesHub}
             onStartSprint={() => void launchSoloRace('sprint')}
             onStartBotDojo={handleStartBotDojo}
+            onOpenFinalBoards={
+              init.isPastDayPost ? () => navigateScreen({ kind: 'final-boards' }) : undefined
+            }
+            onPlayTodayPost={init.isPastDayPost ? handlePlayTodayNavigation : undefined}
             onRequireLogin={handleRequireLogin}
           />
+        )}
+
+        {screen.kind === 'final-boards' && (
+          <div className="mx-auto w-full max-w-3xl pb-8" data-testid="final-boards-screen">
+            <div className="flex items-center justify-end px-3 pt-2 sm:px-6">
+              <TopAudioControls
+                musicEnabled={settings.musicEnabled}
+                onToggleMusic={toggleMusic}
+                soundMuted={settings.masterMuted}
+                onToggleSound={toggleSound}
+                compact
+              />
+            </div>
+            <BoardsView
+              boards={init.boards}
+              cupSummary={init.cupSummary}
+              dayKey={init.postDayKey}
+              profile={init.profile}
+              rankedStanding={init.rankedStanding}
+              initialTab="daily"
+              archiveDateLabel={init.postDaily.formattedDate}
+              onBack={() => goBackScreen({ kind: 'home' })}
+              onHome={goHomeScreen}
+              onPlayToday={handlePlayTodayNavigation}
+              onRefresh={() => void handleRefreshBoards()}
+              refreshing={refreshingBoards}
+            />
+            {init.todayPostUrl && (
+              <div className="mx-auto max-w-3xl px-4 pt-3 pb-4 text-center text-xs text-ink-3">
+                Today&apos;s post link:{' '}
+                <button
+                  type="button"
+                  onClick={handlePlayTodayNavigation}
+                  className="cursor-pointer font-semibold text-accent underline"
+                >
+                  {init.todayPostUrl}
+                </button>
+              </div>
+            )}
+          </div>
         )}
 
         {screen.kind === 'my-challenges' && (
@@ -1294,11 +1481,16 @@ export function App() {
             soundMuted={settings.masterMuted}
             onToggleSound={toggleSound}
             onOpenChallenge={(challengeId) => void handleOpenChallengeFromMyList(challengeId)}
+            onPlayHostSetupRun={(challengeId) => void launchCustomChallengeRun(challengeId, true)}
             onJoinByCode={handleJoinChallengeByCode}
             onCreateChallenge={handleCreateCustomChallenge}
             onRequireLogin={handleRequireLogin}
             onBack={() => {
-              setScreen({ kind: 'home' });
+              goBackScreen({ kind: 'home' });
+              void refreshInit();
+            }}
+            onHome={() => {
+              goHomeScreen();
               void refreshInit();
             }}
           />
@@ -1309,13 +1501,16 @@ export function App() {
             view={screen.view}
             profile={init.profile}
             loggedIn={Boolean(init.profile)}
+            initialFocusResults={screen.focusResults}
             subredditName={init.subredditName}
             todayPostUrl={init.todayPostUrl}
             musicEnabled={settings.musicEnabled}
             onToggleMusic={toggleMusic}
             soundMuted={settings.masterMuted}
             onToggleSound={toggleSound}
-            onUpdateView={(nextView) => setScreen({ kind: 'custom-challenge', view: nextView })}
+            onUpdateView={(nextView) =>
+              setScreen({ kind: 'custom-challenge', view: nextView, focusResults: false })
+            }
             onPlayRun={(challengeId, isHostSetup) =>
               void launchCustomChallengeRun(challengeId, isHostSetup)
             }
@@ -1323,14 +1518,39 @@ export function App() {
               setSharedRoomCode(roomCode);
               setFriendOpen(true);
             }}
-            onBack={() => {
-              setScreen({ kind: challengeBackTarget });
-              if (challengeBackTarget === 'home') {
-                void refreshInit();
-              }
-            }}
+            onBack={openChallengesHub}
+            onHome={goHomeScreen}
             onRequireLogin={handleRequireLogin}
           />
+        )}
+
+        {screen.kind === 'custom-challenge-missing' && (
+          <div
+            className="mx-auto flex min-h-dvh w-full max-w-lg flex-col gap-4 p-4"
+            data-testid="custom-challenge-missing-screen"
+          >
+            <ScreenNavBar onBack={openChallengesHub} onHome={goHomeScreen} />
+            <div className="flex flex-1 flex-col items-center justify-center text-center">
+              <div className="card w-full space-y-3 rounded-2xl p-6">
+                <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl bg-rose-500/15 text-danger">
+                  <Swords className="h-5 w-5" />
+                </div>
+                <h1 className="text-lg font-extrabold text-ink">Challenge unavailable</h1>
+                <p className="text-xs font-medium text-ink-2">
+                  This challenge has expired, been removed, or is no longer active.
+                </p>
+                <button
+                  type="button"
+                  onClick={openChallengesHub}
+                  className="btn btn-primary btn-lg w-full"
+                  data-testid="missing-challenge-open-hub-btn"
+                >
+                  <Swords className="h-4 w-4" />
+                  Open Challenges Hub
+                </button>
+              </div>
+            </div>
+          </div>
         )}
 
         {screen.kind === 'arena' && (
@@ -1372,21 +1592,54 @@ export function App() {
             onCustomComplete={handleCustomComplete}
             onFriendGhostComplete={handleFriendGhostComplete}
             onExitArena={() => {
-              setScreen({ kind: 'home' });
+              if (screen.session.kind === 'custom-challenge') {
+                const cid = screen.session.customSession.challengeId;
+                void apiClient
+                  .getCustomChallenge(cid)
+                  .then((res) => setScreen({ kind: 'custom-challenge', view: res.view }))
+                  .catch(() => openChallengesHub());
+                return;
+              }
+              goBackScreen({ kind: 'home' });
+              void refreshInit();
+            }}
+            onGoHome={() => {
+              goHomeScreen();
               void refreshInit();
             }}
           />
         )}
 
         {screen.kind === 'result' && (
-          <div className="flex min-h-dvh flex-col">
-            <div className="mx-auto flex w-full max-w-2xl items-center justify-end px-3 pt-2 sm:px-5">
-              <TopAudioControls
-                musicEnabled={settings.musicEnabled}
-                onToggleMusic={toggleMusic}
-                soundMuted={settings.masterMuted}
-                onToggleSound={toggleSound}
-                compact
+          <div className="flex min-h-dvh flex-col" data-testid="result-screen">
+            <div className="mx-auto w-full max-w-2xl px-3 pt-2 sm:px-5">
+              <ScreenNavBar
+                onBack={() => {
+                  if (screen.payload.kind === 'custom-challenge') {
+                    setScreen({ kind: 'custom-challenge', view: screen.payload.data.view });
+                    return;
+                  }
+                  if (screen.payload.kind === 'cup') {
+                    setHomeTab('cup');
+                    setScreen({ kind: 'home' });
+                    return;
+                  }
+                  goBackScreen({ kind: 'home' });
+                  void refreshInit();
+                }}
+                onHome={() => {
+                  goHomeScreen();
+                  void refreshInit();
+                }}
+                rightSlot={
+                  <TopAudioControls
+                    musicEnabled={settings.musicEnabled}
+                    onToggleMusic={toggleMusic}
+                    soundMuted={settings.masterMuted}
+                    onToggleSound={toggleSound}
+                    compact
+                  />
+                }
               />
             </div>
             <div className="flex-1">
@@ -1483,6 +1736,7 @@ export function App() {
             challengeName={activeQueue === 'ranked' ? 'Ranked Best of 3' : init.daily.duel.name}
             onMatched={(m) => void handleLiveMatchFound(m)}
             onCancel={() => setActiveQueue(null)}
+            onHome={goHomeScreen}
           />
 
           <FriendDuelModal
@@ -1506,6 +1760,7 @@ export function App() {
               setFriendOpen(false);
               setSharedRoomCode(undefined);
             }}
+            onHome={goHomeScreen}
           />
 
           {offlineFriendOffer && (
@@ -1518,6 +1773,10 @@ export function App() {
             >
               <div className="glass-bezel w-full max-w-sm">
                 <div className="glass-chamber space-y-4 p-5 text-center">
+                  <ScreenNavBar
+                    onBack={() => setOfflineFriendOffer(null)}
+                    onHome={goHomeScreen}
+                  />
                   <div className="space-y-1">
                     <div className="inline-flex items-center gap-1.5 font-mono text-xs font-extrabold uppercase tracking-wider text-accent">
                       <Swords className="h-3.5 w-3.5" />
@@ -1553,13 +1812,6 @@ export function App() {
                         Set My Ghost for Friend
                       </button>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => setOfflineFriendOffer(null)}
-                      className="btn btn-ghost btn-sm w-full"
-                    >
-                      Back
-                    </button>
                   </div>
                 </div>
               </div>
@@ -1583,6 +1835,7 @@ export function App() {
               setCountryPickerOpen(false);
               setPendingRankedQueue(false);
             }}
+            onHome={goHomeScreen}
           />
         </>
       )}
@@ -1595,11 +1848,13 @@ export function App() {
         audioProfile={audioProfile}
         todayPostUrl={init.todayPostUrl}
         onClose={() => setCupCeremony(null)}
+        onHome={goHomeScreen}
       />
 
       <SettingsModal
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
+        onHome={goHomeScreen}
         theme={theme}
         onToggleTheme={toggleTheme}
         audioProfile={audioProfile}
@@ -1615,13 +1870,28 @@ export function App() {
               : prev
           );
           void apiClient
-            .updatePreferences(next)
+            .updatePreferences({ showRankFlair: next })
             .then((res) => {
               if (res.profile) {
                 setInit((prev) => (prev ? { ...prev, profile: res.profile } : prev));
               }
             })
             .catch(() => showToast('Failed to update flair preference.'));
+        }}
+        onToggleChallengeLeadAlerts={(next) => {
+          setInit((prev) =>
+            prev?.profile
+              ? { ...prev, profile: { ...prev.profile, challengeLeadAlerts: next } }
+              : prev
+          );
+          void apiClient
+            .updatePreferences({ challengeLeadAlerts: next })
+            .then((res) => {
+              if (res.profile) {
+                setInit((prev) => (prev ? { ...prev, profile: res.profile } : prev));
+              }
+            })
+            .catch(() => showToast('Failed to update challenge alert preference.'));
         }}
       />
     </div>

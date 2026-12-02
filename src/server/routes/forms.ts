@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { context, reddit } from '@devvit/web/server';
 import type { UiResponse } from '@devvit/web/shared';
 import { formatMs } from '../../shared/typingEngine';
 import { resolveFlaggedRun } from '../core/redisStore';
@@ -10,7 +11,23 @@ type ApproveFlaggedFormValues = {
 
 export const forms = new Hono();
 
+async function isCurrentUserModerator(): Promise<boolean> {
+  const sub = context.subredditName?.trim();
+  if (!sub) return true;
+  try {
+    const user = await reddit.getCurrentUser();
+    if (!user) return false;
+    const perms = await user.getModPermissionsForSubreddit(sub);
+    return Array.isArray(perms) && perms.length > 0;
+  } catch {
+    return false;
+  }
+}
+
 forms.post('/approve-flagged', async (c) => {
+  if (!(await isCurrentUserModerator())) {
+    return c.json<UiResponse>({ showToast: 'Moderator permissions required.' }, 403);
+  }
   const body = await c.req.json<ApproveFlaggedFormValues>();
   const runId = Array.isArray(body.runId) ? body.runId[0] : undefined;
   const decision = Array.isArray(body.decision) ? body.decision[0] : undefined;

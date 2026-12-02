@@ -841,12 +841,25 @@ html.dark {
   animation: troll-screen-shake 0.34s linear infinite;
 }
 
+@keyframes crown-beat-host {
+  0% { transform: scale(0.7) rotate(-10deg); opacity: 0.4; }
+  45% { transform: scale(1.18) rotate(5deg); opacity: 1; }
+  75% { transform: scale(0.96) rotate(-2deg); }
+  100% { transform: scale(1) rotate(0deg); }
+}
+
+.animate-crown-pop {
+  animation: crown-beat-host 0.72s cubic-bezier(0.22, 1, 0.36, 1) forwards,
+    combo-flame-pop 1.2s ease-in-out 0.75s infinite alternate;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-key-shake,
   .animate-key-flash,
   .animate-pb-shake,
   .animate-elo-shake,
-  .animate-combo-flame {
+  .animate-combo-flame,
+  .animate-crown-pop {
     animation: none !important;
   }
 }
