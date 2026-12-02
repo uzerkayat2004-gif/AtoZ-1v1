@@ -1,0 +1,271 @@
+import { formatLocalAndUtcTime, formatLocalTimeWithZone } from './calendar';
+import { CUSTOM_RULES, type RuleDefinition } from './rules';
+import { ALPHABET } from './sequences';
+import { evaluateTwistKeyLog } from './twists';
+import type {
+  CustomChallenge,
+  CustomChallengeDurationHours,
+  CustomChallengeDurationUnit,
+  CustomChallengeJoinStatus,
+  CustomChallengeLimit,
+  CustomChallengeParticipant,
+  CustomChallengeRuleId,
+  CustomChallengeRuleSpec,
+  CustomChallengeView,
+  KeyLogEntry,
+} from './types';
+
+export const CUSTOM_CHALLENGE_DAILY_LIMIT = 3;
+export const CUSTOM_CHALLENGE_HOST_ONLINE_MS = 90_000;
+export const CUSTOM_CHALLENGE_LIVE_HOST_TIMEOUT_MS = 5 * 60_000;
+export const CUSTOM_CHALLENGE_MIN_PLAYERS = 1;
+export const CUSTOM_CHALLENGE_MAX_PLAYERS = 999;
+export const CUSTOM_CHALLENGE_MIN_DURATION_MS = 5 * 60_000;
+export const CUSTOM_CHALLENGE_MAX_DURATION_MS = 30 * 24 * 60 * 60_000;
+
+export const CUSTOM_CHALLENGE_LIMIT_SUGGESTIONS: readonly number[] = [5, 10, 25] as const;
+export const CUSTOM_CHALLENGE_LIMIT_OPTIONS: readonly CustomChallengeLimit[] = [
+  5,
+  10,
+  25,
+  null,
+] as const;
+
+export const CUSTOM_CHALLENGE_DURATION_OPTIONS: readonly CustomChallengeDurationHours[] = [
+  1,
+  6,
+  24,
+] as const;
+
+export type ValidationResult<T> =
+  | { ok: true; value: T }
+  | { ok: false; error: string };
+
+export function validateCustomPlayerLimit(
+  rawInput: string | number | null | undefined,
+  noLimit: boolean
+): ValidationResult<number | null> {
+  if (noLimit) return { ok: true, value: null };
+  const str = String(rawInput ?? '').trim();
+  if (!str) {
+    return { ok: false, error: 'Enter a whole number from 1 to 999, or pick No limit.' };
+  }
+  if (!/^-?\d+(\.\d+)?$/.test(str)) {
+    return { ok: false, error: 'Player limit must be a whole number (1–999).' };
+  }
+  const num = Number(str);
+  if (!Number.isInteger(num)) {
+    return { ok: false, error: 'Decimals are not allowed — enter a whole number from 1 to 999.' };
+  }
+  if (num < CUSTOM_CHALLENGE_MIN_PLAYERS) {
+    return { ok: false, error: 'Player limit must be at least 1 (no 0 or negative values).' };
+  }
+  if (num > CUSTOM_CHALLENGE_MAX_PLAYERS) {
+    return { ok: false, error: 'Player limit cannot exceed 999.' };
+  }
+  return { ok: true, value: num };
+}
+
+export function validateCustomTimeOpen(
+  rawValue: string | number | null | undefined,
+  unit: CustomChallengeDurationUnit,
+  noLimit: boolean
+): ValidationResult<{ durationMs: number | null; label: string }> {
+  if (noLimit) {
+    return { ok: true, value: { durationMs: null, label: 'Open, no time limit' } };
+  }
+  const str = String(rawValue ?? '').trim();
+  if (!str) {
+    return { ok: false, error: 'Enter a duration (5 minutes to 30 days) or pick No limit.' };
+  }
+  if (!/^-?\d+(\.\d+)?$/.test(str)) {
+    return { ok: false, error: 'Time open must be a whole number.' };
+  }
+  const num = Number(str);
+  if (!Number.isInteger(num)) {
+    return { ok: false, error: 'Enter a whole number for time open (no decimals).' };
+  }
+  if (num <= 0) {
+    return { ok: false, error: 'Duration must be greater than 0.' };
+  }
+  const unitMs =
+    unit === 'minutes' ? 60_000 : unit === 'hours' ? 3_600_000 : 86_400_000;
+  const durationMs = num * unitMs;
+  if (durationMs < CUSTOM_CHALLENGE_MIN_DURATION_MS) {
+    return { ok: false, error: 'Minimum time open is 5 minutes.' };
+  }
+  if (durationMs > CUSTOM_CHALLENGE_MAX_DURATION_MS) {
+    return { ok: false, error: 'Maximum time open is 30 days.' };
+  }
+  const unitLabel = num === 1 ? unit.slice(0, -1) : unit;
+  return { ok: true, value: { durationMs, label: `${num} ${unitLabel}` } };
+}
+
+function ruleToCustomSpec(rule: RuleDefinition): CustomChallengeRuleSpec {
+  return {
+    id: rule.legacyKind as CustomChallengeRuleId,
+    canonicalRuleId: rule.ruleId,
+    explainerClipId: rule.explainerClipId,
+    label: rule.name,
+    description: rule.description,
+    clickOnly: Boolean(rule.clickOnly),
+    suddenDeath: Boolean(rule.suddenDeath),
+    blackoutImmediate: Boolean(rule.blackoutImmediate),
+    mirrored: Boolean(rule.mirrored),
+    limitMs: rule.limitMs,
+    parMs: rule.parMs,
+  };
+}
+
+export const CUSTOM_CHALLENGE_RULES: readonly CustomChallengeRuleSpec[] =
+  CUSTOM_RULES.map(ruleToCustomSpec);
+
+export function getCustomChallengeRule(ruleId: CustomChallengeRuleId): CustomChallengeRuleSpec {
+  return CUSTOM_CHALLENGE_RULES.find((r) => r.id === ruleId) ?? CUSTOM_CHALLENGE_RULES[0]!;
+}
+
+export function getCustomChallengeSequence(ruleId: CustomChallengeRuleId): string[] {
+  if (ruleId === 'reverse') return [...ALPHABET].reverse();
+  if (ruleId === 'skip') return ALPHABET.filter((_, idx) => idx % 2 === 0);
+  if (ruleId === 'vowel-free') return ALPHABET.filter((ch) => !'AEIOU'.includes(ch));
+  return [...ALPHABET];
+}
+
+export function formatCustomChallengeTitle(hostUsername: string, ruleLabel: string): string {
+  return `u/${hostUsername} challenges you: ${ruleLabel}`;
+}
+
+export function getCustomChallengeJoinedCount(challenge: CustomChallenge): number {
+  return Object.values(challenge.participants).filter(
+    (p) => p.userId !== challenge.hostUserId && p.status === 'approved'
+  ).length;
+}
+
+export function formatCustomChallengeSlotsLabel(
+  joinedCount: number,
+  playerLimit: CustomChallengeLimit
+): string {
+  return playerLimit !== null ? `${joinedCount}/${playerLimit} joined` : `${joinedCount} joined`;
+}
+
+export function formatCustomTimeLeft(
+  expiresAt: number | null,
+  nowMs: number = Date.now(),
+  explicitTimeZone?: string | undefined
+): string {
+  if (expiresAt === null) return 'Open, no time limit';
+  const remainingMs = expiresAt - nowMs;
+  if (remainingMs <= 0) return 'Closed (time expired)';
+  const totalMins = Math.ceil(remainingMs / 60_000);
+  const days = Math.floor(totalMins / (24 * 60));
+  const hours = Math.floor((totalMins % (24 * 60)) / 60);
+  const mins = totalMins % 60;
+  const span =
+    days > 0
+      ? `${days}d ${hours}h left`
+      : hours > 0
+        ? `${hours}h ${mins}m left`
+        : `${mins}m left`;
+  return `${span} · ends ${formatLocalTimeWithZone(expiresAt, explicitTimeZone)}`;
+}
+
+export function evaluateCustomChallengeKeyLog(params: {
+  rule: CustomChallengeRuleSpec;
+  sequence: readonly string[];
+  keyLog: KeyLogEntry[];
+}): { suddenDeathDied: boolean; deadAtLetter: string | null; reachedIndex: number } {
+  return evaluateTwistKeyLog({
+    twist: { suddenDeath: params.rule.suddenDeath },
+    sequence: params.sequence,
+    keyLog: params.keyLog,
+  });
+}
+
+export function buildCustomChallengeView(params: {
+  challenge: CustomChallenge;
+  viewerUserId: string | null;
+  remainingDailyQuota: number;
+  nowMs?: number | undefined;
+}): CustomChallengeView {
+  const { challenge, viewerUserId, remainingDailyQuota } = params;
+  const nowMs = params.nowMs ?? Date.now();
+  const joinedCount = getCustomChallengeJoinedCount(challenge);
+  const isFull =
+    challenge.playerLimit !== null && joinedCount >= challenge.playerLimit;
+  const isExpired = challenge.expiresAt !== null && nowMs >= challenge.expiresAt;
+  const hostOnline =
+    challenge.status !== 'closed' &&
+    nowMs - challenge.hostLastActiveAt <= CUSTOM_CHALLENGE_HOST_ONLINE_MS;
+
+  const hostAbsentOver5Min =
+    challenge.mode === 'live' &&
+    challenge.status === 'open' &&
+    nowMs - challenge.hostLastActiveAt >= CUSTOM_CHALLENGE_LIVE_HOST_TIMEOUT_MS;
+
+  const isClosed =
+    challenge.status === 'closed' ||
+    isFull ||
+    isExpired ||
+    (hostAbsentOver5Min && !challenge.hostGhost);
+
+  const viewerIsHost = Boolean(viewerUserId && viewerUserId === challenge.hostUserId);
+  const participant = viewerUserId ? challenge.participants[viewerUserId] : undefined;
+  const viewerJoinStatus: CustomChallengeJoinStatus = participant ? participant.status : 'none';
+
+  const pendingParticipants: CustomChallengeParticipant[] = Object.values(challenge.participants)
+    .filter((p) => p.status === 'pending')
+    .sort((a, b) => a.requestedAt - b.requestedAt);
+
+  const approvedParticipants: CustomChallengeParticipant[] = Object.values(challenge.participants)
+    .filter((p) => p.status === 'approved')
+    .sort((a, b) => a.requestedAt - b.requestedAt);
+
+  const sortedEntries = [...challenge.entries].sort((a, b) => {
+    if (a.completed !== b.completed) return a.completed ? -1 : 1;
+    const at = a.bestTimeMs ?? Number.MAX_SAFE_INTEGER;
+    const bt = b.bestTimeMs ?? Number.MAX_SAFE_INTEGER;
+    if (at !== bt) return at - bt;
+    return a.updatedAt - b.updatedAt;
+  });
+
+  const standings = sortedEntries.map((entry, idx) => ({
+    ...entry,
+    rank: idx + 1,
+  }));
+
+  const viewerEntry = viewerUserId
+    ? challenge.entries.find((e) => e.userId === viewerUserId)
+    : undefined;
+
+  const rest = { ...challenge };
+  delete (rest as { entries?: unknown }).entries;
+
+  return {
+    challenge: rest,
+    title: formatCustomChallengeTitle(challenge.hostUsername, challenge.ruleLabel),
+    slotsLabel: formatCustomChallengeSlotsLabel(joinedCount, challenge.playerLimit),
+    timeLeftLabel: formatCustomTimeLeft(challenge.expiresAt, nowMs),
+    joinedCount,
+    isFull,
+    isExpired,
+    isClosed,
+    hostOnline,
+    hostAbsentFallbackTriggered: Boolean(challenge.liveAutoFellBackToGhost || hostAbsentOver5Min),
+    viewerIsHost,
+    viewerJoinStatus,
+    viewerBestTimeMs: viewerEntry?.bestTimeMs ?? null,
+    viewerLiveInviteRoomCode:
+      viewerUserId && challenge.liveInviteRoomByUser
+        ? (challenge.liveInviteRoomByUser[viewerUserId] ?? null)
+        : null,
+    pendingParticipants,
+    approvedParticipants,
+    standings,
+    remainingDailyQuota: Math.max(0, remainingDailyQuota),
+  };
+}
+
+export function formatCustomChallengeExpiryLabel(expiresAt: number | null): string {
+  if (expiresAt === null) return 'Open, no time limit';
+  return formatLocalAndUtcTime(expiresAt);
+}

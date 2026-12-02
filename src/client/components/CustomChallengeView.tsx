@@ -1,0 +1,769 @@
+import { useEffect, useRef, useState, type MouseEvent } from 'react';
+import {
+  ArrowLeft,
+  Check,
+  Clock,
+  Copy,
+  Ghost,
+  Lock,
+  Play,
+  Radio,
+  RefreshCw,
+  Share2,
+  ShieldCheck,
+  Swords,
+  Trophy,
+  Users,
+  VolumeX,
+  Volume2,
+  X,
+} from 'lucide-react';
+import { canRunAsUser, showToast } from '@devvit/web/client';
+import { formatLocalTimeWithZone } from '../../shared/calendar';
+import {
+  buildCustomChallengeSharePayload,
+  generateChallengeJoinCode,
+} from '../../shared/shareLinks';
+import type { CustomChallengeView, PlayerProfile } from '../../shared/types';
+import { apiClient } from '../engine/apiClient';
+import { copyTextToClipboard } from '../engine/shareCard';
+import { soundEngine } from '../engine/soundEngine';
+import { formatLimitSeconds, formatMs } from '../engine/typingEngine';
+import { AvatarCircle } from './AvatarBadge';
+import { CountryFlag } from './CountryFlag';
+import { ResultImageActions } from './ResultImageActions';
+import { TopAudioControls } from './TopAudioControls';
+
+type CustomChallengeViewPanelProps = {
+  view: CustomChallengeView;
+  profile: PlayerProfile | null;
+  loggedIn: boolean;
+  todayPostUrl?: string | null | undefined;
+  subredditName?: string | null | undefined;
+  musicEnabled: boolean;
+  onToggleMusic: () => void;
+  soundMuted: boolean;
+  onToggleSound: () => void;
+  onUpdateView: (next: CustomChallengeView) => void;
+  onPlayRun: (challengeId: string, isHostSetup: boolean) => void;
+  onJoinedLiveRoom: (roomCode: string) => void;
+  onBack: () => void;
+  onRequireLogin: () => void;
+};
+
+export function CustomChallengeViewPanel({
+  view,
+  profile,
+  loggedIn,
+  todayPostUrl,
+  subredditName,
+  musicEnabled,
+  onToggleMusic,
+  soundMuted,
+  onToggleSound,
+  onUpdateView,
+  onPlayRun,
+  onJoinedLiveRoom,
+  onBack,
+  onRequireLogin,
+}: CustomChallengeViewPanelProps) {
+  const { challenge } = view;
+  const [busy, setBusy] = useState(false);
+  const [publishing, setPublishing] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [trashMuted, setTrashMuted] = useState(() => soundEngine.getTrashTalkMuted());
+  const introPlayedForRef = useRef<string | null>(null);
+
+  const joinCode = challenge.joinCode ?? generateChallengeJoinCode(challenge.id);
+  const sharePayload = buildCustomChallengeSharePayload({
+    title: view.title,
+    ruleLabel: challenge.ruleLabel,
+    hostUsername: challenge.hostUsername,
+    hostTimeMs: challenge.hostTimeMs,
+    timeLeftLabel: view.timeLeftLabel,
+    postUrl: challenge.postUrl,
+    postId: challenge.postId,
+    joinCode,
+    mainPostUrl: todayPostUrl,
+    subredditName,
+  });
+
+  const handleNativeShare = async () => {
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: sharePayload.title,
+          text: sharePayload.text,
+          url: sharePayload.url,
+        });
+        showToast('Opened share');
+        return;
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+      }
+    }
+    await copyTextToClipboard(sharePayload.fullShareText);
+    setCopied(true);
+    showToast(
+      sharePayload.isPostPermalink
+        ? 'Challenge link & details copied!'
+        : `Challenge code ${joinCode} copied!`
+    );
+    setTimeout(() => setCopied(false), 1800);
+  };
+
+  // Play host's Intro Taunt once when opponent opens the challenge
+  useEffect(() => {
+    if (view.viewerIsHost) return;
+    if (!challenge.taunts?.introId) return;
+    if (introPlayedForRef.current === challenge.id) return;
+    introPlayedForRef.current = challenge.id;
+    void soundEngine.playFriendTauntById(
+      challenge.taunts.introId,
+      challenge.hostUsername,
+      challenge.taunts.customNote
+    );
+  }, [challenge.hostUsername, challenge.id, challenge.taunts, view.viewerIsHost]);
+
+  const toggleTrashTalkMute = () => {
+    const next = !trashMuted;
+    setTrashMuted(next);
+    soundEngine.setTrashTalkMuted(next);
+    if (next) soundEngine.stopActiveVoice();
+    showToast(next ? 'Trash talk muted' : 'Trash talk unmuted');
+  };
+
+  const handleRefresh = async () => {
+    setBusy(true);
+    try {
+      const res = await apiClient.getCustomChallenge(challenge.id);
+      onUpdateView(res.view);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to refresh challenge.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleJoinOrRequest = async () => {
+    if (!loggedIn) {
+      onRequireLogin();
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await apiClient.joinCustomChallenge(challenge.id);
+      onUpdateView(res.view);
+      showToast({
+        appearance: 'success',
+        text:
+          res.joinStatus === 'pending'
+            ? 'Join request sent to host!'
+            : 'Joined challenge! Race when ready.',
+      });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to join challenge.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDecide = async (targetUserId: string, decision: 'approve' | 'decline') => {
+    setBusy(true);
+    try {
+      const res = await apiClient.decideCustomChallenge({
+        challengeId: challenge.id,
+        targetUserId,
+        decision,
+      });
+      onUpdateView(res.view);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to update joiner.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePublishPost = async (e: MouseEvent<HTMLButtonElement>) => {
+    setPublishing(true);
+    try {
+      let allowRunAsUser = true;
+      try {
+        allowRunAsUser = await canRunAsUser(e.nativeEvent);
+      } catch {
+        allowRunAsUser = false;
+      }
+      const res = await apiClient.publishCustomChallengePost({
+        challengeId: challenge.id,
+        allowRunAsUser,
+      });
+      onUpdateView(res.view);
+      if (res.postedAs === 'USER' && res.postUrl) {
+        await copyTextToClipboard(res.postUrl);
+        showToast({ appearance: 'success', text: 'Posted to subreddit! Link copied.' });
+      } else {
+        const fallbackPayload = buildCustomChallengeSharePayload({
+          title: res.view.title,
+          ruleLabel: res.view.challenge.ruleLabel,
+          hostUsername: res.view.challenge.hostUsername,
+          hostTimeMs: res.view.challenge.hostTimeMs,
+          timeLeftLabel: res.view.timeLeftLabel,
+          postUrl: res.view.challenge.postUrl,
+          postId: res.view.challenge.postId,
+          joinCode: res.view.challenge.joinCode ?? joinCode,
+          mainPostUrl: todayPostUrl,
+          subredditName,
+        });
+        await copyTextToClipboard(fallbackPayload.copyLink);
+        showToast(`Post unavailable — join code ${joinCode} copied!`);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to publish challenge post.');
+    } finally {
+      setPublishing(false);
+    }
+  };
+
+  const handleCloseChallenge = async () => {
+    setBusy(true);
+    try {
+      const res = await apiClient.closeCustomChallenge(challenge.id);
+      onUpdateView(res.view);
+      showToast('Challenge closed.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to close challenge.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleStartLive = async () => {
+    setBusy(true);
+    try {
+      const res = await apiClient.startLiveCustomChallenge(challenge.id);
+      onUpdateView(res.view);
+      showToast({ appearance: 'success', text: 'Live race started!' });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to start live race.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAskLiveDuel = async () => {
+    if (!loggedIn) {
+      onRequireLogin();
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await apiClient.requestLiveCustomChallenge(challenge.id);
+      onUpdateView(res.view);
+      showToast({ appearance: 'success', text: `Live 1v1 request sent! Room ${res.roomCode}` });
+      onJoinedLiveRoom(res.roomCode);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to start live 1v1.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const isLiveMode = challenge.mode === 'live';
+
+  return (
+    <div className="mx-auto flex w-full max-w-2xl flex-col gap-4 p-3 sm:p-5">
+      <div className="flex items-center justify-between gap-2">
+        <button type="button" onClick={onBack} className="btn btn-ghost btn-sm px-2 text-xs">
+          <ArrowLeft className="h-4 w-4" />
+          Back
+        </button>
+
+        <div className="flex items-center gap-1">
+          {!view.viewerIsHost && challenge.taunts && (
+            <button
+              type="button"
+              onClick={toggleTrashTalkMute}
+              className="btn btn-ghost btn-sm px-2 text-[11px] font-bold"
+              data-testid="mute-trash-talk-btn"
+            >
+              {trashMuted ? (
+                <>
+                  <VolumeX className="h-3.5 w-3.5 text-danger" />
+                  Trash Talk Muted
+                </>
+              ) : (
+                <>
+                  <Volume2 className="h-3.5 w-3.5 text-accent" />
+                  Mute trash talk
+                </>
+              )}
+            </button>
+          )}
+          <TopAudioControls
+            musicEnabled={musicEnabled}
+            onToggleMusic={onToggleMusic}
+            soundMuted={soundMuted}
+            onToggleSound={onToggleSound}
+            compact
+          />
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleRefresh()}
+            className="btn btn-ghost btn-sm px-2 text-xs"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />
+            Refresh
+          </button>
+        </div>
+      </div>
+
+      {/* Main Challenge Header Card */}
+      <div className="glass-bezel" data-testid="custom-challenge-card">
+        <div className="glass-chamber dot-matrix space-y-3 p-4 sm:p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-accent">
+                <Swords className="h-3.5 w-3.5" />
+                {challenge.ruleLabel}
+              </span>
+              <span className="inline-flex items-center gap-1 rounded-full bg-black/6 px-2 py-0.5 font-mono text-[10px] font-bold text-ink-2 dark:bg-white/10">
+                {isLiveMode ? <Radio className="h-3 w-3 text-accent" /> : <Ghost className="h-3 w-3" />}
+                {isLiveMode ? 'Live Race' : 'Ghost Race'}
+              </span>
+              <span
+                className="inline-flex items-center gap-1 rounded-full border border-accent/25 bg-accent/10 px-2 py-0.5 font-mono text-[10px] font-extrabold text-accent"
+                data-testid="custom-challenge-join-code"
+              >
+                Code: {joinCode}
+              </span>
+            </div>
+            <span
+              className={`rounded-full px-2.5 py-0.5 font-mono text-[11px] font-extrabold ${
+                view.isClosed
+                  ? 'bg-rose-500/15 text-danger'
+                  : challenge.status === 'live-racing'
+                    ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
+                    : 'bg-emerald-500/15 text-win'
+              }`}
+            >
+              {view.isExpired
+                ? 'Expired'
+                : view.isFull
+                  ? 'Full'
+                  : view.isClosed
+                    ? 'Closed'
+                    : challenge.status === 'live-racing'
+                      ? 'Live Now'
+                      : challenge.status === 'awaiting-host'
+                        ? 'Host Setting Time'
+                        : 'Open'}
+            </span>
+          </div>
+
+          <h1 className="text-xl font-extrabold text-ink sm:text-2xl">{view.title}</h1>
+          <p className="text-xs font-medium text-ink-2">
+            {challenge.ruleDescription} · {formatLimitSeconds(challenge.limitMs)} limit
+          </p>
+
+          {view.hostAbsentFallbackTriggered && (
+            <div className="rounded-xl border border-amber-400/35 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-700 dark:text-amber-300">
+              {challenge.hostGhost
+                ? 'Host stepped away for 5m — switched to Ghost challenge so you can race their ghost anytime.'
+                : 'Host stepped away for 5m with no ghost saved — this challenge has closed.'}
+            </div>
+          )}
+
+          {!view.viewerIsHost && challenge.taunts?.customNote && (
+            <div
+              className="subtile rounded-xl px-3 py-2 text-xs font-semibold text-ink-2"
+              data-testid="challenge-custom-taunt-note"
+            >
+              <span className="font-extrabold text-accent">u/{challenge.hostUsername}:</span> &ldquo;
+              {challenge.taunts.customNote}&rdquo;
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <div className="subtile rounded-xl px-3 py-2">
+              <div className="text-[10px] font-bold uppercase text-ink-3">
+                {challenge.hostTimeMs !== null
+                  ? `u/${challenge.hostUsername}'s Best`
+                  : 'Target Time'}
+              </div>
+              <div className="font-mono text-base font-extrabold text-ink">
+                {challenge.hostTimeMs !== null
+                  ? formatMs(challenge.hostTimeMs)
+                  : isLiveMode
+                    ? 'Live Lobby'
+                    : 'Pending'}
+              </div>
+            </div>
+            <div className="subtile rounded-xl px-3 py-2">
+              <div className="text-[10px] font-bold uppercase text-ink-3">Players</div>
+              <div className="font-mono text-base font-extrabold text-ink">{view.slotsLabel}</div>
+            </div>
+            <div className="subtile rounded-xl px-3 py-2">
+              <div className="text-[10px] font-bold uppercase text-ink-3">Time Left</div>
+              <div
+                className="font-mono text-[11px] font-bold text-ink"
+                data-testid="custom-time-left-label"
+              >
+                {view.timeLeftLabel}
+              </div>
+            </div>
+          </div>
+
+          {/* Live Mode Lobby Roster */}
+          {isLiveMode && (
+            <div className="subtile space-y-2 rounded-xl p-3" data-testid="custom-live-lobby">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-accent">
+                  <Radio className="h-3.5 w-3.5" />
+                  Live Lobby ({view.approvedParticipants.length})
+                </span>
+                <span className="font-mono text-[10px] font-semibold text-ink-3">
+                  {challenge.status === 'live-racing'
+                    ? 'Race is LIVE!'
+                    : view.hostOnline
+                      ? 'Host online · Ready to start'
+                      : '5m away fallback active'}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {view.approvedParticipants.map((p) => (
+                  <span
+                    key={p.userId}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-black/6 px-2.5 py-1 text-xs font-bold text-ink dark:bg-white/10"
+                  >
+                    <AvatarCircle username={p.username} snoovatarUrl={p.snoovatarUrl} size="xs" />
+                    <span>u/{p.username}</span>
+                    {p.userId === challenge.hostUserId && (
+                      <span className="font-mono text-[9px] font-extrabold text-accent">HOST</span>
+                    )}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Action Row */}
+          <div className="flex flex-wrap gap-2 pt-1">
+            {view.viewerIsHost ? (
+              <>
+                {challenge.status === 'awaiting-host' && (
+                  <button
+                    type="button"
+                    onClick={() => onPlayRun(challenge.id, true)}
+                    className="btn btn-primary flex-1"
+                  >
+                    <Play className="h-4 w-4 fill-current" />
+                    Set Your Time First
+                  </button>
+                )}
+                {isLiveMode && challenge.status === 'open' && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleStartLive()}
+                    className="btn btn-primary flex-1"
+                    data-testid="custom-host-start-live-btn"
+                  >
+                    <Play className="h-4 w-4 fill-current" />
+                    Start Live Race
+                  </button>
+                )}
+                {challenge.status !== 'awaiting-host' && !challenge.postId && (
+                  <button
+                    type="button"
+                    disabled={publishing}
+                    onClick={(e) => void handlePublishPost(e)}
+                    className="btn btn-primary flex-1"
+                  >
+                    <Share2 className="h-4 w-4" />
+                    {publishing ? 'Publishing...' : 'Post Challenge to Subreddit'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    void copyTextToClipboard(sharePayload.copyLink);
+                    setCopied(true);
+                    showToast(
+                      sharePayload.isPostPermalink
+                        ? 'Reddit challenge link copied!'
+                        : `Join code ${joinCode} copied!`
+                    );
+                    setTimeout(() => setCopied(false), 1800);
+                  }}
+                  className="btn btn-secondary"
+                  data-testid="custom-copy-link-btn"
+                >
+                  {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+                  {copied
+                    ? 'Copied'
+                    : sharePayload.isPostPermalink
+                      ? 'Copy Link'
+                      : `Copy Code (${joinCode})`}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleNativeShare()}
+                  className="btn btn-secondary"
+                  data-testid="custom-share-btn"
+                >
+                  <Share2 className="h-4 w-4" />
+                  Share
+                </button>
+                {challenge.status !== 'closed' && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleCloseChallenge()}
+                    className="btn btn-secondary text-danger"
+                    data-testid="close-challenge-btn"
+                  >
+                    <Lock className="h-3.5 w-3.5" />
+                    Close challenge
+                  </button>
+                )}
+              </>
+            ) : view.isClosed && view.viewerJoinStatus !== 'approved' ? (
+              <div className="w-full rounded-xl bg-black/5 px-3 py-2 text-center text-xs font-bold text-ink-2 dark:bg-white/8">
+                {view.isFull
+                  ? 'Challenge is full.'
+                  : view.isExpired
+                    ? 'This challenge has expired.'
+                    : 'This challenge is closed.'}
+              </div>
+            ) : view.viewerJoinStatus === 'none' ? (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleJoinOrRequest()}
+                className="btn btn-primary btn-lg w-full"
+              >
+                <Users className="h-4 w-4" />
+                {challenge.approveJoiners ? 'Request to join' : 'Join challenge'}
+              </button>
+            ) : view.viewerJoinStatus === 'pending' ? (
+              <div className="flex w-full items-center justify-center gap-2 rounded-xl bg-amber-500/15 px-3 py-2.5 text-xs font-extrabold text-amber-700 dark:text-amber-300">
+                <Clock className="h-4 w-4" />
+                Requested · Waiting for u/{challenge.hostUsername} to accept
+              </div>
+            ) : view.viewerJoinStatus === 'declined' ? (
+              <div className="w-full rounded-xl bg-rose-500/15 px-3 py-2.5 text-center text-xs font-extrabold text-danger">
+                Request declined by host.
+              </div>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  disabled={view.isExpired || challenge.status === 'closed'}
+                  onClick={() => onPlayRun(challenge.id, false)}
+                  className="btn btn-primary flex-1"
+                >
+                  <Play className="h-4 w-4 fill-current" />
+                  {view.viewerBestTimeMs !== null
+                    ? `Race Again (PB ${formatMs(view.viewerBestTimeMs)})`
+                    : isLiveMode && challenge.status === 'open'
+                      ? 'Wait in Lobby / Warm Up'
+                      : challenge.hostTimeMs !== null
+                        ? `Race u/${challenge.hostUsername}'s best: ${formatMs(challenge.hostTimeMs)}`
+                        : `Race u/${challenge.hostUsername}'s Challenge`}
+                </button>
+
+                {view.hostOnline && !view.isExpired && challenge.status !== 'closed' && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleAskLiveDuel()}
+                    className="btn btn-secondary"
+                  >
+                    <Swords className="h-4 w-4" />
+                    Ask for live 1v1
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Host Approval Queue */}
+      {view.viewerIsHost && view.pendingParticipants.length > 0 && (
+        <div className="card space-y-2.5 rounded-2xl p-4" data-testid="custom-approval-queue">
+          <div className="flex items-center gap-1.5 font-mono text-xs font-extrabold uppercase tracking-wider text-accent">
+            <ShieldCheck className="h-3.5 w-3.5" />
+            Pending Join Requests ({view.pendingParticipants.length})
+          </div>
+          <div className="space-y-1.5">
+            {view.pendingParticipants.map((p) => (
+              <div
+                key={p.userId}
+                className="subtile flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <CountryFlag code={p.countryCode} size="inline" />
+                  <AvatarCircle username={p.username} snoovatarUrl={p.snoovatarUrl} size="xs" />
+                  <span className="truncate font-bold text-ink">u/{p.username}</span>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={busy || view.isFull}
+                    onClick={() => void handleDecide(p.userId, 'approve')}
+                    className="btn btn-primary btn-sm px-2.5"
+                  >
+                    Accept
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleDecide(p.userId, 'decline')}
+                    className="btn btn-ghost btn-sm px-2 text-danger"
+                    aria-label="Decline"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Share Result Image Actions (Section 10) */}
+      <div className="card space-y-2.5 rounded-2xl p-4">
+        <div className="font-mono text-xs font-extrabold uppercase tracking-wider text-accent">
+          Share Challenge Card
+        </div>
+        <ResultImageActions
+          spec={{
+            resultKey: `custom-view:${challenge.id}:${view.viewerBestTimeMs ?? challenge.hostTimeMs ?? 0}`,
+            badge: `Custom · ${challenge.ruleLabel}`,
+            headline:
+              view.viewerBestTimeMs !== null
+                ? formatMs(view.viewerBestTimeMs)
+                : challenge.hostTimeMs !== null
+                  ? formatMs(challenge.hostTimeMs)
+                  : challenge.ruleLabel,
+            subheadline: view.title,
+            stats: [
+              {
+                label: 'Target',
+                value:
+                  challenge.hostTimeMs !== null ? formatMs(challenge.hostTimeMs) : 'Live Lobby',
+              },
+              {
+                label: 'Players',
+                value: view.slotsLabel,
+              },
+            ],
+            footerNote: profile ? `u/${profile.username}` : `Hosted by u/${challenge.hostUsername}`,
+            shareText: sharePayload.text,
+            postUrl: sharePayload.url,
+            subredditName,
+          }}
+        />
+      </div>
+
+      {/* Live Standings & Accepted Players */}
+      <div className="card space-y-2.5 rounded-2xl p-4" data-testid="custom-standings">
+        <div className="flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 font-mono text-xs font-extrabold uppercase tracking-wider text-accent">
+            <Trophy className="h-3.5 w-3.5" />
+            Players &amp; Standings
+          </span>
+          <span className="font-mono text-[11px] font-bold text-ink-2">{view.slotsLabel}</span>
+        </div>
+
+        {view.standings.length === 0 && view.approvedParticipants.length === 0 ? (
+          <div className="subtile rounded-xl px-3 py-3 text-xs font-semibold text-ink-2">
+            No players have accepted yet.
+          </div>
+        ) : (
+          <div className="space-y-1.5">
+            {view.standings.map((entry) => {
+              const isHost = entry.userId === challenge.hostUserId;
+              return (
+                <div
+                  key={entry.userId}
+                  className="subtile flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
+                  data-testid="custom-standing-row"
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="w-5 shrink-0 font-mono font-extrabold text-amber-500">
+                      #{entry.rank}
+                    </span>
+                    <CountryFlag code={entry.countryCode} size="inline" />
+                    <AvatarCircle
+                      username={entry.username}
+                      snoovatarUrl={entry.snoovatarUrl}
+                      size="xs"
+                    />
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span className="truncate font-bold text-ink">u/{entry.username}</span>
+                        {isHost && (
+                          <span className="rounded-full bg-accent/15 px-1.5 py-0.5 font-mono text-[9px] font-extrabold text-accent">
+                            HOST
+                          </span>
+                        )}
+                        {entry.beatHost && (
+                          <span className="rounded-full bg-win/15 px-1.5 py-0.5 font-mono text-[9px] font-extrabold text-win">
+                            BEAT HOST
+                          </span>
+                        )}
+                      </div>
+                      <div className="font-mono text-[10px] text-ink-3">
+                        Played {formatLocalTimeWithZone(entry.updatedAt)}
+                      </div>
+                    </div>
+                  </div>
+                  <span className="shrink-0 font-mono font-extrabold text-ink">
+                    {entry.bestTimeMs !== null ? formatMs(entry.bestTimeMs) : 'DNF'}
+                  </span>
+                </div>
+              );
+            })}
+            {view.approvedParticipants
+              .filter((p) => !view.standings.some((e) => e.userId === p.userId))
+              .map((p) => {
+                const isHost = p.userId === challenge.hostUserId;
+                return (
+                  <div
+                    key={`accepted-${p.userId}`}
+                    className="subtile flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs opacity-85"
+                    data-testid="custom-accepted-pending-row"
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="w-5 shrink-0 font-mono font-bold text-ink-3">—</span>
+                      <CountryFlag code={p.countryCode} size="inline" />
+                      <AvatarCircle username={p.username} snoovatarUrl={p.snoovatarUrl} size="xs" />
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span className="truncate font-bold text-ink">u/{p.username}</span>
+                          {isHost && (
+                            <span className="rounded-full bg-accent/15 px-1.5 py-0.5 font-mono text-[9px] font-extrabold text-accent">
+                              HOST
+                            </span>
+                          )}
+                        </div>
+                        <div className="font-mono text-[10px] text-ink-3">
+                          Joined {formatLocalTimeWithZone(p.requestedAt)}
+                        </div>
+                      </div>
+                    </div>
+                    <span className="shrink-0 font-mono text-[11px] font-semibold text-ink-3">
+                      Not raced
+                    </span>
+                  </div>
+                );
+              })}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

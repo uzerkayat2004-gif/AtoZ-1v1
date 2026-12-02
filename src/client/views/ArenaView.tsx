@@ -1,498 +1,1984 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
+import { connectRealtime } from '@devvit/web/client';
 import {
+  AlertCircle,
   ArrowLeft,
-  ArrowRight,
-  Columns2,
-  Keyboard,
+  Check,
+  Flame,
   Moon,
+  Play,
   RotateCcw,
-  Rows2,
+  SkipForward,
   Sun,
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { generateBotSchedule, pickRivalForElo } from '@/shared/bots';
-import { getCountryByCode } from '@/shared/countries';
-import { calculateEloDelta } from '@/shared/elo';
-import { generateSequence } from '@/shared/sequences';
+import {
+  resolveCountdownFrameState,
+  type AudioDebugEntry,
+  type CountdownSchedule,
+} from '../../shared/audioScheduler';
+import { generatePresetBotSchedule } from '../../shared/bots';
+import { LIVE_MATCH_CONFIG, MATCH_EMOTES, getMatchRealtimeChannel } from '../../shared/config';
+import { computeGhostCursorAtElapsed } from '../../shared/ghosts';
+import { isKeyGuideAllowed, QWERTY_ROWS } from '../../shared/qwertyLayout';
+import { getCountdownNumber } from '../../shared/readyStateMachine';
+import { generateSequence } from '../../shared/sequences';
+import {
+  scrambleQwertyRows,
+  TROLL_BLACKOUT_BLINK_MS,
+  TROLL_COLOR_LIE_MS,
+  TROLL_DECOY_MS,
+  TROLL_FAKE_FINISH_MS,
+  TROLL_FAKE_GO_HOLD_MS,
+  TROLL_FAKE_GO_PENALTY_MS,
+  TROLL_FREEZE_MS,
+  TROLL_GHOST_KEY_MS,
+  TROLL_MIRROR_MS,
+  TROLL_SHAKE_MS,
+  TROLL_SHUFFLE_MS,
+  TROLL_SLOW_MOTION_MS,
+  TROLL_TINY_TEXT_MS,
+  TROLL_UPSIDE_DOWN_MS,
+} from '../../shared/troll';
+import { isTwistDesktopKeyboardDisabled } from '../../shared/twists';
+import { getRuleById, resolveRuleIdByModeAndLegacyKind } from '../../shared/rules';
 import type {
-  ArenaConfig,
   AudioProfile,
   BotPreset,
-  KeyLayoutMode,
-  MatchSummary,
+  CupFinishMatchResponse,
+  CupStartMatchResponse,
+  CustomChallengeMode,
+  CustomChallengeRuleId,
+  CustomChallengeView,
+  DuelDailyKind,
+  FriendTauntConfig,
+  GameSettings,
+  GhostRun,
+  KeyLogEntry,
+  MatchEmote,
+  MatchState,
   PlayerProfile,
-  RoundResult,
+  RaceStartResponse,
+  RealtimeMatchEvent,
+  SequenceMode,
+  SeriesFormat,
+  SoloDailyKind,
+  SoloFinishResponse,
   ThemeMode,
-} from '@/shared/types';
-import { soundEngine } from '@/client/engine/soundEngine';
+  TrollFinishResponse,
+  TrollPrankSpec,
+  TrollStartResponse,
+  TwistFinishResponse,
+  TwistStartResponse,
+} from '../../shared/types';
+import { AvatarBadge, AvatarCircle } from '../components/AvatarBadge';
+import { KeyRibbon } from '../components/KeyRibbon';
+import { TopAudioControls } from '../components/TopAudioControls';
+import { apiClient, getServerNowMs } from '../engine/apiClient';
+import { soundEngine } from '../engine/soundEngine';
 import {
   beginRace,
   computeAccuracy,
   createTypingState,
   extractLetter,
   FALSE_START_STUN_MS,
+  formatLimitSeconds,
   formatMs,
   MISTAKE_STUN_MS,
   processTypingKey,
   type TypingState,
-} from '@/client/engine/typingEngine';
-import { dispatchKeyPulse } from '@/client/components/AmbientAlphabetBg';
-import { KeyRibbon } from '@/client/components/KeyRibbon';
+} from '../engine/typingEngine';
 
-type ArenaStage = 'matching' | 'vs' | 'countdown' | 'racing' | 'intermission' | 'solo-done';
+export type CustomChallengeStartPayload = {
+  raceId: string;
+  challengeId: string;
+  mode?: CustomChallengeMode | undefined;
+  canonicalRuleId?: string | undefined;
+  explainerClipId?: string | undefined;
+  isHostSetup: boolean;
+  ruleId: CustomChallengeRuleId;
+  ruleLabel: string;
+  ruleDescription: string;
+  sequence: string[];
+  limitMs: number;
+  clickOnly: boolean;
+  suddenDeath: boolean;
+  blackoutImmediate: boolean;
+  mirrored: boolean;
+  hostUsername: string;
+  hostTimeMs?: number | null | undefined;
+  hostGhost: GhostRun | null;
+  taunts?: FriendTauntConfig | undefined;
+};
 
-interface SoloDoneSummary {
-  timeMs: number;
+export type CustomChallengeFinishPayload = {
+  accepted: boolean;
+  isHostSetup: boolean;
+  timeMs: number | null;
+  completed: boolean;
+  passed: boolean;
+  beatHost: boolean;
+  deadAtLetter: string | null;
+  reachedIndex: number;
+  totalLetters: number;
   accuracyPct: number;
-  isNewBest: boolean;
-}
+  view: CustomChallengeView;
+};
 
-interface ArenaViewProps {
-  config: ArenaConfig;
-  profile: PlayerProfile;
-  settings: {
-    showAmbientBg: boolean;
-    showRivalGhost: boolean;
-    keyUpSound: boolean;
-    showLiveStats: boolean;
-  };
+export type ArenaSession =
+  | {
+      kind: 'solo';
+      race: RaceStartResponse;
+      viewer?: PlayerProfile | null | undefined;
+    }
+  | {
+      kind: 'live-match';
+      match: MatchState;
+      viewer: PlayerProfile;
+    }
+  | {
+      kind: 'bot-dojo';
+      bot: BotPreset;
+      sequenceMode: SequenceMode;
+      seriesFormat: SeriesFormat;
+      viewer: PlayerProfile;
+    }
+  | {
+      kind: 'cup-match';
+      cupSession: CupStartMatchResponse;
+      viewer: PlayerProfile;
+    }
+  | {
+      kind: 'twist';
+      twistSession: TwistStartResponse;
+      viewer?: PlayerProfile | null | undefined;
+    }
+  | {
+      kind: 'troll';
+      trollSession: TrollStartResponse;
+      viewer?: PlayerProfile | null | undefined;
+    }
+  | {
+      kind: 'custom-challenge';
+      customSession: CustomChallengeStartPayload;
+      viewer: PlayerProfile;
+    }
+  | {
+      kind: 'friend-ghost';
+      raceKey: string;
+      code: string;
+      friendName: string;
+      friendGhost: GhostRun | null;
+      mode: 'race' | 'record';
+      sequenceMode: SequenceMode;
+      sequence: string[];
+      viewer: PlayerProfile;
+      taunts?: FriendTauntConfig | undefined;
+    };
+
+type CupSubmittedRound = {
+  roundNumber: number;
+  keyLog: KeyLogEntry[];
+  falseStarted: boolean;
+  timedOut: boolean;
+};
+
+type ArenaViewProps = {
+  session: ArenaSession;
+  settings: GameSettings;
   theme: ThemeMode;
   onToggleTheme: () => void;
   audioProfile: AudioProfile;
-  keyLayout: KeyLayoutMode;
   onChangeAudio: (audio: AudioProfile) => void;
-  onChangeLayout: (layout: KeyLayoutMode) => void;
-  onCompleteMatch: (summary: MatchSummary) => void;
-  onRecordSolo: (timeMs: number, sequenceMode: ArenaConfig['sequenceMode']) => boolean;
-  onPlayRankedFromSolo: () => void;
+  musicEnabled: boolean;
+  onToggleMusic: () => void;
+  soundMuted: boolean;
+  onToggleSound: () => void;
+  dailySoloKind?: SoloDailyKind | undefined;
+  dailyDuelKind?: DuelDailyKind | undefined;
+  seenExplainersToday?: Partial<Record<string, boolean>> | undefined;
+  onMarkExplainerSeen?: ((ruleId: string) => void) | undefined;
+  showFirstRaceHint: boolean;
+  onDismissHint: () => void;
+  onSoloComplete: (
+    res: SoloFinishResponse,
+    race: RaceStartResponse,
+    keyLog: KeyLogEntry[]
+  ) => void;
+  onLiveMatchComplete: (
+    finalMatch: MatchState,
+    reason?: 'cancelled' | 'finished',
+    lastRoundKeyLog?: KeyLogEntry[],
+    lastRoundSequence?: string[]
+  ) => void;
+  onDojoComplete: (summary: {
+    won: boolean;
+    playerScore: number;
+    opponentScore: number;
+    bestSplitMs: number;
+    avgAccuracyPct: number;
+  }) => void;
+  onCupComplete: (
+    res: CupFinishMatchResponse,
+    summary: {
+      bestSplitMs: number;
+      avgAccuracyPct: number;
+      lastRoundSequence: string[];
+      lastRoundKeyLog: KeyLogEntry[];
+    }
+  ) => void;
+  onTwistComplete: (
+    res: TwistFinishResponse,
+    twistSession: TwistStartResponse,
+    keyLog: KeyLogEntry[]
+  ) => void;
+  onTrollComplete?: (
+    res: TrollFinishResponse,
+    trollSession: TrollStartResponse,
+    keyLog: KeyLogEntry[]
+  ) => void;
+  onCustomComplete?: (
+    res: CustomChallengeFinishPayload,
+    customSession: CustomChallengeStartPayload,
+    keyLog: KeyLogEntry[]
+  ) => void;
+  onFriendGhostComplete?: (summary: {
+    code: string;
+    mode: 'race' | 'record';
+    friendName: string;
+    friendGhost: GhostRun | null;
+    timeMs: number | null;
+    won: boolean | null;
+    accuracyPct: number;
+    completed: boolean;
+    taunts?: FriendTauntConfig | undefined;
+  }) => void;
   onExitArena: () => void;
-}
+};
 
-export function ArenaView({
-  config,
-  profile,
+type RoundRunnerProps = ArenaViewProps & {
+  liveMatch: MatchState | null;
+  setLiveMatch: (m: MatchState) => void;
+  dojoRound: number;
+  dojoPlayerScore: number;
+  dojoBotScore: number;
+  dojoBanner: string | null;
+  onAdvanceDojoRound: (wonRound: boolean, splitMs: number, accPct: number, botMs: number) => void;
+  cupRound: number;
+  cupPlayerScore: number;
+  cupOppScore: number;
+  cupBanner: string | null;
+  onAdvanceCupRound: (params: {
+    wonRound: boolean;
+    splitMs: number;
+    accPct: number;
+    ghostMs: number;
+    roundLog: CupSubmittedRound;
+    sequence: string[];
+  }) => void;
+  cupSubmitting: boolean;
+  cupSubmitError: string | null;
+  onRetryCupSubmit: (() => void) | undefined;
+};
+
+function ArenaRoundRunner({
+  session,
+  liveMatch,
+  setLiveMatch,
+  dojoRound,
+  dojoPlayerScore,
+  dojoBotScore,
+  dojoBanner,
+  onAdvanceDojoRound,
+  cupRound,
+  cupPlayerScore,
+  cupOppScore,
+  cupBanner,
+  onAdvanceCupRound,
+  cupSubmitting,
+  cupSubmitError,
+  onRetryCupSubmit,
   settings,
   theme,
   onToggleTheme,
   audioProfile,
-  keyLayout,
-  onChangeAudio,
-  onChangeLayout,
-  onCompleteMatch,
-  onRecordSolo,
-  onPlayRankedFromSolo,
+  musicEnabled,
+  onToggleMusic,
+  soundMuted,
+  onToggleSound,
+  dailySoloKind,
+  dailyDuelKind,
+  seenExplainersToday,
+  onMarkExplainerSeen,
+  showFirstRaceHint,
+  onDismissHint,
+  onSoloComplete,
+  onLiveMatchComplete,
+  onTwistComplete,
+  onTrollComplete,
+  onCustomComplete,
+  onFriendGhostComplete,
   onExitArena,
-}: ArenaViewProps) {
-  const isSolo = config.mode === 'solo';
-  const winsNeeded = isSolo ? 1 : Math.ceil(config.seriesFormat / 2);
+}: RoundRunnerProps) {
+  const cupRoundSpec = useMemo(() => {
+    if (session.kind !== 'cup-match') return null;
+    return (
+      session.cupSession.roundsData.find((r) => r.roundNumber === cupRound) ??
+      session.cupSession.roundsData[0] ??
+      null
+    );
+  }, [cupRound, session]);
 
-  const rival: BotPreset = useMemo(() => {
-    if (config.bot) return config.bot;
-    return pickRivalForElo(profile.elo);
-  }, [config.bot, profile.elo]);
+  const initialSeq = useMemo(() => {
+    if (session.kind === 'solo') return session.race.sequence;
+    if (session.kind === 'live-match') return liveMatch?.sequence ?? session.match.sequence;
+    if (session.kind === 'cup-match') return cupRoundSpec?.sequence ?? generateSequence('classic');
+    if (session.kind === 'twist') return session.twistSession.sequence;
+    if (session.kind === 'troll') return session.trollSession.sequence;
+    if (session.kind === 'custom-challenge') return session.customSession.sequence;
+    if (session.kind === 'friend-ghost') return session.sequence;
+    return generateSequence(session.sequenceMode);
+  }, [cupRoundSpec?.sequence, liveMatch?.sequence, session]);
 
-  const playerCountry = getCountryByCode(profile.countryCode);
-  const rivalCountry = getCountryByCode(rival.countryCode);
+  const initialMatchStatus =
+    session.kind === 'live-match' ? (liveMatch?.status ?? session.match.status) : null;
 
-  const [stage, setStage] = useState<ArenaStage>(() => {
-    if (isSolo) return 'countdown';
-    if (config.skipMatching || config.mode === 'bot') return 'vs';
-    return 'matching';
+  const [typingState, setTypingState] = useState<TypingState>(() => {
+    const startsInCountdown =
+      (session.kind === 'solo' && session.race.serverStartAt !== null) ||
+      (session.kind === 'live-match' &&
+        (initialMatchStatus === 'countdown' || initialMatchStatus === 'racing')) ||
+      (session.kind === 'cup-match' && cupRound > 1);
+    return createTypingState(initialSeq, startsInCountdown ? 'countdown' : 'ready');
   });
-  const [countdownNum, setCountdownNum] = useState(3);
-  const [roundNumber, setRoundNumber] = useState(1);
-  const [playerScore, setPlayerScore] = useState(0);
-  const [opponentScore, setOpponentScore] = useState(0);
-  const [roundsHistory, setRoundsHistory] = useState<RoundResult[]>([]);
-  const [lastRoundResult, setLastRoundResult] = useState<RoundResult | null>(null);
-  const [soloSummary, setSoloSummary] = useState<SoloDoneSummary | null>(null);
 
-  const [typingState, setTypingState] = useState<TypingState>(() =>
-    createTypingState(generateSequence(config.sequenceMode), 'countdown')
+  const [soloStartAtMs, setSoloStartAtMs] = useState<number | null>(() =>
+    session.kind === 'solo' ? session.race.serverStartAt : null
   );
+  const [dojoStartAtMs, setDojoStartAtMs] = useState<number | null>(() =>
+    session.kind === 'cup-match' && cupRound > 1 ? Date.now() + 3000 : null
+  );
+  const [startingGo, setStartingGo] = useState(false);
+  const [readyActionPending, setReadyActionPending] = useState(false);
+  const [readyLeftSec, setReadyLeftSec] = useState(() =>
+    session.kind === 'live-match' && session.match.mode === 'friend' ? 60 : 30
+  );
+
+  const [countdownNum, setCountdownNum] = useState<number>(3);
   const [elapsedMs, setElapsedMs] = useState(0);
-  const [stunnedNow, setStunnedNow] = useState(false);
-  const [stunRatio, setStunRatio] = useState(1);
+  const [realtimeRivalCursor, setRealtimeRivalCursor] = useState(0);
+  const [botGhostCursor, setBotGhostCursor] = useState(0);
   const [shakeKey, setShakeKey] = useState(0);
+  const [stunRatio, setStunRatio] = useState(0);
+  const [wrongLetter, setWrongLetter] = useState<string | null>(null);
+  const [recentHitLetter, setRecentHitLetter] = useState<string | null>(null);
+  const [hitKey, setHitKey] = useState(0);
+  const [comboCount, setComboCount] = useState(0);
+  const [liveSplitMs, setLiveSplitMs] = useState<number | null>(null);
+  const [activeEmotes, setActiveEmotes] = useState<
+    Record<string, { emote: MatchEmote; seq: number }>
+  >({});
+  const [emoteCoolingDown, setEmoteCoolingDown] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [waitingOpponentBanner, setWaitingOpponentBanner] = useState<string | null>(null);
 
-  const [rivalCursor, setRivalCursor] = useState(0);
-  const [confirmExit, setConfirmExit] = useState(false);
+  // Daily Troll ("The Gremlin") visual/input prank state
+  const [fakeGoLabel, setFakeGoLabel] = useState<string | null>(null);
+  const [fakeGoPenaltyMs, setFakeGoPenaltyMs] = useState(0);
+  const [trollBanner, setTrollBanner] = useState<string | null>(null);
+  const [trollFrozen, setTrollFrozen] = useState(false);
+  const [trollShuffleActive, setTrollShuffleActive] = useState(false);
+  const [trollUpsideDown, setTrollUpsideDown] = useState(false);
+  const [trollGhostKey, setTrollGhostKey] = useState(false);
+  const [trollMirror, setTrollMirror] = useState(false);
+  const [trollBlackoutBlink, setTrollBlackoutBlink] = useState(false);
+  const [trollKeySwapPair, setTrollKeySwapPair] = useState<[string, string] | null>(null);
+  const [trollInvisibleLetter, setTrollInvisibleLetter] = useState(false);
+  const [trollDecoyLetter, setTrollDecoyLetter] = useState<string | null>(null);
+  const [trollFakeFinish, setTrollFakeFinish] = useState(false);
+  const [trollShake, setTrollShake] = useState(false);
+  const [trollTinyText, setTrollTinyText] = useState(false);
+  const [trollColorLie, setTrollColorLie] = useState(false);
+  const [trollSlowMotion, setTrollSlowMotion] = useState(false);
 
-  const typingRef = useRef<TypingState>(typingState);
-  typingRef.current = typingState;
-  const stageRef = useRef<ArenaStage>(stage);
-  stageRef.current = stage;
-  const roundResolvedRef = useRef(false);
-  const rivalTotalExpectedRef = useRef<number>(rival.targetMs);
-  const rivalCursorRef = useRef(0);
-  rivalCursorRef.current = rivalCursor;
-  const scoreRef = useRef({ player: 0, opponent: 0 });
-  scoreRef.current = { player: playerScore, opponent: opponentScore };
-  const roundsRef = useRef<RoundResult[]>([]);
-  roundsRef.current = roundsHistory;
-
-  const timersRef = useRef<number[]>([]);
-  const rafRef = useRef<number | null>(null);
-
-  const clearAllAsync = useCallback(() => {
-    timersRef.current.forEach((id) => window.clearTimeout(id));
-    timersRef.current = [];
-    if (rafRef.current !== null) {
-      cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
+  // Frame-accurate audio preload & ?audiodebug=1 / ?ruledebug=1 overlay state
+  const [audioReady, setAudioReady] = useState(() => soundEngine.isAudioReady());
+  const audioDebugEnabled = useMemo(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return new URLSearchParams(window.location.search).get('audiodebug') === '1';
+    } catch {
+      return false;
     }
   }, []);
+  const ruleDebugEnabled = useMemo(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return new URLSearchParams(window.location.search).get('ruledebug') === '1';
+    } catch {
+      return false;
+    }
+  }, []);
+  const [audioDebugEntries, setAudioDebugEntries] = useState<AudioDebugEntry[]>([]);
 
-  const addTimer = useCallback((fn: () => void, ms: number) => {
-    const id = window.setTimeout(fn, ms);
-    timersRef.current.push(id);
-    return id;
+  // v0.0.18 Section 4: Key guide is NEVER shown in scored play; only in Practice when explicitly toggled on.
+  const isPracticeSession =
+    session.kind === 'bot-dojo' ||
+    (session.kind === 'solo' && Boolean(session.race.isPractice)) ||
+    (session.kind === 'twist' && Boolean(session.twistSession.isPractice)) ||
+    (session.kind === 'troll' && Boolean(session.trollSession.isPractice));
+  const showKeyGuide = isKeyGuideAllowed({
+    isPracticeMode: isPracticeSession,
+    practiceKeyGuideEnabled: Boolean(settings.practiceKeyGuide),
+  });
+
+  // v0.0.17 new rule mechanics + Trash Talk mute state
+  const requireShift = session.kind === 'solo' && Boolean(session.race.requireShift);
+  const typoTaxMs = session.kind === 'solo' ? (session.race.typoTaxMs ?? 0) : 0;
+  const memoryFlashMs = session.kind === 'solo' ? (session.race.memoryFlashMs ?? 0) : 0;
+  const countdownSprint = session.kind === 'solo' && Boolean(session.race.countdownSprint);
+  const isTugOfWar =
+    session.kind === 'live-match' &&
+    Boolean(liveMatch?.tugOfWar ?? liveMatch?.duelKind === 'tug-of-war');
+  const isStealMode =
+    session.kind === 'live-match' &&
+    Boolean(liveMatch?.stealOnMistake ?? liveMatch?.duelKind === 'steal');
+  const isPressureMode =
+    session.kind === 'live-match' &&
+    Boolean(liveMatch?.pressureShrink ?? liveMatch?.duelKind === 'pressure');
+  const isBo7Mixed = session.kind === 'live-match' && liveMatch?.duelKind === 'bo7-mixed';
+
+  const [shiftLocked, setShiftLocked] = useState(false);
+  const shiftLockedRef = useRef(false);
+  const [shiftHintBanner, setShiftHintBanner] = useState<string | null>(null);
+  const [stealBanner, setStealBanner] = useState<string | null>(null);
+  const [trashTalkMuted, setTrashTalkMuted] = useState(() => soundEngine.getTrashTalkMuted());
+  const friendIntroPlayedRef = useRef(false);
+
+  const handleToggleShift = useCallback(() => {
+    setShiftLocked((prev) => {
+      const next = !prev;
+      shiftLockedRef.current = next;
+      return next;
+    });
+    setShiftHintBanner(null);
   }, []);
 
-  const restartSoloRun = useCallback(() => {
-    clearAllAsync();
-    const freshSeq = generateSequence(config.sequenceMode);
-    const freshState = createTypingState(freshSeq, 'countdown');
-    typingRef.current = freshState;
-    roundResolvedRef.current = false;
-    setTypingState(freshState);
-    setSoloSummary(null);
-    setElapsedMs(0);
-    setStunnedNow(false);
-    setStunRatio(1);
-    setRoundNumber((n) => n + 1);
-    setStage('countdown');
-  }, [clearAllAsync, config.sequenceMode]);
+  const handleToggleTrashMute = useCallback(() => {
+    const next = !trashTalkMuted;
+    soundEngine.setTrashTalkMuted(next);
+    setTrashTalkMuted(next);
+    if (next) {
+      soundEngine.stopActiveVoice();
+    }
+  }, [trashTalkMuted]);
 
-  const finalizeRound = useCallback(
-    (playerTimeMs: number, opponentTimeMs: number | null, playerWon: boolean) => {
-      if (roundResolvedRef.current) return;
-      roundResolvedRef.current = true;
-      clearAllAsync();
+  const trollShuffledRows = useMemo(() => {
+    if (session.kind !== 'troll') return undefined;
+    return scrambleQwertyRows(`troll-shuffle:${session.trollSession.dayKey}`);
+  }, [session]);
 
-      const curTyping = typingRef.current;
-      const accuracy = computeAccuracy(curTyping.cursor, curTyping.mistakes);
-      const roundedPlayerMs = Math.round(playerTimeMs);
+  const trollKeySwappedRows = useMemo(() => {
+    if (!trollKeySwapPair) return undefined;
+    const [a, b] = trollKeySwapPair;
+    return QWERTY_ROWS.map((row) =>
+      row.map((ch) => (ch === a ? b : ch === b ? a : ch))
+    );
+  }, [trollKeySwapPair]);
 
-      if (isSolo) {
-        soundEngine.playMatchEnd(true, audioProfile);
-        const isNewBest = onRecordSolo(roundedPlayerMs, config.sequenceMode);
-        setElapsedMs(roundedPlayerMs);
-        setSoloSummary({
-          timeMs: roundedPlayerMs,
-          accuracyPct: accuracy,
-          isNewBest,
-        });
-        setStage('solo-done');
+  const dojoBotSchedule = useMemo(() => {
+    if (session.kind !== 'bot-dojo') return null;
+    return generatePresetBotSchedule(session.bot, session.sequenceMode, 26);
+  }, [session]);
+
+  const typingRef = useRef(typingState);
+  const soloStartRef = useRef<number | null>(soloStartAtMs);
+  const dojoStartRef = useRef<number | null>(dojoStartAtMs);
+  const submittedRef = useRef(false);
+  const startingGoRef = useRef(false);
+  const terminalNotifiedRef = useRef(false);
+  const lastProgressSentAtRef = useRef(0);
+  const lastProgressIdxRef = useRef(0);
+  const countdownBeepRef = useRef<number | null>(null);
+  const last5BeepRef = useRef<number | null>(null);
+  const pendingRetryRef = useRef<(() => Promise<void>) | null>(null);
+  const comboRef = useRef(0);
+  const lastHitPerfRef = useRef<number | null>(null);
+  const gapSumRef = useRef(0);
+  const gapCountRef = useRef(0);
+  const emoteSeqRef = useRef(0);
+  const tauntPlayedRef = useRef(false);
+  const lastRoundKeyLogRef = useRef<KeyLogEntry[]>([]);
+  const hitFlashSeqRef = useRef(0);
+
+  // Daily Troll runtime refs
+  const fakeGoStartedPerfRef = useRef<number | null>(null);
+  const fakeGoUntilPerfRef = useRef<number | null>(null);
+  const fakeGoResolvedRef = useRef(false);
+  const fakeGoPenaltyRef = useRef(0);
+  const triggeredPranksRef = useRef(new Set<string>());
+  const detourInsertedRef = useRef(false);
+  const detourKeyIdxRef = useRef<number | null>(null);
+  const trollFreezeUntilPerfRef = useRef(0);
+  const trollShuffleUntilPerfRef = useRef(0);
+  const trollUpsideDownUntilPerfRef = useRef(0);
+  const trollGhostKeyUntilPerfRef = useRef(0);
+  const trollMirrorUntilPerfRef = useRef(0);
+  const trollBlackoutBlinkUntilPerfRef = useRef(0);
+  const trollInvisibleUntilPerfRef = useRef(0);
+  const trollDecoyUntilPerfRef = useRef(0);
+  const trollFakeFinishUntilPerfRef = useRef(0);
+  const trollShakeUntilPerfRef = useRef(0);
+  const trollTinyTextUntilPerfRef = useRef(0);
+  const trollColorLieUntilPerfRef = useRef(0);
+  const trollSlowMotionUntilPerfRef = useRef(0);
+  const trollKeySwapRemainingRef = useRef(0);
+  const trollDoubleTapPendingRef = useRef<string | null>(null);
+
+  // Frame-accurate audio-clock countdown refs
+  const audioCountdownScheduleRef = useRef<CountdownSchedule | null>(null);
+  const audioCountdownCancelRef = useRef<(() => void) | null>(null);
+  const audioDebugLoggedStepsRef = useRef<Set<number>>(new Set());
+
+  useEffect(() => {
+    const unsub = soundEngine.subscribeAudioReady((ready) => setAudioReady(ready));
+    void soundEngine.preloadAllAudioReady();
+    // Safety release after 3.5s so slow networks never block starting a race
+    const fallbackTimer = window.setTimeout(() => setAudioReady(true), 3500);
+    return () => {
+      unsub();
+      window.clearTimeout(fallbackTimer);
+    };
+  }, []);
+
+  useEffect(() => {
+    typingRef.current = typingState;
+  }, [typingState]);
+
+  // Lobby music plays smoothly on READY screen, fades out on countdown and stays silent during race
+  useEffect(() => {
+    soundEngine.setLobbyMusicWanted(typingState.phase === 'ready', 350);
+  }, [typingState.phase]);
+
+  // Schedule entire countdown on AudioContext.currentTime in one burst when entering countdown
+  useEffect(() => {
+    if (typingState.phase === 'countdown') {
+      countdownBeepRef.current = -1;
+      audioDebugLoggedStepsRef.current.clear();
+      const stepCount = session.kind === 'live-match' ? 5 : 3;
+      const scheduled = soundEngine.scheduleCountdownAudio({
+        stepCount,
+        profile: audioProfile,
+        leadInSec: 0.15,
+      });
+      if (scheduled) {
+        audioCountdownScheduleRef.current = scheduled.schedule;
+        audioCountdownCancelRef.current = scheduled.cancel;
+      } else {
+        audioCountdownScheduleRef.current = null;
+        audioCountdownCancelRef.current = null;
+      }
+      return () => {
+        audioCountdownCancelRef.current?.();
+        audioCountdownCancelRef.current = null;
+        audioCountdownScheduleRef.current = null;
+      };
+    }
+    return undefined;
+  }, [audioProfile, session.kind, typingState.phase]);
+
+  // Canonical ruleId resolution for READY screens (Solo, 1v1, Twist, Troll, Cup, Custom)
+  const activeRuleId = useMemo<string | null>(() => {
+    if (session.kind === 'solo') {
+      if (session.race.mode !== 'solo-daily') return null;
+      return (
+        session.race.ruleId ??
+        resolveRuleIdByModeAndLegacyKind('solo', dailySoloKind ?? 'beat-the-clock') ??
+        'solo:beat-the-clock'
+      );
+    }
+    if (session.kind === 'live-match') {
+      const m = liveMatch ?? session.match;
+      if (m.ruleId) return m.ruleId;
+      return m.mode === 'duel-daily'
+        ? (resolveRuleIdByModeAndLegacyKind('1v1', dailyDuelKind ?? 'random-letters') ??
+            'duel:random-letters')
+        : 'duel:ranked';
+    }
+    if (session.kind === 'twist') {
+      return (
+        session.twistSession.ruleId ??
+        resolveRuleIdByModeAndLegacyKind('twist', session.twistSession.twist.id) ??
+        null
+      );
+    }
+    if (session.kind === 'troll') {
+      return session.trollSession.ruleId ?? 'troll:gremlin';
+    }
+    if (session.kind === 'cup-match' && cupRound === 1) {
+      return 'cup:daily';
+    }
+    if (session.kind === 'custom-challenge') {
+      return (
+        session.customSession.canonicalRuleId ??
+        resolveRuleIdByModeAndLegacyKind('custom', session.customSession.ruleId) ??
+        null
+      );
+    }
+    return null;
+  }, [cupRound, dailyDuelKind, dailySoloKind, liveMatch, session]);
+
+  const activeRuleDef = useMemo(
+    () => (activeRuleId ? getRuleById(activeRuleId) : undefined),
+    [activeRuleId]
+  );
+
+  const [voicePlaying, setVoicePlaying] = useState(() => soundEngine.isVoicePlaying());
+  useEffect(() => {
+    return soundEngine.subscribeVoicePlaying(setVoicePlaying);
+  }, []);
+
+  // Auto-play challenge explainer ONCE per player per canonical ruleId per day on READY screen;
+  // later plays of the same rule today stay silent (replayable via "Hear rules").
+  useEffect(() => {
+    if (!activeRuleId || tauntPlayedRef.current) return;
+    const isOnReadyScreen =
+      typingState.phase === 'ready' ||
+      (session.kind === 'live-match' && initialMatchStatus === 'ready-check');
+    if (!isOnReadyScreen) return;
+
+    const alreadySeen = Boolean(seenExplainersToday?.[activeRuleId]);
+    tauntPlayedRef.current = true;
+    if (alreadySeen) return;
+
+    onMarkExplainerSeen?.(activeRuleId);
+    void soundEngine.playRuleExplainer(activeRuleId, { skippable: true });
+  }, [
+    activeRuleId,
+    initialMatchStatus,
+    onMarkExplainerSeen,
+    seenExplainersToday,
+    session.kind,
+    typingState.phase,
+  ]);
+
+  // Friend Ghost READY screen auto-plays friend's Intro Taunt unless muted
+  useEffect(() => {
+    if (
+      session.kind !== 'friend-ghost' ||
+      session.mode !== 'race' ||
+      typingState.phase !== 'ready' ||
+      friendIntroPlayedRef.current
+    ) {
+      return;
+    }
+    const introId = session.taunts?.introId;
+    if (!introId) return;
+    friendIntroPlayedRef.current = true;
+    void soundEngine.playFriendTauntById(introId, session.friendName, session.taunts?.customNote);
+  }, [session, typingState.phase]);
+
+  const handleHearRules = useCallback(() => {
+    if (!activeRuleId) return;
+    soundEngine.unlockFromGesture();
+    void soundEngine.playRuleExplainer(activeRuleId, { skippable: true });
+  }, [activeRuleId]);
+
+  const handleSkipVoice = useCallback(() => {
+    soundEngine.stopActiveVoice();
+  }, []);
+
+  useEffect(() => {
+    soloStartRef.current = soloStartAtMs;
+  }, [soloStartAtMs]);
+
+  useEffect(() => {
+    dojoStartRef.current = dojoStartAtMs;
+  }, [dojoStartAtMs]);
+
+  const viewerUserId =
+    session.kind === 'live-match' ||
+    session.kind === 'bot-dojo' ||
+    session.kind === 'cup-match' ||
+    session.kind === 'custom-challenge' ||
+    session.kind === 'friend-ghost'
+      ? session.viewer.userId
+      : session.kind === 'twist' || session.kind === 'troll'
+        ? (session.viewer?.userId ?? 'player')
+        : 'solo';
+
+  const limitMs =
+    session.kind === 'solo'
+      ? session.race.limitMs
+      : session.kind === 'live-match'
+        ? (liveMatch?.roundLimitMs ?? session.match.roundLimitMs)
+        : session.kind === 'cup-match'
+          ? session.cupSession.limitMs
+          : session.kind === 'twist'
+            ? session.twistSession.limitMs
+            : session.kind === 'troll'
+              ? session.trollSession.limitMs
+              : session.kind === 'custom-challenge'
+                ? session.customSession.limitMs
+                : 30_000;
+
+  const showEmoteBubble = useCallback((userId: string, emote: MatchEmote) => {
+    const seq = ++emoteSeqRef.current;
+    setActiveEmotes((prev) => ({ ...prev, [userId]: { emote, seq } }));
+    window.setTimeout(() => {
+      setActiveEmotes((prev) => {
+        if (prev[userId]?.seq !== seq) return prev;
+        const copy = { ...prev };
+        delete copy[userId];
+        return copy;
+      });
+    }, 2200);
+  }, []);
+
+  const handleTerminalLiveMatch = useCallback(
+    (finalMatch: MatchState, reason: 'cancelled' | 'finished') => {
+      if (terminalNotifiedRef.current) return;
+      terminalNotifiedRef.current = true;
+      if (reason === 'finished') {
+        soundEngine.playFinish(audioProfile);
+      }
+      onDismissHint();
+      onLiveMatchComplete(
+        finalMatch,
+        reason,
+        lastRoundKeyLogRef.current,
+        typingRef.current.sequence
+      );
+    },
+    [audioProfile, onDismissHint, onLiveMatchComplete]
+  );
+
+  const submitSoloAttempt = useCallback(
+    async (stateSnapshot: TypingState, timedOut: boolean) => {
+      if (session.kind !== 'solo' || submittedRef.current) return;
+      submittedRef.current = true;
+      lastRoundKeyLogRef.current = stateSnapshot.keyLog;
+
+      const exec = async () => {
+        setSubmitting(true);
+        setSubmitError(null);
+        try {
+          const res = await apiClient.finishSoloRace({
+            raceId: session.race.raceId,
+            mode: session.race.mode,
+            keyLog: stateSnapshot.keyLog,
+            mistakes: stateSnapshot.mistakes,
+            falseStarted: stateSnapshot.falseStarted,
+            timedOut,
+            practiceGuideUsed: showKeyGuide,
+          });
+          soundEngine.playFinish(audioProfile);
+          onDismissHint();
+          onSoloComplete(res, session.race, stateSnapshot.keyLog);
+        } catch (err) {
+          setSubmitError(
+            err instanceof Error
+              ? err.message
+              : 'Network error while saving official score. Tap Retry.'
+          );
+        } finally {
+          setSubmitting(false);
+        }
+      };
+
+      pendingRetryRef.current = exec;
+      await exec();
+    },
+    [audioProfile, onDismissHint, onSoloComplete, session, showKeyGuide]
+  );
+
+  const submitTwistAttempt = useCallback(
+    async (stateSnapshot: TypingState, timedOut: boolean, deadAtLetter?: string | null) => {
+      if (session.kind !== 'twist' || submittedRef.current) return;
+      submittedRef.current = true;
+      lastRoundKeyLogRef.current = stateSnapshot.keyLog;
+
+      const exec = async () => {
+        setSubmitting(true);
+        setSubmitError(null);
+        try {
+          const res = await apiClient.finishTwist({
+            raceId: session.twistSession.raceId,
+            keyLog: stateSnapshot.keyLog,
+            mistakes: stateSnapshot.mistakes,
+            falseStarted: stateSnapshot.falseStarted,
+            timedOut,
+            deadAtLetter: deadAtLetter ?? null,
+            practiceGuideUsed: showKeyGuide,
+          });
+          soundEngine.playFinish(audioProfile);
+          onDismissHint();
+          onTwistComplete(res, session.twistSession, stateSnapshot.keyLog);
+        } catch (err) {
+          setSubmitError(
+            err instanceof Error
+              ? err.message
+              : 'Network error while saving Twist run. Tap Retry.'
+          );
+        } finally {
+          setSubmitting(false);
+        }
+      };
+
+      pendingRetryRef.current = exec;
+      await exec();
+    },
+    [audioProfile, onDismissHint, onTwistComplete, session, showKeyGuide]
+  );
+
+  const submitLiveMatchRound = useCallback(
+    async (stateSnapshot: TypingState, timedOut: boolean) => {
+      if (session.kind !== 'live-match' || !liveMatch || submittedRef.current) return;
+      submittedRef.current = true;
+      lastRoundKeyLogRef.current = stateSnapshot.keyLog;
+
+      const exec = async () => {
+        setSubmitting(true);
+        setSubmitError(null);
+        try {
+          const res = await apiClient.finishMatchRound({
+            matchId: liveMatch.matchId,
+            round: liveMatch.currentRound,
+            keyLog: stateSnapshot.keyLog,
+            falseStarted: stateSnapshot.falseStarted,
+            timedOut,
+          });
+          setLiveMatch(res.match);
+          if (res.match.status === 'finished') {
+            handleTerminalLiveMatch(res.match, 'finished');
+          } else if (res.match.status === 'cancelled') {
+            handleTerminalLiveMatch(res.match, 'cancelled');
+          } else if (res.match.status !== 'round-over') {
+            setWaitingOpponentBanner('Submitted! Waiting for opponent...');
+          }
+        } catch (err) {
+          setSubmitError(
+            err instanceof Error ? err.message : 'Network error submitting round. Tap Retry.'
+          );
+        } finally {
+          setSubmitting(false);
+        }
+      };
+
+      pendingRetryRef.current = exec;
+      await exec();
+    },
+    [handleTerminalLiveMatch, liveMatch, session.kind, setLiveMatch]
+  );
+
+  const submitTrollAttempt = useCallback(
+    async (stateSnapshot: TypingState, timedOut: boolean) => {
+      if (session.kind !== 'troll' || submittedRef.current) return;
+      submittedRef.current = true;
+
+      const exec = async () => {
+        setSubmitting(true);
+        setSubmitError(null);
+        try {
+          const res = await apiClient.finishTroll({
+            raceId: session.trollSession.raceId,
+            keyLog: stateSnapshot.keyLog,
+            mistakes: stateSnapshot.mistakes,
+            falseStarted: stateSnapshot.falseStarted,
+            timedOut,
+            fakeGoPenaltyMs: fakeGoPenaltyRef.current,
+            practiceGuideUsed: showKeyGuide,
+          });
+          soundEngine.playFinish(audioProfile);
+          onDismissHint();
+          onTrollComplete?.(res, session.trollSession, stateSnapshot.keyLog);
+        } catch (err) {
+          setSubmitError(
+            err instanceof Error
+              ? err.message
+              : 'Network error while saving Daily Troll run. Tap Retry.'
+          );
+        } finally {
+          setSubmitting(false);
+        }
+      };
+
+      pendingRetryRef.current = exec;
+      await exec();
+    },
+    [audioProfile, onDismissHint, onTrollComplete, session, showKeyGuide]
+  );
+
+  const submitCustomAttempt = useCallback(
+    async (stateSnapshot: TypingState, timedOut: boolean) => {
+      if (session.kind !== 'custom-challenge' || submittedRef.current) return;
+      submittedRef.current = true;
+
+      const exec = async () => {
+        setSubmitting(true);
+        setSubmitError(null);
+        try {
+          const res = await apiClient.finishCustomChallenge({
+            raceId: session.customSession.raceId,
+            keyLog: stateSnapshot.keyLog,
+            mistakes: stateSnapshot.mistakes,
+            falseStarted: stateSnapshot.falseStarted,
+            timedOut,
+          });
+          soundEngine.playFinish(audioProfile);
+          onDismissHint();
+          onCustomComplete?.(res, session.customSession, stateSnapshot.keyLog);
+        } catch (err) {
+          setSubmitError(
+            err instanceof Error
+              ? err.message
+              : 'Network error while submitting challenge run. Tap Retry.'
+          );
+        } finally {
+          setSubmitting(false);
+        }
+      };
+
+      pendingRetryRef.current = exec;
+      await exec();
+    },
+    [audioProfile, onCustomComplete, onDismissHint, session]
+  );
+
+  const submitFriendGhostAttempt = useCallback(
+    async (stateSnapshot: TypingState, timedOut: boolean) => {
+      if (session.kind !== 'friend-ghost' || submittedRef.current) return;
+      submittedRef.current = true;
+
+      const completed = !timedOut && stateSnapshot.cursor >= stateSnapshot.sequence.length;
+      const elapsed =
+        stateSnapshot.startTimeMs !== null && stateSnapshot.finishTimeMs !== null
+          ? Math.max(100, Math.round(stateSnapshot.finishTimeMs - stateSnapshot.startTimeMs))
+          : null;
+      const acc = computeAccuracy(stateSnapshot.sequence.length, stateSnapshot.mistakes);
+
+      const exec = async () => {
+        setSubmitting(true);
+        setSubmitError(null);
+        try {
+          if (session.mode === 'record' && completed && elapsed !== null) {
+            await apiClient.saveRoomGhost({
+              code: session.code,
+              timeMs: elapsed,
+              keyLog: stateSnapshot.keyLog,
+              letterCount: stateSnapshot.sequence.length,
+            });
+          }
+          soundEngine.playFinish(audioProfile);
+          onDismissHint();
+          const won =
+            session.mode === 'race' && completed && elapsed !== null && session.friendGhost
+              ? elapsed <= session.friendGhost.totalMs
+              : session.mode === 'race'
+                ? false
+                : null;
+          onFriendGhostComplete?.({
+            code: session.code,
+            mode: session.mode,
+            friendName: session.friendName,
+            friendGhost: session.friendGhost,
+            timeMs: completed ? elapsed : null,
+            won,
+            accuracyPct: acc,
+            completed,
+            taunts: session.taunts,
+          });
+        } catch (err) {
+          setSubmitError(
+            err instanceof Error ? err.message : 'Unable to save friend ghost run. Tap Retry.'
+          );
+        } finally {
+          setSubmitting(false);
+        }
+      };
+
+      pendingRetryRef.current = exec;
+      await exec();
+    },
+    [audioProfile, onDismissHint, onFriendGhostComplete, session]
+  );
+
+  const triggerStartGo = useCallback(async () => {
+    soundEngine.unlockFromGesture();
+    soundEngine.stopActiveVoice();
+    if (typingRef.current.phase !== 'ready' || startingGoRef.current) return;
+
+    if (session.kind === 'solo') {
+      startingGoRef.current = true;
+      setStartingGo(true);
+      setSubmitError(null);
+      try {
+        const res = await apiClient.triggerRaceGo(session.race.raceId);
+        soloStartRef.current = res.serverStartAt;
+        setSoloStartAtMs(res.serverStartAt);
+        const countdownState = createTypingState(typingRef.current.sequence, 'countdown');
+        typingRef.current = countdownState;
+        setTypingState(countdownState);
+      } catch (err) {
+        startingGoRef.current = false;
+        setSubmitError(err instanceof Error ? err.message : 'Failed to start race.');
+      } finally {
+        setStartingGo(false);
+      }
+      return;
+    }
+
+    if (
+      session.kind === 'bot-dojo' ||
+      session.kind === 'cup-match' ||
+      session.kind === 'twist' ||
+      session.kind === 'troll' ||
+      session.kind === 'custom-challenge' ||
+      session.kind === 'friend-ghost'
+    ) {
+      startingGoRef.current = true;
+      const startAt = Date.now() + 3000;
+      dojoStartRef.current = startAt;
+      setDojoStartAtMs(startAt);
+      const countdownState = createTypingState(typingRef.current.sequence, 'countdown');
+      typingRef.current = countdownState;
+      setTypingState(countdownState);
+    }
+  }, [session]);
+
+  const triggerLiveReady = useCallback(async () => {
+    soundEngine.unlockFromGesture();
+    soundEngine.stopActiveVoice();
+    if (session.kind !== 'live-match' || !liveMatch || readyActionPending) return;
+    if (liveMatch.status !== 'ready-check' || liveMatch.readyBy?.[viewerUserId]) return;
+
+    setReadyActionPending(true);
+    try {
+      const res = await apiClient.readyMatch(liveMatch.matchId);
+      setLiveMatch(res.match);
+      if (res.match.status === 'cancelled') {
+        handleTerminalLiveMatch(res.match, 'cancelled');
+      } else if (res.match.status === 'countdown' || res.match.status === 'racing') {
+        if (typingRef.current.phase === 'ready') {
+          const cd = createTypingState(res.match.sequence, 'countdown');
+          typingRef.current = cd;
+          setTypingState(cd);
+        }
+      }
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : 'Failed to confirm READY.');
+    } finally {
+      setReadyActionPending(false);
+    }
+  }, [handleTerminalLiveMatch, liveMatch, readyActionPending, session.kind, setLiveMatch, viewerUserId]);
+
+  const handleSendEmote = useCallback(
+    async (emote: MatchEmote) => {
+      if (session.kind !== 'live-match' || !liveMatch || emoteCoolingDown) return;
+      soundEngine.unlockFromGesture();
+      setEmoteCoolingDown(true);
+      window.setTimeout(() => setEmoteCoolingDown(false), LIVE_MATCH_CONFIG.emoteCooldownMs);
+      showEmoteBubble(viewerUserId, emote);
+      try {
+        await apiClient.sendEmote(liveMatch.matchId, emote);
+      } catch {
+        // Ignore transient emote delivery failure
+      }
+    },
+    [emoteCoolingDown, liveMatch, session.kind, showEmoteBubble, viewerUserId]
+  );
+
+  // Realtime + heartbeat + polling for live-match
+  useEffect(() => {
+    if (session.kind !== 'live-match') return;
+    const matchId = session.match.matchId;
+    let active = true;
+
+    const syncLiveStatusToTyping = (m: MatchState) => {
+      if (
+        (m.status === 'countdown' || m.status === 'racing') &&
+        typingRef.current.phase === 'ready'
+      ) {
+        const cd = createTypingState(m.sequence, 'countdown');
+        typingRef.current = cd;
+        setTypingState(cd);
+      }
+    };
+
+    const conn = connectRealtime({
+      channel: getMatchRealtimeChannel(matchId),
+      onMessage: (raw) => {
+        if (!active) return;
+        const msg = raw as RealtimeMatchEvent;
+        if (!msg) return;
+
+        if (msg.type === 'progress' && msg.userId !== viewerUserId) {
+          setRealtimeRivalCursor((prev) => Math.max(prev, msg.index));
+        } else if (msg.type === 'player_ready') {
+          setLiveMatch(msg.match);
+          syncLiveStatusToTyping(msg.match);
+        } else if (msg.type === 'countdown_start') {
+          setLiveMatch(msg.match);
+          syncLiveStatusToTyping(msg.match);
+        } else if (msg.type === 'match_cancelled') {
+          setLiveMatch(msg.match);
+          handleTerminalLiveMatch(msg.match, 'cancelled');
+        } else if (msg.type === 'match_emote') {
+          if (msg.userId !== viewerUserId) {
+            showEmoteBubble(msg.userId, msg.emote);
+          }
+        } else if (msg.type === 'round_result') {
+          setLiveMatch(msg.match);
+          const wonR = msg.summary.winnerUserId === viewerUserId;
+          soundEngine.playRoundEnd(wonR, audioProfile);
+          setWaitingOpponentBanner(
+            msg.summary.replayed
+              ? 'Exact tie — replaying round!'
+              : wonR
+                ? 'Round Won! Next round in 3s...'
+                : 'Round Lost — next round in 3s...'
+          );
+        } else if (msg.type === 'round_ready') {
+          setWaitingOpponentBanner(null);
+          void apiClient.getMatchState(matchId).then((res) => {
+            if (!active) return;
+            setLiveMatch(res.match);
+            syncLiveStatusToTyping(res.match);
+          });
+        } else if (msg.type === 'match_result' || msg.type === 'opponent_left') {
+          setLiveMatch(msg.match);
+          if (msg.match.status === 'finished') {
+            handleTerminalLiveMatch(msg.match, 'finished');
+          } else if (msg.match.status === 'cancelled') {
+            handleTerminalLiveMatch(msg.match, 'cancelled');
+          }
+        }
+      },
+    });
+
+    const hbTimer = window.setInterval(() => {
+      if (!active) return;
+      void apiClient
+        .sendHeartbeat(matchId)
+        .then((res) => {
+          if (!active) return;
+          setLiveMatch(res.match);
+          syncLiveStatusToTyping(res.match);
+          if (res.match.status === 'finished') {
+            handleTerminalLiveMatch(res.match, 'finished');
+          } else if (res.match.status === 'cancelled') {
+            handleTerminalLiveMatch(res.match, 'cancelled');
+          }
+        })
+        .catch(() => undefined);
+    }, LIVE_MATCH_CONFIG.heartbeatIntervalMs);
+
+    return () => {
+      active = false;
+      window.clearInterval(hbTimer);
+      void conn.disconnect();
+    };
+  }, [
+    audioProfile,
+    handleTerminalLiveMatch,
+    session,
+    setLiveMatch,
+    showEmoteBubble,
+    viewerUserId,
+  ]);
+
+  // Fast state poll during ready-check, post-round waiting, and round-over
+  useEffect(() => {
+    if (
+      session.kind !== 'live-match' ||
+      !liveMatch ||
+      liveMatch.status === 'finished' ||
+      liveMatch.status === 'cancelled'
+    ) {
+      return;
+    }
+    const needsPoll =
+      liveMatch.status === 'ready-check' ||
+      liveMatch.status === 'round-over' ||
+      Boolean(waitingOpponentBanner);
+    if (!needsPoll) return;
+
+    let active = true;
+    const timer = window.setInterval(() => {
+      void apiClient
+        .getMatchState(liveMatch.matchId)
+        .then((res) => {
+          if (!active) return;
+          setLiveMatch(res.match);
+          if (
+            (res.match.status === 'countdown' || res.match.status === 'racing') &&
+            typingRef.current.phase === 'ready'
+          ) {
+            const cd = createTypingState(res.match.sequence, 'countdown');
+            typingRef.current = cd;
+            setTypingState(cd);
+          }
+          if (res.match.status === 'finished') {
+            handleTerminalLiveMatch(res.match, 'finished');
+          } else if (res.match.status === 'cancelled') {
+            handleTerminalLiveMatch(res.match, 'cancelled');
+          }
+        })
+        .catch(() => undefined);
+    }, 800);
+
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [
+    handleTerminalLiveMatch,
+    liveMatch,
+    session.kind,
+    setLiveMatch,
+    waitingOpponentBanner,
+  ]);
+
+  // Main animation frame tick: ready-check countdown, GO countdown, elapsed, ghosts, bots, last-5s tick
+  useEffect(() => {
+    let raf = 0;
+
+    const tick = () => {
+      const st = typingRef.current;
+      const nowServer = getServerNowMs();
+
+      if (session.kind === 'live-match' && liveMatch?.status === 'ready-check') {
+        const left = Math.max(0, Math.ceil((liveMatch.readyDeadlineAt - nowServer) / 1000));
+        setReadyLeftSec((prev) => (prev === left ? prev : left));
+      }
+
+      const targetStartMs =
+        session.kind === 'solo'
+          ? soloStartRef.current
+          : session.kind === 'live-match'
+            ? (liveMatch?.roundStartAt ?? session.match.roundStartAt)
+            : dojoStartRef.current;
+
+      const refNow =
+        session.kind === 'bot-dojo' ||
+        session.kind === 'cup-match' ||
+        session.kind === 'twist' ||
+        session.kind === 'troll' ||
+        session.kind === 'custom-challenge' ||
+        session.kind === 'friend-ghost'
+          ? Date.now()
+          : nowServer;
+
+      if (st.phase === 'countdown') {
+        const audioSched = audioCountdownScheduleRef.current;
+        const audioClockSec = soundEngine.getAudioClockSec();
+        const useAudioClock = Boolean(audioSched && audioClockSec !== null);
+
+        let isGoNow: boolean;
+        let activeStepNum: number;
+        let elapsedSinceGoMs = 0;
+
+        if (useAudioClock && audioSched && audioClockSec !== null) {
+          const frame = resolveCountdownFrameState(audioSched, audioClockSec);
+          activeStepNum = frame.stepNum;
+          isGoNow = frame.isGo;
+          elapsedSinceGoMs = frame.elapsedSinceGoMs;
+
+          if (frame.started && !audioDebugLoggedStepsRef.current.has(frame.stepNum)) {
+            audioDebugLoggedStepsRef.current.add(frame.stepNum);
+            const driftMs = Math.round((audioClockSec - frame.scheduledVisualSec) * 10000) / 10;
+            const entry: AudioDebugEntry = {
+              stepNum: frame.stepNum,
+              label: frame.label,
+              scheduledVisualSec: Math.round(frame.scheduledVisualSec * 10000) / 10000,
+              actualFrameSec: Math.round(audioClockSec * 10000) / 10000,
+              driftMs,
+            };
+            if (typeof window !== 'undefined') {
+              const win = window as unknown as { __atozAudioDebug?: AudioDebugEntry[] };
+              win.__atozAudioDebug = [...(win.__atozAudioDebug ?? []), entry].slice(-12);
+            }
+            if (audioDebugEnabled) {
+              setAudioDebugEntries((prev) => [...prev, entry].slice(-8));
+            }
+          }
+        } else if (targetStartMs !== null && targetStartMs > 0) {
+          const maxCdSec = session.kind === 'live-match' ? 5 : 3;
+          const ceilSec = getCountdownNumber(targetStartMs, refNow, maxCdSec);
+          activeStepNum = ceilSec;
+          isGoNow = ceilSec <= 0;
+          if (!isGoNow && countdownBeepRef.current !== ceilSec) {
+            countdownBeepRef.current = ceilSec;
+            soundEngine.playCountdownTick(ceilSec, audioProfile);
+          }
+        } else {
+          // Waiting for schedule
+          raf = requestAnimationFrame(tick);
+          return;
+        }
+
+        if (!isGoNow) {
+          setCountdownNum((prev) => (prev === activeStepNum ? prev : activeStepNum));
+        } else {
+          const perfNow = performance.now();
+          const fakeGoPrank =
+            session.kind === 'troll'
+              ? session.trollSession.pranks.find((p) => p.kind === 'fake-go')
+              : undefined;
+
+          if (fakeGoPrank && !fakeGoResolvedRef.current) {
+            if (fakeGoStartedPerfRef.current === null) {
+              fakeGoStartedPerfRef.current = perfNow;
+              fakeGoUntilPerfRef.current = perfNow + TROLL_FAKE_GO_HOLD_MS;
+              setCountdownNum(0);
+              setFakeGoLabel('GO!');
+              if (!useAudioClock && countdownBeepRef.current !== 0) {
+                countdownBeepRef.current = 0;
+                soundEngine.playCountdownTick(0, audioProfile);
+              }
+            } else if (
+              perfNow - fakeGoStartedPerfRef.current >= 360 &&
+              fakeGoUntilPerfRef.current !== null &&
+              perfNow < fakeGoUntilPerfRef.current
+            ) {
+              if (!triggeredPranksRef.current.has('fake-go')) {
+                triggeredPranksRef.current.add('fake-go');
+                setFakeGoLabel('lol no — HOLD!');
+                setTrollBanner('🃏 Fake GO! lol no — wait for real GO!');
+                soundEngine.playFalseStart(audioProfile);
+                void soundEngine.playVoiceLine('gremlin_fake_go', {
+                  captionOverride: `The Gremlin: "${fakeGoPrank.taunt}"`,
+                });
+              }
+            } else if (
+              fakeGoUntilPerfRef.current !== null &&
+              perfNow >= fakeGoUntilPerfRef.current
+            ) {
+              fakeGoResolvedRef.current = true;
+              setFakeGoLabel(null);
+              setTrollBanner(null);
+              countdownBeepRef.current = -1;
+              soundEngine.playCountdownTick(0, audioProfile);
+              const started = beginRace(st, perfNow);
+              typingRef.current = started;
+              setTypingState(started);
+            }
+          } else {
+            setCountdownNum(0);
+            if (!useAudioClock && countdownBeepRef.current !== 0) {
+              countdownBeepRef.current = 0;
+              soundEngine.playCountdownTick(0, audioProfile);
+            }
+            const started = beginRace(st, Math.max(0, perfNow - elapsedSinceGoMs));
+            typingRef.current = started;
+            setTypingState(started);
+          }
+        }
+      } else if (st.phase === 'racing') {
+        const perfNow = performance.now();
+        const raceElapsed =
+          st.startTimeMs !== null ? Math.max(0, perfNow - st.startTimeMs) : 0;
+        setElapsedMs(raceElapsed);
+
+        if (session.kind === 'troll') {
+          const isFrozen = perfNow < trollFreezeUntilPerfRef.current;
+          const isShuffled = perfNow < trollShuffleUntilPerfRef.current;
+          const isUpsideDown = perfNow < trollUpsideDownUntilPerfRef.current;
+          const isGhostKey = perfNow < trollGhostKeyUntilPerfRef.current;
+          const isMirror = perfNow < trollMirrorUntilPerfRef.current;
+          const isBlackoutBlink = perfNow < trollBlackoutBlinkUntilPerfRef.current;
+          const isInvisible = perfNow < trollInvisibleUntilPerfRef.current;
+          const isDecoy = perfNow < trollDecoyUntilPerfRef.current;
+          const isFakeFinish = perfNow < trollFakeFinishUntilPerfRef.current;
+          const isShake = perfNow < trollShakeUntilPerfRef.current;
+          const isTinyText = perfNow < trollTinyTextUntilPerfRef.current;
+          const isColorLie = perfNow < trollColorLieUntilPerfRef.current;
+          const isSlowMo = perfNow < trollSlowMotionUntilPerfRef.current;
+
+          setTrollFrozen((prev) => (prev === isFrozen ? prev : isFrozen));
+          setTrollShuffleActive((prev) => (prev === isShuffled ? prev : isShuffled));
+          setTrollUpsideDown((prev) => (prev === isUpsideDown ? prev : isUpsideDown));
+          setTrollGhostKey((prev) => (prev === isGhostKey ? prev : isGhostKey));
+          setTrollMirror((prev) => (prev === isMirror ? prev : isMirror));
+          setTrollBlackoutBlink((prev) => (prev === isBlackoutBlink ? prev : isBlackoutBlink));
+          setTrollInvisibleLetter((prev) => (prev === isInvisible ? prev : isInvisible));
+          if (!isDecoy) setTrollDecoyLetter((prev) => (prev === null ? null : null));
+          setTrollFakeFinish((prev) => (prev === isFakeFinish ? prev : isFakeFinish));
+          setTrollShake((prev) => (prev === isShake ? prev : isShake));
+          setTrollTinyText((prev) => (prev === isTinyText ? prev : isTinyText));
+          setTrollColorLie((prev) => (prev === isColorLie ? prev : isColorLie));
+          setTrollSlowMotion((prev) => (prev === isSlowMo ? prev : isSlowMo));
+        }
+
+        if (perfNow < st.stunnedUntilMs) {
+          const denom =
+            st.falseStarted && st.keyLog.length === 0 ? FALSE_START_STUN_MS : MISTAKE_STUN_MS;
+          setStunRatio((st.stunnedUntilMs - perfNow) / denom);
+        } else {
+          setStunRatio(0);
+          setWrongLetter((prev) => (prev === null ? null : null));
+        }
+
+        if (session.kind === 'live-match' && liveMatch) {
+          const opp = liveMatch.players.find((p) => p.userId !== viewerUserId);
+          if (opp?.isBot) {
+            const botSched = liveMatch.botSchedules?.[liveMatch.currentRound];
+            if (botSched) {
+              let bIdx = 0;
+              for (const ev of botSched.events) {
+                if (ev.atMs > raceElapsed) break;
+                if (ev.type === 'key') bIdx = ev.index;
+              }
+              setBotGhostCursor(bIdx);
+            }
+          }
+        } else if (session.kind === 'bot-dojo' && dojoBotSchedule) {
+          let bIdx = 0;
+          for (const ev of dojoBotSchedule.events) {
+            if (ev.atMs > raceElapsed) break;
+            if (ev.type === 'key') bIdx = ev.index;
+          }
+          setBotGhostCursor(bIdx);
+        } else if (session.kind === 'cup-match' && cupRoundSpec) {
+          const cIdx = computeGhostCursorAtElapsed(cupRoundSpec.ghost.offsetsMs, raceElapsed);
+          setBotGhostCursor(cIdx);
+        } else if (session.kind === 'twist') {
+          const bIdx = computeGhostCursorAtElapsed(
+            session.twistSession.bossGhost.offsetsMs,
+            raceElapsed
+          );
+          setBotGhostCursor(bIdx);
+        } else if (session.kind === 'troll') {
+          const gIdx = computeGhostCursorAtElapsed(
+            session.trollSession.gremlinGhost.offsetsMs,
+            raceElapsed
+          );
+          setBotGhostCursor(gIdx);
+        } else if (session.kind === 'custom-challenge' && session.customSession.hostGhost) {
+          const hIdx = computeGhostCursorAtElapsed(
+            session.customSession.hostGhost.offsetsMs,
+            raceElapsed
+          );
+          setBotGhostCursor(hIdx);
+        } else if (session.kind === 'friend-ghost' && session.friendGhost) {
+          const fIdx = computeGhostCursorAtElapsed(session.friendGhost.offsetsMs, raceElapsed);
+          setBotGhostCursor(fIdx);
+        }
+
+        if (limitMs !== null) {
+          const remMs = limitMs - raceElapsed;
+          if (remMs > 0 && remMs <= 5000) {
+            const secLeft = Math.ceil(remMs / 1000);
+            if (secLeft >= 1 && secLeft <= 5 && last5BeepRef.current !== secLeft) {
+              last5BeepRef.current = secLeft;
+              soundEngine.playLast5Tick(audioProfile);
+            }
+          }
+
+          if (raceElapsed >= limitMs) {
+            const timedOutState: TypingState = {
+              ...st,
+              phase: 'finished',
+              finishTimeMs: perfNow,
+            };
+            typingRef.current = timedOutState;
+            setTypingState(timedOutState);
+            setStunRatio(0);
+            if (session.kind === 'solo') {
+              void submitSoloAttempt(timedOutState, true);
+            } else if (session.kind === 'twist') {
+              void submitTwistAttempt(timedOutState, true, null);
+            } else if (session.kind === 'troll') {
+              void submitTrollAttempt(timedOutState, true);
+            } else if (session.kind === 'custom-challenge') {
+              void submitCustomAttempt(timedOutState, true);
+            } else if (session.kind === 'friend-ghost') {
+              void submitFriendGhostAttempt(timedOutState, true);
+            } else if (session.kind === 'live-match') {
+              void submitLiveMatchRound(timedOutState, true);
+            } else if (session.kind === 'cup-match' && cupRoundSpec) {
+              const acc = computeAccuracy(timedOutState.cursor, timedOutState.mistakes);
+              soundEngine.playRoundEnd(false, audioProfile);
+              onAdvanceCupRound({
+                wonRound: false,
+                splitMs: limitMs,
+                accPct: acc,
+                ghostMs: cupRoundSpec.ghost.totalMs,
+                roundLog: {
+                  roundNumber: cupRound,
+                  keyLog: timedOutState.keyLog,
+                  falseStarted: timedOutState.falseStarted,
+                  timedOut: true,
+                },
+                sequence: timedOutState.sequence,
+              });
+            }
+          }
+        }
+      } else {
+        setStunRatio(0);
+      }
+
+      raf = requestAnimationFrame(tick);
+    };
+
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [
+    audioDebugEnabled,
+    audioProfile,
+    cupRound,
+    cupRoundSpec,
+    dojoBotSchedule,
+    limitMs,
+    liveMatch,
+    onAdvanceCupRound,
+    session,
+    submitCustomAttempt,
+    submitFriendGhostAttempt,
+    submitLiveMatchRound,
+    submitSoloAttempt,
+    submitTrollAttempt,
+    submitTwistAttempt,
+    viewerUserId,
+  ]);
+
+  const handleLetterInput = useCallback(
+    (
+      rawKey: string,
+      keyDownTsPerf?: number,
+      opts?: { shiftSatisfied?: boolean | undefined }
+    ) => {
+      const keyTs = keyDownTsPerf ?? performance.now();
+      const current = typingRef.current;
+
+      // Schedule sound FIRST before any state mutation so key -> audio latency stays < 15ms
+      const cleaned = extractLetter(rawKey);
+      const shiftSatisfied =
+        !requireShift || Boolean(opts?.shiftSatisfied || shiftLockedRef.current);
+
+      if (requireShift && current.phase === 'racing' && cleaned !== null && !shiftSatisfied) {
+        soundEngine.playFalseStart(audioProfile);
+        setWrongLetter(cleaned);
+        setShakeKey((k) => k + 1);
+        setShiftHintBanner('⇧ Capitals Only: hold SHIFT or tap CAPS LOCK ON!');
         return;
       }
 
-      const result: RoundResult = {
-        roundNumber,
-        playerTimeMs: roundedPlayerMs,
-        opponentTimeMs: opponentTimeMs !== null ? Math.round(opponentTimeMs) : null,
-        won: playerWon,
-        playerMistakes: curTyping.mistakes,
-        playerFalseStart: curTyping.falseStarted,
-        accuracyPct: accuracy,
-      };
+      if (shiftHintBanner) {
+        setShiftHintBanner(null);
+      }
 
-      const nextPlayerScore = scoreRef.current.player + (playerWon ? 1 : 0);
-      const nextOppScore = scoreRef.current.opponent + (playerWon ? 0 : 1);
-      const updatedRounds = [...roundsRef.current, result];
-
-      setPlayerScore(nextPlayerScore);
-      setOpponentScore(nextOppScore);
-      setRoundsHistory(updatedRounds);
-      setLastRoundResult(result);
-      setStage('intermission');
-
-      const matchFinished =
-        nextPlayerScore >= winsNeeded || nextOppScore >= winsNeeded;
-
-      if (matchFinished) {
-        soundEngine.playMatchEnd(nextPlayerScore > nextOppScore, audioProfile);
+      const isImmediateHit =
+        current.phase === 'racing' &&
+        keyTs >= current.stunnedUntilMs &&
+        cleaned !== null &&
+        cleaned === current.sequence[current.cursor];
+      if (isImmediateHit) {
+        soundEngine.playKeyHit(current.cursor, audioProfile, keyTs);
+        window.dispatchEvent(new CustomEvent('atoz:keypulse', { detail: { char: cleaned } }));
       } else {
-        soundEngine.playRoundEnd(playerWon, audioProfile);
+        soundEngine.unlockFromGesture();
       }
 
-      addTimer(() => {
-        if (matchFinished) {
-          const matchWon = nextPlayerScore > nextOppScore;
-          const eloDelta =
-            config.mode === 'ranked'
-              ? calculateEloDelta(profile.elo, rival.elo, matchWon, profile.matchesPlayed)
-              : 0;
-          const eloAfter = Math.max(100, profile.elo + eloDelta);
-          const bestSplit = Math.min(...updatedRounds.map((r) => r.playerTimeMs));
-          const avgAcc =
-            Math.round(
-              (updatedRounds.reduce((acc, r) => acc + r.accuracyPct, 0) /
-                updatedRounds.length) *
-                10
-            ) / 10;
-
-          onCompleteMatch({
-            id: `match-${Date.now().toString(36)}`,
-            mode: config.mode,
-            sequenceMode: config.sequenceMode,
-            seriesFormat: config.seriesFormat,
-            botId: rival.id,
-            opponentName: rival.name,
-            opponentCountryCode: rival.countryCode,
-            opponentElo: rival.elo,
-            opponentTier: rival.tier,
-            playerScore: nextPlayerScore,
-            opponentScore: nextOppScore,
-            won: matchWon,
-            eloBefore: profile.elo,
-            eloAfter,
-            eloDelta,
-            bestSplitMs: bestSplit,
-            avgAccuracyPct: avgAcc,
-            rounds: updatedRounds,
-            timestamp: Date.now(),
-          });
-        } else {
-          const nextSeq = generateSequence(config.sequenceMode);
-          const freshState = createTypingState(nextSeq, 'countdown');
-          typingRef.current = freshState;
-          setTypingState(freshState);
-          setRoundNumber((n) => n + 1);
-          setElapsedMs(0);
-          setStunnedNow(false);
-          setStunRatio(1);
-          setRivalCursor(0);
-          roundResolvedRef.current = false;
-          setStage('countdown');
+      // Daily Troll: Freeze lock & Fake GO early-tap trap (+1s penalty)
+      if (session.kind === 'troll') {
+        if (current.phase === 'racing' && keyTs < trollFreezeUntilPerfRef.current) {
+          soundEngine.playFalseStart(audioProfile);
+          setShakeKey((k) => k + 1);
+          return;
         }
-      }, 1900);
-    },
-    [
-      addTimer,
-      audioProfile,
-      clearAllAsync,
-      config.mode,
-      config.sequenceMode,
-      config.seriesFormat,
-      isSolo,
-      onCompleteMatch,
-      onRecordSolo,
-      profile.elo,
-      profile.matchesPlayed,
-      rival.countryCode,
-      rival.elo,
-      rival.id,
-      rival.name,
-      rival.tier,
-      roundNumber,
-      winsNeeded,
-    ]
-  );
-
-  useEffect(() => {
-    clearAllAsync();
-
-    if (stage === 'matching') {
-      addTimer(() => {
-        soundEngine.playMatchFound(audioProfile);
-        setStage('vs');
-      }, 800);
-      return clearAllAsync;
-    }
-
-    if (stage === 'vs') {
-      addTimer(() => setStage('countdown'), 1000);
-      return clearAllAsync;
-    }
-
-    if (stage === 'countdown') {
-      roundResolvedRef.current = false;
-      setRivalCursor(0);
-      setElapsedMs(0);
-      setCountdownNum(3);
-      soundEngine.playCountdownTick(3, audioProfile);
-
-      addTimer(() => {
-        setCountdownNum(2);
-        soundEngine.playCountdownTick(2, audioProfile);
-      }, 550);
-
-      addTimer(() => {
-        setCountdownNum(1);
-        soundEngine.playCountdownTick(1, audioProfile);
-      }, 1100);
-
-      addTimer(() => {
-        const goNow = performance.now();
-        soundEngine.playCountdownTick(0, audioProfile);
-        dispatchKeyPulse();
-        const started = beginRace(typingRef.current, goNow);
-        typingRef.current = started;
-        setTypingState(started);
-        setStunnedNow(started.falseStarted);
-        setStunRatio(started.falseStarted ? 1 : 0);
-        setStage('racing');
-      }, 1650);
-
-      return clearAllAsync;
-    }
-
-    if (stage === 'racing') {
-      if (!isSolo) {
-        const schedule = generateBotSchedule(rival, config.sequenceMode);
-        rivalTotalExpectedRef.current = schedule.totalMs;
-
-        schedule.events.forEach((ev) => {
-          addTimer(() => {
-            if (stageRef.current !== 'racing' || roundResolvedRef.current) return;
-            if (ev.type === 'stun') return;
-            setRivalCursor(ev.index);
-            if (ev.index >= 26) {
-              const myLiveElapsed =
-                typingRef.current.startTimeMs !== null
-                  ? performance.now() - typingRef.current.startTimeMs
-                  : schedule.totalMs + 50;
-              finalizeRound(myLiveElapsed, schedule.totalMs, false);
-            }
-          }, ev.atMs);
-        });
+        if (
+          current.phase === 'countdown' &&
+          fakeGoStartedPerfRef.current !== null &&
+          !fakeGoResolvedRef.current &&
+          cleaned
+        ) {
+          if (fakeGoPenaltyRef.current === 0) {
+            fakeGoPenaltyRef.current = TROLL_FAKE_GO_PENALTY_MS;
+            setFakeGoPenaltyMs(TROLL_FAKE_GO_PENALTY_MS);
+            setTrollBanner('🃏 Gotcha! Typed on Fake GO (+1.000s penalty)');
+          }
+          soundEngine.playFalseStart(audioProfile);
+          setWrongLetter(cleaned);
+          setShakeKey((k) => k + 1);
+          return;
+        }
       }
 
-      const tick = () => {
-        if (stageRef.current !== 'racing') return;
-        const now = performance.now();
-        const start = typingRef.current.startTimeMs;
-        if (start !== null) {
-          setElapsedMs(now - start);
-        }
-        const until = typingRef.current.stunnedUntilMs;
-        const activeStun = now < until;
-        setStunnedNow(activeStun);
-        if (activeStun) {
-          const totalLockout =
-            typingRef.current.falseStarted && typingRef.current.cursor === 0
-              ? FALSE_START_STUN_MS
-              : MISTAKE_STUN_MS;
-          setStunRatio(Math.max(0, Math.min(1, (until - now) / totalLockout)));
-        } else {
-          setStunRatio(0);
-        }
-        rafRef.current = requestAnimationFrame(tick);
-      };
-      rafRef.current = requestAnimationFrame(tick);
-      return clearAllAsync;
-    }
-
-    return clearAllAsync;
-  }, [
-    stage,
-    roundNumber,
-    addTimer,
-    audioProfile,
-    clearAllAsync,
-    config.sequenceMode,
-    finalizeRound,
-    isSolo,
-    rival,
-  ]);
-
-  const handleKeyInput = useCallback(
-    (rawKey: string, fromClick = false): boolean => {
-      if (confirmExit) return false;
-      if (stageRef.current !== 'countdown' && stageRef.current !== 'racing') return false;
-
-      const now = performance.now();
-      const outcome = processTypingKey(typingRef.current, rawKey, now);
-      if (outcome.type === 'ignored') return false;
+      const outcome = processTypingKey(
+        current,
+        rawKey,
+        keyTs,
+        typoTaxMs > 0 ? { mistakeStunMs: 0 } : undefined
+      );
+      if (outcome.type === 'ignored' || outcome.type === 'stunned-locked') {
+        return;
+      }
 
       if (outcome.type === 'false-start') {
         typingRef.current = outcome.state;
         setTypingState(outcome.state);
-        setShakeKey((k) => k + 1);
         soundEngine.playFalseStart(audioProfile);
-        return true;
-      }
-
-      if (outcome.type === 'stunned-locked') {
-        return true;
+        setWrongLetter(cleaned);
+        setShakeKey((k) => k + 1);
+        return;
       }
 
       if (outcome.type === 'miss') {
+        const isSuddenDeathMode =
+          (session.kind === 'solo' && Boolean(session.race.suddenDeath)) ||
+          (session.kind === 'live-match' && liveMatch?.duelKind === 'sudden-death') ||
+          (session.kind === 'twist' && session.twistSession.twist.suddenDeath) ||
+          (session.kind === 'custom-challenge' && session.customSession.suddenDeath);
+        if (isSuddenDeathMode) {
+          const deadLetter = current.sequence[current.cursor] ?? null;
+          const diedState: TypingState = {
+            ...outcome.state,
+            phase: 'finished',
+            finishTimeMs: keyTs,
+            stunnedUntilMs: 0,
+          };
+          typingRef.current = diedState;
+          setTypingState(diedState);
+          comboRef.current = 0;
+          setComboCount(0);
+          soundEngine.playStun(audioProfile);
+          setStunRatio(0);
+          setWrongLetter(outcome.pressedKey);
+          setShakeKey((k) => k + 1);
+          if (session.kind === 'solo') {
+            void submitSoloAttempt(diedState, false);
+          } else if (session.kind === 'live-match') {
+            void submitLiveMatchRound(diedState, true);
+          } else if (session.kind === 'twist') {
+            void submitTwistAttempt(diedState, false, deadLetter);
+          } else {
+            void submitCustomAttempt(diedState, false);
+          }
+          return;
+        }
         typingRef.current = outcome.state;
         setTypingState(outcome.state);
-        setStunnedNow(true);
-        setStunRatio(1);
-        setShakeKey((k) => k + 1);
+        comboRef.current = 0;
+        setComboCount(0);
         soundEngine.playStun(audioProfile);
-        return true;
+        setStunRatio(typoTaxMs > 0 ? 0 : 1);
+        setWrongLetter(outcome.pressedKey);
+        setShakeKey((k) => k + 1);
+        if (isStealMode) {
+          setStealBanner('💔 Missed! Rival gains +1 letter lead');
+          window.setTimeout(() => setStealBanner(null), 1500);
+        }
+        return;
       }
 
-      typingRef.current = outcome.state;
-      setTypingState(outcome.state);
-      const hitLetter = outcome.state.sequence[outcome.state.cursor - 1];
-      soundEngine.playKeyHit(outcome.state.cursor - 1, audioProfile);
-      if (fromClick && settings.keyUpSound) {
-        window.setTimeout(() => soundEngine.playKeyUp(audioProfile), 38);
-      }
-      dispatchKeyPulse(hitLetter);
+      // Hit! Apply Daily Troll prank trigger (all 18 pranks)
+      let hitState = outcome.state;
+      let prankEndedFastForward = false;
+      if (session.kind === 'troll' && cleaned) {
+        if (trollDoubleTapPendingRef.current === cleaned) {
+          // First tap consumed — require hitting the same letter a second time!
+          trollDoubleTapPendingRef.current = null;
+          hitState = {
+            ...hitState,
+            cursor: Math.max(0, hitState.cursor - 1),
+          };
+          prankEndedFastForward = true;
+          setTrollBanner(`⚡ DOUBLE TAP! Hit ${cleaned} one more time!`);
+        } else {
+          if (trollKeySwapRemainingRef.current > 0) {
+            trollKeySwapRemainingRef.current -= 1;
+            if (trollKeySwapRemainingRef.current <= 0) {
+              setTrollKeySwapPair(null);
+            }
+          }
 
-      if (outcome.completed) {
-        const curRival = rivalCursorRef.current;
-        const estimatedOppMs = isSolo
-          ? null
-          : Math.max(
-              outcome.elapsedMs + 25,
-              Math.round(
-                rivalTotalExpectedRef.current *
-                  (26 / Math.max(1, curRival || 1)) *
-                  0.15 +
-                  rivalTotalExpectedRef.current * 0.85
-              )
-            );
-        finalizeRound(outcome.elapsedMs, estimatedOppMs, true);
+          const hitIdx = hitState.cursor - 1;
+          const hitDetourTile = detourKeyIdxRef.current !== null && hitIdx === detourKeyIdxRef.current;
+          if (hitDetourTile) {
+            detourKeyIdxRef.current = null;
+          }
+          const matchedPrank: TrollPrankSpec | undefined = hitDetourTile
+            ? undefined
+            : session.trollSession.pranks.find(
+                (p) =>
+                  p.kind !== 'fake-go' &&
+                  p.triggerLetter === cleaned &&
+                  !triggeredPranksRef.current.has(p.kind)
+              );
+
+          if (matchedPrank) {
+            triggeredPranksRef.current.add(matchedPrank.kind);
+            void soundEngine.playVoiceLine(matchedPrank.voiceCategory, {
+              captionOverride: `The Gremlin: "${matchedPrank.taunt}"`,
+            });
+
+            if (matchedPrank.kind === 'rewind') {
+              hitState = {
+                ...hitState,
+                cursor: Math.max(0, hitState.cursor - 2),
+              };
+              prankEndedFastForward = true;
+              setTrollBanner('⏪ REWIND! Gremlin rolled you back 2 letters!');
+              soundEngine.playFalseStart(audioProfile);
+            } else if (matchedPrank.kind === 'detour' && !detourInsertedRef.current) {
+              detourInsertedRef.current = true;
+              detourKeyIdxRef.current = hitIdx + 1;
+              const extraKey = matchedPrank.detourLetter ?? 'Q';
+              const nextSeq = [...hitState.sequence];
+              nextSeq.splice(hitIdx + 1, 0, extraKey);
+              hitState = {
+                ...hitState,
+                sequence: nextSeq,
+              };
+              prankEndedFastForward = true;
+              setTrollBanner(`🔀 DETOUR! Hit ${extraKey} next!`);
+            } else if (matchedPrank.kind === 'freeze') {
+              trollFreezeUntilPerfRef.current = keyTs + TROLL_FREEZE_MS;
+              setTrollFrozen(true);
+              setTrollBanner('❄️ ICE FREEZE! Locked for 1s!');
+            } else if (matchedPrank.kind === 'shuffle') {
+              trollShuffleUntilPerfRef.current = keyTs + TROLL_SHUFFLE_MS;
+              setTrollShuffleActive(true);
+              setTrollBanner(
+                session.trollSession.isKeyboardDay
+                  ? '💢 QUAKE! Screen shaking for 3s!'
+                  : '🎲 SHUFFLED! Keyboard scrambled 3s!'
+              );
+            } else if (matchedPrank.kind === 'upside-down') {
+              trollUpsideDownUntilPerfRef.current = keyTs + TROLL_UPSIDE_DOWN_MS;
+              setTrollUpsideDown(true);
+              setTrollBanner('🙃 UPSIDE DOWN! 180° flip for 2.2s!');
+            } else if (matchedPrank.kind === 'ghost-key') {
+              trollGhostKeyUntilPerfRef.current = keyTs + TROLL_GHOST_KEY_MS;
+              setTrollGhostKey(true);
+              setTrollBanner('👻 GHOST KEY! Next key turned ghostly!');
+            } else if (matchedPrank.kind === 'mirror') {
+              trollMirrorUntilPerfRef.current = keyTs + TROLL_MIRROR_MS;
+              setTrollMirror(true);
+              setTrollBanner('🪞 MIRROR BOARD! Left is right for 2.4s!');
+            } else if (matchedPrank.kind === 'blackout-blink') {
+              trollBlackoutBlinkUntilPerfRef.current = keyTs + TROLL_BLACKOUT_BLINK_MS;
+              setTrollBlackoutBlink(true);
+              setTrollBanner('🌑 BLACKOUT BLINK! Lights out for 0.6s!');
+            } else if (matchedPrank.kind === 'key-swap') {
+              const targetNext = hitState.sequence[hitState.cursor] ?? 'Z';
+              const swapChar = matchedPrank.swapWithLetter ?? 'X';
+              trollKeySwapRemainingRef.current = 3;
+              setTrollKeySwapPair([targetNext, swapChar]);
+              setTrollBanner(`🔁 KEY SWAP! ${targetNext} ↔ ${swapChar} swapped for 3 letters!`);
+            } else if (matchedPrank.kind === 'double-tap') {
+              const targetNext = hitState.sequence[hitState.cursor] ?? null;
+              trollDoubleTapPendingRef.current = targetNext;
+              setTrollBanner(`⚡ DOUBLE TAP! Hit ${targetNext ?? 'next letter'} TWICE!`);
+            } else if (matchedPrank.kind === 'invisible-letter') {
+              trollInvisibleUntilPerfRef.current = keyTs + TROLL_GHOST_KEY_MS;
+              setTrollInvisibleLetter(true);
+              setTrollBanner('🫥 INVISIBLE LETTER! Prompt hidden — trust your ABCs!');
+            } else if (matchedPrank.kind === 'decoy') {
+              trollDecoyUntilPerfRef.current = keyTs + TROLL_DECOY_MS;
+              setTrollDecoyLetter(matchedPrank.decoyLetter ?? 'K');
+              setTrollBanner(`✨ DECOY! Do NOT press ${matchedPrank.decoyLetter ?? 'K'}!`);
+            } else if (matchedPrank.kind === 'fake-finish') {
+              trollFakeFinishUntilPerfRef.current = keyTs + TROLL_FAKE_FINISH_MS;
+              setTrollFakeFinish(true);
+              setTrollBanner('🏆 FINISHED! ...PSYCH! You still forgot Z!');
+            } else if (matchedPrank.kind === 'shake') {
+              trollShakeUntilPerfRef.current = keyTs + TROLL_SHAKE_MS;
+              setTrollShake(true);
+              setTrollBanner('🌋 BOARD QUAKE! Hang onto your keys!');
+            } else if (matchedPrank.kind === 'tiny-text') {
+              trollTinyTextUntilPerfRef.current = keyTs + TROLL_TINY_TEXT_MS;
+              setTrollTinyText(true);
+              setTrollBanner('🔍 MICRO LETTERS! Squint harder!');
+            } else if (matchedPrank.kind === 'color-lie') {
+              trollColorLieUntilPerfRef.current = keyTs + TROLL_COLOR_LIE_MS;
+              setTrollColorLie(true);
+              setTrollBanner('🎨 COLOR LIE! Red is green now!');
+            } else if (matchedPrank.kind === 'slow-motion') {
+              trollSlowMotionUntilPerfRef.current = keyTs + TROLL_SLOW_MOTION_MS;
+              setTrollSlowMotion(true);
+              setTrollBanner('🐌 SLUDGE KEYS! Everything feels heavy!');
+            }
+          }
+        }
       }
-      return true;
+
+      typingRef.current = hitState;
+      setTypingState(hitState);
+      setStunRatio(0);
+      setWrongLetter(null);
+      if (cleaned) {
+        const hitSeq = ++hitFlashSeqRef.current;
+        setRecentHitLetter(cleaned);
+        setHitKey((k) => k + 1);
+        window.setTimeout(() => {
+          if (hitFlashSeqRef.current === hitSeq) {
+            setRecentHitLetter(null);
+          }
+        }, 220);
+      }
+
+      // Fast-hit combo tracking
+      const prevHit = lastHitPerfRef.current;
+      lastHitPerfRef.current = keyTs;
+      let nextCombo = 1;
+      if (prevHit !== null) {
+        const gap = Math.max(20, keyTs - prevHit);
+        const avgGap =
+          gapCountRef.current > 0 ? gapSumRef.current / gapCountRef.current : 260;
+        gapSumRef.current += gap;
+        gapCountRef.current += 1;
+        if (gap < avgGap) {
+          nextCombo = comboRef.current + 1;
+        }
+      } else {
+        nextCombo = 1;
+      }
+      comboRef.current = nextCombo;
+      setComboCount(nextCombo);
+      if (nextCombo >= 5) {
+        soundEngine.playComboTick(nextCombo, audioProfile);
+      }
+
+      // Live split vs PB (in Solo)
+      if (session.kind === 'solo' && session.race.pbOffsetsMs) {
+        const hitIdx = hitState.cursor - 1;
+        const pbTarget = session.race.pbOffsetsMs[hitIdx];
+        if (pbTarget !== undefined && hitState.startTimeMs !== null) {
+          setLiveSplitMs(Math.round(keyTs - hitState.startTimeMs - pbTarget));
+        }
+      }
+
+      if (session.kind === 'live-match' && liveMatch) {
+        const nowMs = Date.now();
+        if (
+          outcome.completed ||
+          (hitState.cursor > lastProgressIdxRef.current &&
+            nowMs - lastProgressSentAtRef.current >= LIVE_MATCH_CONFIG.progressThrottleMs)
+        ) {
+          lastProgressSentAtRef.current = nowMs;
+          lastProgressIdxRef.current = hitState.cursor;
+          void apiClient.sendProgress(liveMatch.matchId, hitState.cursor).catch(() => undefined);
+        }
+      }
+
+      const effectivelyCompleted =
+        outcome.completed && !prankEndedFastForward && hitState.cursor >= hitState.sequence.length;
+      if (effectivelyCompleted) {
+        soundEngine.playFinish(audioProfile);
+        if (session.kind === 'solo') {
+          void submitSoloAttempt(hitState, false);
+        } else if (session.kind === 'twist') {
+          void submitTwistAttempt(hitState, false, null);
+        } else if (session.kind === 'troll') {
+          void submitTrollAttempt(hitState, false);
+        } else if (session.kind === 'custom-challenge') {
+          void submitCustomAttempt(hitState, false);
+        } else if (session.kind === 'friend-ghost') {
+          void submitFriendGhostAttempt(hitState, false);
+        } else if (session.kind === 'live-match') {
+          void submitLiveMatchRound(hitState, false);
+        } else if (session.kind === 'bot-dojo' && dojoBotSchedule) {
+          const playerTime = outcome.elapsedMs;
+          const wonRound = playerTime <= dojoBotSchedule.totalMs;
+          const acc = computeAccuracy(hitState.sequence.length, hitState.mistakes);
+          soundEngine.playRoundEnd(wonRound, audioProfile);
+          onAdvanceDojoRound(wonRound, playerTime, acc, dojoBotSchedule.totalMs);
+        } else if (session.kind === 'cup-match' && cupRoundSpec) {
+          const playerTime = outcome.elapsedMs;
+          const wonRound = playerTime <= cupRoundSpec.ghost.totalMs;
+          const acc = computeAccuracy(hitState.sequence.length, hitState.mistakes);
+          soundEngine.playRoundEnd(wonRound, audioProfile);
+          onAdvanceCupRound({
+            wonRound,
+            splitMs: playerTime,
+            accPct: acc,
+            ghostMs: cupRoundSpec.ghost.totalMs,
+            roundLog: {
+              roundNumber: cupRound,
+              keyLog: hitState.keyLog,
+              falseStarted: hitState.falseStarted,
+              timedOut: false,
+            },
+            sequence: hitState.sequence,
+          });
+        }
+      }
     },
-    [audioProfile, confirmExit, finalizeRound, isSolo]
+    [
+      audioProfile,
+      cupRound,
+      cupRoundSpec,
+      dojoBotSchedule,
+      liveMatch,
+      onAdvanceCupRound,
+      onAdvanceDojoRound,
+      requireShift,
+      isStealMode,
+      shiftHintBanner,
+      session,
+      submitCustomAttempt,
+      submitFriendGhostAttempt,
+      submitLiveMatchRound,
+      submitSoloAttempt,
+      submitTrollAttempt,
+      submitTwistAttempt,
+      typoTaxMs,
+    ]
   );
+
+  const twistDesktopKeyboardDisabled =
+    (session.kind === 'twist' && isTwistDesktopKeyboardDisabled(session.twistSession.twist)) ||
+    (session.kind === 'custom-challenge' && session.customSession.clickOnly);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
-
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        if (stageRef.current === 'solo-done') {
-          clearAllAsync();
-          onExitArena();
-          return;
-        }
-        setConfirmExit((prev) => !prev);
+      if (!e.isTrusted || e.isComposing || e.repeat || e.ctrlKey || e.metaKey || e.altKey) {
         return;
       }
 
-      if (stageRef.current === 'solo-done' && e.code === 'Space') {
-        const activeTag = document.activeElement?.tagName;
-        if (activeTag === 'BUTTON' || activeTag === 'A' || activeTag === 'INPUT') {
+      const keyTs = performance.now();
+      if (typingRef.current.phase === 'ready') {
+        if (e.key === ' ' || e.key === 'Enter') {
+          e.preventDefault();
+          if (session.kind === 'live-match') {
+            void triggerLiveReady();
+          } else {
+            void triggerStartGo();
+          }
           return;
         }
-        e.preventDefault();
-        restartSoloRun();
+        if (extractLetter(e.key)) {
+          e.preventDefault();
+        }
         return;
       }
 
-      if (handleKeyInput(e.key, false)) {
+      if (e.key === ' ') {
         e.preventDefault();
+        return;
       }
+
+      const letter = extractLetter(e.key);
+      if (!letter) return;
+      e.preventDefault();
+      if (twistDesktopKeyboardDisabled) {
+        return;
+      }
+      handleLetterInput(letter, keyTs, {
+        shiftSatisfied: e.shiftKey || e.getModifierState('CapsLock'),
+      });
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
-      if (!settings.keyUpSound || e.ctrlKey || e.metaKey || e.altKey || confirmExit) return;
-      if (stageRef.current !== 'racing') return;
-      if (extractLetter(e.key)) {
+      if (!e.isTrusted || e.isComposing || !settings.keyUpSound || twistDesktopKeyboardDisabled) {
+        return;
+      }
+      if (typingRef.current.phase === 'racing' && extractLetter(e.key)) {
         soundEngine.playKeyUp(audioProfile);
       }
     };
@@ -503,368 +1989,1246 @@ export function ArenaView({
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [audioProfile, clearAllAsync, confirmExit, handleKeyInput, onExitArena, restartSoloRun, settings.keyUpSound]);
+  }, [
+    audioProfile,
+    handleLetterInput,
+    session.kind,
+    settings.keyUpSound,
+    triggerLiveReady,
+    triggerStartGo,
+    twistDesktopKeyboardDisabled,
+  ]);
 
-  const liveKps =
-    stage === 'racing' && elapsedMs > 60 && typingState.cursor > 0
-      ? (typingState.cursor / (elapsedMs / 1000)).toFixed(1)
-      : '0.0';
-  const liveAccuracy = computeAccuracy(typingState.cursor, typingState.mistakes);
-  const litLightsCount = stage === 'countdown' ? 4 - countdownNum : 3;
-  const isDark = theme === 'dark';
+  // Forfeit immediately if tab/webview closes while an active 1v1 match is running
+  useEffect(() => {
+    if (session.kind !== 'live-match' || !liveMatch) return;
+    if (liveMatch.status === 'finished' || liveMatch.status === 'cancelled') return;
+
+    const matchId = liveMatch.matchId;
+    const onPageHide = () => {
+      if (terminalNotifiedRef.current) return;
+      try {
+        void fetch('/api/match/forfeit', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ matchId }),
+          keepalive: true,
+        });
+      } catch {
+        // Best-effort unload forfeit
+      }
+    };
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      window.removeEventListener('pagehide', onPageHide);
+    };
+  }, [liveMatch, session.kind]);
+
+  const handleLeaveClick = async () => {
+    soundEngine.stopActiveVoice();
+    if (
+      session.kind === 'live-match' &&
+      liveMatch &&
+      liveMatch.status !== 'finished' &&
+      liveMatch.status !== 'cancelled'
+    ) {
+      try {
+        await apiClient.forfeitMatch(liveMatch.matchId);
+      } catch {
+        // Ignore network errors while exiting
+      }
+    }
+    onExitArena();
+  };
+
+  const selfPlayer =
+    session.kind === 'live-match' && liveMatch
+      ? (liveMatch.players.find((p) => p.userId === viewerUserId) ?? session.viewer)
+      : session.viewer ?? null;
+
+  const oppPlayer =
+    session.kind === 'live-match' && liveMatch
+      ? liveMatch.players.find((p) => p.userId !== viewerUserId)
+      : session.kind === 'bot-dojo'
+        ? {
+            userId: session.bot.id,
+            username: session.bot.name,
+            snoovatarUrl: null,
+            isBot: true,
+          }
+        : session.kind === 'cup-match'
+          ? {
+              userId: session.cupSession.opponent.userId,
+              username: session.cupSession.againstPacer
+                ? `Pacer (${session.cupSession.opponent.username})`
+                : session.cupSession.opponent.username,
+              snoovatarUrl: session.cupSession.againstPacer
+                ? null
+                : session.cupSession.opponent.snoovatarUrl,
+              isBot: session.cupSession.againstPacer || session.cupSession.opponent.isBot,
+            }
+          : session.kind === 'twist'
+            ? {
+                userId: session.twistSession.boss.id,
+                username: `${session.twistSession.boss.name} (${formatMs(session.twistSession.bossTargetMs)})`,
+                snoovatarUrl: null,
+                isBot: true,
+              }
+            : session.kind === 'troll'
+              ? {
+                  userId: session.trollSession.gremlinGhost.userId,
+                  username: `The Gremlin (${formatMs(session.trollSession.gremlinTargetMs)})`,
+                  snoovatarUrl: null,
+                  isBot: true,
+                }
+              : session.kind === 'custom-challenge' && session.customSession.hostGhost
+                ? {
+                    userId: session.customSession.hostGhost.userId,
+                    username: `u/${session.customSession.hostUsername} (${formatMs(session.customSession.hostGhost.totalMs)})`,
+                    snoovatarUrl: session.customSession.hostGhost.snoovatarUrl,
+                    isBot: false,
+                  }
+                : session.kind === 'friend-ghost' && session.friendGhost
+                  ? {
+                      userId: session.friendGhost.userId,
+                      username: `${session.friendName} (${formatMs(session.friendGhost.totalMs)})`,
+                      snoovatarUrl: session.friendGhost.snoovatarUrl,
+                      isBot: false,
+                    }
+                  : null;
+
+  const isBotOpp =
+    Boolean(oppPlayer?.isBot) ||
+    session.kind === 'cup-match' ||
+    session.kind === 'twist' ||
+    session.kind === 'troll' ||
+    session.kind === 'custom-challenge' ||
+    session.kind === 'friend-ghost';
+  const rivalCursor = isBotOpp ? botGhostCursor : realtimeRivalCursor;
+  const stunned = typingState.phase === 'racing' && stunRatio > 0;
+  const twistMirrored =
+    (session.kind === 'twist' && session.twistSession.twist.mirrored) ||
+    (session.kind === 'live-match' && liveMatch?.duelKind === 'mirror-duel') ||
+    (session.kind === 'custom-challenge' && session.customSession.mirrored) ||
+    trollMirror;
+  const blindAfterIndex =
+    session.kind === 'solo'
+      ? session.race.blindAfterIndex
+      : session.kind === 'twist'
+        ? session.twistSession.twist.blindAfterIndex
+        : undefined;
+  const blindAfterActive =
+    blindAfterIndex !== undefined &&
+    blindAfterIndex !== null &&
+    typingState.phase === 'racing' &&
+    typingState.cursor >= blindAfterIndex;
+  const memoryHidden =
+    memoryFlashMs > 0 && typingState.phase === 'racing' && elapsedMs >= memoryFlashMs;
+  const tugDelta = isTugOfWar ? Math.max(-10, Math.min(10, typingState.cursor - rivalCursor)) : 0;
+  const tugPct = Math.round(((tugDelta + 10) / 20) * 100);
+  const pressureTrailing =
+    isPressureMode && typingState.phase === 'racing' && typingState.cursor < rivalCursor;
+
+  const twistBlackoutActive =
+    (session.kind === 'twist' &&
+      session.twistSession.twist.blackoutAfterMs !== null &&
+      typingState.phase === 'racing' &&
+      elapsedMs >= session.twistSession.twist.blackoutAfterMs) ||
+    (session.kind === 'custom-challenge' &&
+      session.customSession.blackoutImmediate &&
+      typingState.phase === 'racing') ||
+    blindAfterActive ||
+    trollBlackoutBlink ||
+    trollGhostKey;
+
+  const isPhoneViewport = typeof window !== 'undefined' && window.innerWidth < 640;
+  const trollShuffleScrambled =
+    session.kind === 'troll' &&
+    trollShuffleActive &&
+    (!session.trollSession.isKeyboardDay || isPhoneViewport);
+  const trollShuffleShaking =
+    (session.kind === 'troll' &&
+      trollShuffleActive &&
+      session.trollSession.isKeyboardDay &&
+      !isPhoneViewport) ||
+    trollShake;
+
+  const selfScore =
+    session.kind === 'live-match' && liveMatch
+      ? (liveMatch.scores[viewerUserId] ?? 0)
+      : session.kind === 'cup-match'
+        ? cupPlayerScore
+        : dojoPlayerScore;
+  const oppScore =
+    session.kind === 'live-match' && liveMatch && oppPlayer
+      ? (liveMatch.scores[oppPlayer.userId] ?? 0)
+      : session.kind === 'cup-match'
+        ? cupOppScore
+        : dojoBotScore;
+
+  const totalLetters = typingState.sequence.length;
+  const playerPct = Math.round((typingState.cursor / Math.max(1, totalLetters)) * 100);
+  const rivalPct = Math.round((rivalCursor / Math.max(1, totalLetters)) * 100);
+  const accuracy = computeAccuracy(typingState.cursor, typingState.mistakes);
+  const targetLetter = typingState.sequence[typingState.cursor] ?? '✓';
+  const nextLetter = typingState.sequence[typingState.cursor + 1] ?? null;
+  const rivalLetter =
+    rivalCursor >= totalLetters ? '✓' : (typingState.sequence[rivalCursor] ?? 'A');
+
+  const isLast5Sec =
+    typingState.phase === 'racing' && limitMs !== null && limitMs - elapsedMs <= 5000;
+
+  const soloGhosts = useMemo(() => {
+    if (session.kind !== 'solo' || !settings.showGhosts) return [];
+    return session.race.ghosts.slice(0, 3);
+  }, [session, settings.showGhosts]);
+
+  const selfReady =
+    session.kind === 'live-match' && liveMatch
+      ? Boolean(liveMatch.readyBy?.[viewerUserId])
+      : false;
+  const oppReady =
+    session.kind === 'live-match' && liveMatch && oppPlayer
+      ? Boolean(liveMatch.readyBy?.[oppPlayer.userId])
+      : false;
+  const isReadyCheck = session.kind === 'live-match' && liveMatch?.status === 'ready-check';
+
+  const headerTitle =
+    session.kind === 'solo'
+      ? session.race.challengeName
+      : session.kind === 'live-match'
+        ? liveMatch?.unrankedBotFallback
+          ? 'Unranked: practice vs bot'
+          : liveMatch?.mode === 'duel-daily'
+            ? `1v1 Daily · Round ${liveMatch.currentRound}`
+            : liveMatch?.mode === 'friend'
+              ? `Friend Duel · Round ${liveMatch.currentRound}`
+              : `Ranked 1v1 · Round ${liveMatch?.currentRound ?? 1}`
+        : session.kind === 'cup-match'
+          ? `${session.cupSession.match.roundLabel} · R${cupRound}/${session.cupSession.seriesFormat}`
+          : session.kind === 'twist'
+            ? `Daily Twist · ${session.twistSession.twist.name}`
+            : session.kind === 'troll'
+              ? 'Daily Troll · The Gremlin'
+              : session.kind === 'custom-challenge'
+                ? `Challenge · ${session.customSession.ruleLabel}`
+                : session.kind === 'friend-ghost'
+                  ? session.mode === 'record'
+                    ? `Record Ghost · Room ${session.code}`
+                    : `Ghost 1v1 vs ${session.friendName}`
+                  : `Dojo vs ${session.bot.name} · Round ${dojoRound}`;
 
   return (
-    <div className="relative z-10 flex min-h-screen flex-col px-4 py-4 sm:px-8">
-      {/* Minimal Top Bar */}
-      <div className="glass-dock mx-auto flex h-14 w-full max-w-4xl items-center justify-between gap-3 rounded-full px-3 sm:px-4">
+    <div
+      className={`dot-matrix flex h-dvh w-full flex-col justify-between overflow-hidden bg-[var(--color-bg)] px-2 py-1.5 sm:px-5 sm:py-4 ${
+        trollShuffleShaking ? 'animate-troll-shake' : ''
+      }`}
+    >
+      <header className="mx-auto flex w-full max-w-5xl items-center justify-between gap-2">
         <button
           type="button"
-          onClick={() => {
-            if (stage === 'solo-done') {
-              clearAllAsync();
-              onExitArena();
-            } else {
-              setConfirmExit(true);
-            }
-          }}
-          className="flex h-9 cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-bold text-ink-2 transition hover:bg-indigo-500/10 hover:text-ink"
+          onClick={() => void handleLeaveClick()}
+          className="btn btn-ghost btn-sm px-2 text-xs"
         >
-          <ArrowLeft className="h-3.5 w-3.5" />
-          <span>Lobby</span>
+          <ArrowLeft className="h-4 w-4" />
+          Leave
         </button>
 
-        <div className="font-mono text-xs font-bold text-ink-2">
-          {isSolo ? 'Solo' : `Round ${roundNumber} / ${config.seriesFormat}`}
+        <div className="min-w-0 text-center">
+          <div className="truncate font-mono text-xs font-extrabold uppercase tracking-wider text-accent">
+            {headerTitle}
+          </div>
+          {session.kind === 'solo' && session.race.isPractice && (
+            <div className="text-[10px] font-bold text-ink-3">Practice Attempt</div>
+          )}
+          {session.kind === 'twist' && session.twistSession.isPractice && (
+            <div className="text-[10px] font-bold text-ink-3">Practice Twist</div>
+          )}
         </div>
 
         <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() =>
-              onChangeLayout(
-                keyLayout === 'qwerty-3d'
-                  ? 'two-row'
-                  : keyLayout === 'two-row'
-                    ? 'single-ribbon'
-                    : 'qwerty-3d'
-              )
-            }
-            title="Switch board layout"
-            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-ink-2 transition hover:bg-indigo-500/10 hover:text-accent"
-          >
-            {keyLayout === 'qwerty-3d' ? (
-              <Keyboard className="h-4 w-4" />
-            ) : keyLayout === 'two-row' ? (
-              <Rows2 className="h-4 w-4" />
-            ) : (
-              <Columns2 className="h-4 w-4" />
-            )}
-          </button>
+          <TopAudioControls
+            musicEnabled={musicEnabled}
+            onToggleMusic={onToggleMusic}
+            soundMuted={soundMuted}
+            onToggleSound={onToggleSound}
+            compact
+          />
 
           <button
             type="button"
             onClick={onToggleTheme}
-            aria-label="Toggle theme"
-            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-ink-2 transition hover:bg-indigo-500/10 hover:text-accent dark:text-amber-300"
+            className="btn btn-ghost btn-sm px-2"
+            title="Toggle theme"
           >
-            {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              const next = audioProfile === 'mute' ? 'thock' : 'mute';
-              onChangeAudio(next);
-              if (next !== 'mute') soundEngine.playKeyHit(4, next);
-            }}
-            aria-label="Toggle sound"
-            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-ink-2 transition hover:bg-indigo-500/10 hover:text-ink"
-          >
-            {audioProfile === 'mute' ? (
-              <VolumeX className="h-4 w-4" />
-            ) : (
-              <Volume2 className="h-4 w-4" />
-            )}
+            {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </button>
         </div>
-      </div>
+      </header>
 
-      {/* Main Centered Stage */}
-      <div className="mx-auto my-auto w-full max-w-5xl py-6">
-        {stage === 'matching' && (
-          <motion.div
-            initial={{ opacity: 0, scale: 0.96 }}
-            animate={{ opacity: 1, scale: 1 }}
-            className="card mx-auto max-w-xs rounded-3xl p-8 text-center"
-          >
-            <span className="mx-auto block h-3 w-3 animate-ping rounded-full bg-accent" />
-            <p className="mt-4 text-sm font-bold text-ink">Finding opponent…</p>
-          </motion.div>
-        )}
+      <div className="mx-auto w-full max-w-4xl space-y-1.5 sm:space-y-2">
+        {/* Timer + live stats */}
+        <div className="flex items-center justify-between gap-3 px-1">
+          <div className="flex items-baseline gap-2">
+            <span
+              className={`font-mono text-3xl font-extrabold tracking-tight sm:text-4xl ${
+                typingState.phase === 'countdown'
+                  ? 'text-accent'
+                  : isLast5Sec
+                    ? 'text-danger'
+                    : 'text-ink'
+              }`}
+            >
+              {typingState.phase === 'ready'
+                ? countdownSprint
+                  ? '10.0s'
+                  : '0.000s'
+                : typingState.phase === 'countdown'
+                  ? fakeGoLabel
+                    ? fakeGoLabel
+                    : countdownNum > 0
+                      ? `${countdownNum}...`
+                      : 'GO!'
+                  : countdownSprint && limitMs !== null
+                    ? `${Math.max(0, (limitMs - elapsedMs) / 1000).toFixed(1)}s`
+                    : formatMs(elapsedMs + (typoTaxMs > 0 ? typingState.mistakes * typoTaxMs : 0))}
+            </span>
+            {typoTaxMs > 0 && typingState.mistakes > 0 && (
+              <span className="rounded-full bg-rose-500/20 px-2 py-0.5 font-mono text-xs font-extrabold text-danger">
+                +{((typingState.mistakes * typoTaxMs) / 1000).toFixed(1)}s tax
+              </span>
+            )}
+            {countdownSprint && (
+              <span
+                className="rounded-full bg-accent/15 px-2.5 py-0.5 font-mono text-xs font-extrabold text-accent"
+                data-testid="countdown-sprint-count"
+              >
+                {typingState.cursor} letters
+              </span>
+            )}
+            {fakeGoPenaltyMs > 0 && (
+              <span className="rounded-full bg-rose-500/20 px-2 py-0.5 font-mono text-xs font-extrabold text-danger">
+                +{(fakeGoPenaltyMs / 1000).toFixed(1)}s
+              </span>
+            )}
+            {limitMs !== null && !countdownSprint && (
+              <span className="font-mono text-xs font-bold text-ink-3">
+                / {formatLimitSeconds(limitMs)} limit
+              </span>
+            )}
+          </div>
 
-        {stage === 'vs' && (
-          <motion.div
-            initial={{ opacity: 0, scale: 0.94 }}
-            animate={{ opacity: 1, scale: 1 }}
-            transition={{ type: 'spring', stiffness: 300, damping: 24 }}
-            className="glass-bezel mx-auto max-w-md"
-          >
-            <div className="glass-chamber dot-matrix grid grid-cols-3 items-center gap-3 p-8 text-center">
-              <div>
-                <div className="text-3xl">{playerCountry.flag}</div>
-                <div className="mt-2 truncate text-sm font-extrabold text-ink">
-                  {profile.username}
-                </div>
+          {settings.showLiveStats && (
+            <div className="flex items-center gap-2 font-mono text-xs font-bold text-ink-2">
+              {comboCount >= 5 && (
+                <span className="animate-combo-flame inline-flex items-center gap-0.5 rounded-full bg-amber-500/15 px-2 py-0.5 text-amber-500">
+                  <Flame className="h-3.5 w-3.5" />
+                  {comboCount}x
+                </span>
+              )}
+              <span>{accuracy}% acc</span>
+              {typingState.mistakes > 0 && (
+                <span className="text-danger">{typingState.mistakes} err</span>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Lanes: YOU + Opponent (or Solo Ghosts) */}
+        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+          <div className="subtile relative flex items-center gap-2.5 rounded-xl px-3 py-1.5">
+            {selfPlayer && activeEmotes[selfPlayer.userId] && (
+              <span className="absolute -top-4 left-3 rounded-full border border-white/15 bg-[var(--color-surface)] px-2 py-0.5 text-sm shadow-md">
+                {activeEmotes[selfPlayer.userId]?.emote}
+              </span>
+            )}
+            {selfPlayer ? (
+              <AvatarCircle
+                username={selfPlayer.username}
+                snoovatarUrl={selfPlayer.snoovatarUrl}
+                size="xs"
+              />
+            ) : null}
+            <span className="font-mono text-xs font-extrabold text-accent">YOU</span>
+            <div className="h-2 flex-1 overflow-hidden rounded-full bg-black/8 dark:bg-white/10">
+              <div
+                className="h-full rounded-full bg-accent transition-all duration-75"
+                style={{ width: `${playerPct}%` }}
+              />
+            </div>
+            <span className="font-mono text-xs font-bold text-ink">
+              {oppPlayer && session.kind !== 'twist' ? `${selfScore} · ` : ''}
+              {typingState.cursor}/{totalLetters}
+            </span>
+          </div>
+
+          {oppPlayer && settings.showRivalGhost && (
+            <div className="subtile relative flex items-center gap-2 rounded-xl px-3 py-1.5">
+              {activeEmotes[oppPlayer.userId] && (
+                <span className="absolute -top-4 left-3 rounded-full border border-white/15 bg-[var(--color-surface)] px-2 py-0.5 text-sm shadow-md">
+                  {activeEmotes[oppPlayer.userId]?.emote}
+                </span>
+              )}
+              <AvatarBadge
+                username={oppPlayer.username}
+                snoovatarUrl={oppPlayer.snoovatarUrl}
+                isBot={oppPlayer.isBot}
+                size="xs"
+              />
+              <div className="h-2 flex-1 overflow-hidden rounded-full bg-black/8 dark:bg-white/10">
+                <div
+                  className="h-full rounded-full bg-[#FF4D6D] transition-all duration-75"
+                  style={{ width: `${rivalPct}%` }}
+                />
               </div>
+              <span className="whitespace-nowrap rounded-md bg-rose-500/12 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-danger">
+                on {rivalLetter}
+              </span>
+              <span className="font-mono text-xs font-bold text-ink-2">
+                {session.kind !== 'twist' ? `${oppScore} · ` : ''}
+                {rivalCursor}/{totalLetters}
+              </span>
+            </div>
+          )}
 
-              <div className="playful-gradient-text font-mono text-2xl font-extrabold">
-                VS
-              </div>
-
-              <div>
-                <div className="text-3xl">{rivalCountry.flag}</div>
-                <div className="mt-2 truncate text-sm font-extrabold text-ink">
-                  {rival.name}
+          {soloGhosts.map((ghost, idx) => {
+            const gCursor =
+              typingState.phase === 'racing'
+                ? computeGhostCursorAtElapsed(ghost.offsetsMs, elapsedMs)
+                : 0;
+            const gPct = Math.round((gCursor / Math.max(1, totalLetters)) * 100);
+            const gChar = gCursor >= totalLetters ? '✓' : (typingState.sequence[gCursor] ?? 'A');
+            const label = ghost.isOwnPb
+              ? 'YOUR PB'
+              : idx === 0
+                ? `#1 ${ghost.username}`
+                : ghost.username;
+            return (
+              <div
+                key={`${ghost.userId}-${ghost.isOwnPb ? 'pb' : idx}`}
+                className="subtile flex items-center gap-2 rounded-xl px-3 py-1.5 opacity-85"
+              >
+                <AvatarCircle
+                  username={ghost.username}
+                  snoovatarUrl={ghost.snoovatarUrl}
+                  size="xs"
+                />
+                <span className="max-w-[90px] truncate font-mono text-[11px] font-bold text-ink-2">
+                  {label}
+                </span>
+                <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-black/8 dark:bg-white/10">
+                  <div
+                    className="h-full rounded-full bg-slate-400 transition-all duration-75 dark:bg-white/40"
+                    style={{ width: `${gPct}%` }}
+                  />
                 </div>
+                <span className="font-mono text-[11px] font-bold text-ink-3">{gChar}</span>
+              </div>
+            );
+          })}
+          {isTugOfWar && (
+            <div
+              className="subtile col-span-full space-y-1 rounded-xl px-3 py-1.5"
+              data-testid="tug-of-war-bar"
+            >
+              <div className="flex items-center justify-between font-mono text-[10px] font-extrabold uppercase tracking-wider">
+                <span className="text-accent">YOU PULL</span>
+                <span className="text-ink">
+                  ⚡ TUG OF WAR ({tugDelta >= 0 ? `+${tugDelta}` : tugDelta})
+                </span>
+                <span className="text-danger">RIVAL PULL</span>
+              </div>
+              <div className="relative h-2 w-full overflow-hidden rounded-full bg-gradient-to-r from-accent/35 via-white/10 to-rose-500/35">
+                <div
+                  className="absolute top-0 bottom-0 w-2.5 -translate-x-1/2 rounded-full bg-amber-400 shadow"
+                  style={{ left: `${tugPct}%` }}
+                />
               </div>
             </div>
-          </motion.div>
+          )}
+        </div>
+
+        {(isStealMode || isPressureMode || isBo7Mixed) && typingState.phase === 'racing' && (
+          <div className="flex flex-wrap items-center justify-center gap-2 text-[11px] font-bold">
+            {isStealMode && (
+              <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 font-mono text-amber-700 dark:text-amber-300">
+                Steal Mode · Every mistake helps opponent
+              </span>
+            )}
+            {isPressureMode && (
+              <span
+                className={`rounded-full px-2.5 py-0.5 font-mono ${
+                  pressureTrailing ? 'bg-rose-500/20 text-danger' : 'bg-accent/12 text-accent'
+                }`}
+              >
+                {pressureTrailing
+                  ? 'PRESSURE: Catch up to restore size!'
+                  : 'Pressure Mode · Lead to keep full size'}
+              </span>
+            )}
+            {isBo7Mixed && liveMatch && (
+              <span className="rounded-full bg-indigo-500/15 px-2.5 py-0.5 font-mono text-accent">
+                Bo7 Mixed · Round {liveMatch.currentRound}/7 (First to 4)
+              </span>
+            )}
+          </div>
         )}
 
-        {stage === 'solo-done' && soloSummary && (
-          <motion.div
-            initial={{ opacity: 0, scale: 0.95, y: 10 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            className="glass-bezel mx-auto max-w-md"
-          >
-            <div className="glass-chamber dot-matrix space-y-6 p-8 text-center">
-              <div>
-                <div className="eyebrow">
-                  {soloSummary.isNewBest ? 'New Personal Best' : 'Finished'}
+        {/* Ready Gate (Solo / Dojo / Twist START or 1v1 READY check) */}
+        {typingState.phase === 'ready' && !isReadyCheck && (
+          <div className="card-glass flex flex-col items-center justify-center gap-2 px-4 py-4 text-center">
+            {session.kind === 'twist' && (
+              <div className="w-full max-w-xl space-y-1.5 rounded-2xl border border-indigo-200/60 bg-indigo-500/8 px-3.5 py-2.5 dark:border-[#EBA87B]/25 dark:bg-[#EBA87B]/8">
+                <div className="flex flex-wrap items-center justify-center gap-2 text-xs font-extrabold uppercase tracking-wider text-accent">
+                  <span>🌀 {session.twistSession.twist.name}</span>
+                  <span className="text-ink-3">·</span>
+                  <span>
+                    Boss: {session.twistSession.boss.name} (
+                    {formatMs(session.twistSession.bossTargetMs)})
+                  </span>
                 </div>
-                <div className="mt-2 font-mono text-5xl font-extrabold tabular-nums text-ink">
-                  {formatMs(soloSummary.timeMs)}
+                <div className="text-xs font-semibold text-ink">
+                  {session.twistSession.twist.rule}
                 </div>
-                <div className="mt-1 font-mono text-xs font-semibold text-ink-2">
-                  {soloSummary.accuracyPct}% accuracy
+                <div className="text-[11px] italic text-ink-2">
+                  “{session.twistSession.boss.introLine}”
                 </div>
-              </div>
-
-              <div className="flex items-center justify-center gap-2.5">
-                <button type="button" onClick={onExitArena} className="btn btn-ghost">
-                  Lobby
-                </button>
-                <button type="button" onClick={restartSoloRun} className="btn btn-secondary">
-                  <RotateCcw className="h-4 w-4" />
-                  Again
-                </button>
-                <button type="button" onClick={onPlayRankedFromSolo} className="btn btn-primary">
-                  Play 1v1
-                  <ArrowRight className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-          </motion.div>
-        )}
-
-        {(stage === 'countdown' || stage === 'racing' || stage === 'intermission') && (
-          <div className="space-y-5">
-            {/* Single Clean Score & Progress Header */}
-            {!isSolo ? (
-              <div className="card mx-auto max-w-4xl space-y-3 rounded-3xl px-5 py-4">
-                <div className="grid grid-cols-3 items-center gap-4">
-                  {/* Player */}
-                  <div className="flex items-center gap-2.5">
-                    <span className="text-xl">{playerCountry.flag}</span>
-                    <div className="min-w-0">
-                      <div className="truncate text-sm font-extrabold text-ink">
-                        {profile.username}
-                      </div>
-                      <div className="mt-1 flex items-center gap-1.5">
-                        {Array.from({ length: winsNeeded }).map((_, i) => (
-                          <span
-                            key={i}
-                            className={`h-2 w-5 rounded-full ${
-                              i < playerScore ? 'bg-accent' : 'bg-slate-200 dark:bg-white/12'
-                            }`}
-                          />
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Center Clock / Countdown */}
-                  <div className="text-center">
-                    {stage === 'countdown' ? (
-                      <div className="flex flex-col items-center gap-1.5">
-                        <div className="flex items-center gap-1.5">
-                          {[1, 2, 3].map((light) => (
-                            <span
-                              key={light}
-                              className={`h-2.5 w-2.5 rounded-full transition-colors ${
-                                typingState.falseStarted
-                                  ? 'bg-danger'
-                                  : light <= litLightsCount
-                                    ? 'bg-accent'
-                                    : 'bg-slate-200 dark:bg-white/15'
-                              }`}
-                            />
-                          ))}
-                        </div>
-                        <motion.div
-                          key={countdownNum}
-                          initial={{ scale: 1.4, opacity: 0 }}
-                          animate={{ scale: 1, opacity: 1 }}
-                          className="font-mono text-3xl font-extrabold text-ink"
-                        >
-                          {typingState.falseStarted ? (
-                            <span className="text-sm text-danger">Too early!</span>
-                          ) : (
-                            countdownNum
-                          )}
-                        </motion.div>
-                      </div>
-                    ) : (
-                      <>
-                        <div className="font-mono text-3xl font-extrabold tabular-nums text-ink sm:text-4xl">
-                          {formatMs(elapsedMs)}
-                        </div>
-                        {settings.showLiveStats && (
-                          <div className="mt-0.5 font-mono text-[11px] font-semibold tabular-nums text-ink-2">
-                            {liveKps} k/s · {liveAccuracy}%
-                          </div>
-                        )}
-                      </>
-                    )}
-                  </div>
-
-                  {/* Rival */}
-                  <div className="flex items-center justify-end gap-2.5 text-right">
-                    <div className="min-w-0">
-                      <div className="truncate text-sm font-extrabold text-ink">
-                        {rival.name}
-                      </div>
-                      <div className="mt-1 flex items-center justify-end gap-1.5">
-                        {Array.from({ length: winsNeeded }).map((_, i) => (
-                          <span
-                            key={i}
-                            className={`h-2 w-5 rounded-full ${
-                              i < opponentScore ? 'bg-[#FF4D6D]' : 'bg-slate-200 dark:bg-white/12'
-                            }`}
-                          />
-                        ))}
-                      </div>
-                    </div>
-                    <span className="text-xl">{rivalCountry.flag}</span>
-                  </div>
-                </div>
-
-                {/* Minimal Dual Race Lines */}
-                <div className="space-y-1.5">
-                  <div className="h-2 overflow-hidden rounded-full bg-slate-200/80 dark:bg-white/8">
-                    <div
-                      className="h-full rounded-full bg-accent transition-[width] duration-75"
-                      style={{ width: `${(typingState.cursor / 26) * 100}%` }}
-                    />
-                  </div>
-                  <div className="h-2 overflow-hidden rounded-full bg-rose-100/75 dark:bg-white/8">
-                    <div
-                      className="h-full rounded-full bg-danger transition-[width] duration-75"
-                      style={{ width: `${(rivalCursor / 26) * 100}%` }}
-                    />
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <div className="text-center">
-                {stage === 'countdown' ? (
-                  <motion.div
-                    key={countdownNum}
-                    initial={{ scale: 1.4, opacity: 0 }}
-                    animate={{ scale: 1, opacity: 1 }}
-                    className="font-mono text-5xl font-extrabold text-ink"
+                {session.twistSession.twist.clickOnly && (
+                  <div
+                    className="rounded-xl bg-amber-500/15 px-3 py-1 text-xs font-extrabold text-amber-700 dark:text-amber-300"
+                    data-testid="twist-click-only-note"
                   >
-                    {typingState.falseStarted ? (
-                      <span className="text-lg text-danger">Too early!</span>
-                    ) : (
-                      countdownNum
-                    )}
-                  </motion.div>
-                ) : (
-                  <div className="font-mono text-5xl font-extrabold tabular-nums text-ink">
-                    {formatMs(elapsedMs)}
+                    Mouse only today, your keyboard won't work.
                   </div>
                 )}
               </div>
             )}
-
-            {/* Round Intermission or Keyboard */}
-            <AnimatePresence mode="wait">
-              {stage === 'intermission' && lastRoundResult ? (
-                <motion.div
-                  key="intermission"
-                  initial={{ opacity: 0, scale: 0.94 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  exit={{ opacity: 0 }}
-                  className="card mx-auto max-w-sm rounded-3xl p-8 text-center"
-                >
+            {session.kind === 'troll' && (
+              <div
+                className="w-full max-w-xl space-y-1.5 rounded-2xl border border-lime-400/35 bg-lime-500/10 px-3.5 py-2.5"
+                data-testid="troll-ready-card"
+              >
+                <div className="flex flex-wrap items-center justify-center gap-2 text-xs font-extrabold uppercase tracking-wider text-lime-700 dark:text-lime-300">
+                  <span>
+                    👹 The Gremlin · {session.trollSession.pranks.length} Secret Pranks
+                    {session.trollSession.difficultyLabel
+                      ? ` (${session.trollSession.difficultyLabel})`
+                      : ''}
+                  </span>
+                  <span className="text-ink-3">·</span>
+                  <span>Target {formatMs(session.trollSession.gremlinTargetMs)}</span>
+                </div>
+                <div className="text-xs font-semibold text-ink">
+                  Type A–Z on keyboard or tap keys — beat The Gremlin to unlock Gremlin Slayer!
+                </div>
+              </div>
+            )}
+            {session.kind === 'custom-challenge' && (
+              <div
+                className="w-full max-w-xl space-y-1.5 rounded-2xl border border-accent/35 bg-accent/10 px-3.5 py-2.5"
+                data-testid="custom-ready-card"
+              >
+                <div className="flex flex-wrap items-center justify-center gap-2 text-xs font-extrabold uppercase tracking-wider text-accent">
+                  <span>
+                    ⚔️{' '}
+                    {session.customSession.isHostSetup
+                      ? 'Set Time to Beat'
+                      : `u/${session.customSession.hostUsername} Challenges You`}
+                  </span>
+                  <span className="text-ink-3">·</span>
+                  <span>{session.customSession.ruleLabel}</span>
+                </div>
+                {!session.customSession.isHostSetup &&
+                  (session.customSession.hostGhost || session.customSession.hostTimeMs) && (
+                    <div
+                      className="font-mono text-xs font-extrabold text-win"
+                      data-testid="custom-racing-best-label"
+                    >
+                      Racing u/{session.customSession.hostUsername}’s best:{' '}
+                      {formatMs(
+                        session.customSession.hostGhost?.totalMs ??
+                          session.customSession.hostTimeMs ??
+                          0
+                      )}
+                    </div>
+                  )}
+                <div className="text-xs font-semibold text-ink">
+                  {session.customSession.ruleDescription}
+                </div>
+                {!session.customSession.isHostSetup && session.customSession.taunts?.introId && (
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        soundEngine.unlockFromGesture();
+                        void soundEngine.playFriendTauntById(
+                          session.customSession.taunts?.introId ?? '',
+                          session.customSession.hostUsername,
+                          session.customSession.taunts?.customNote,
+                          { bypassMute: true }
+                        );
+                      }}
+                      className="btn btn-ghost btn-sm text-[11px]"
+                    >
+                      <Volume2 className="h-3.5 w-3.5 text-accent" />
+                      Hear host taunt
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleToggleTrashMute}
+                      className="btn btn-ghost btn-sm text-[11px] text-ink-2"
+                      data-testid="arena-mute-trash-talk-btn"
+                    >
+                      {trashTalkMuted ? (
+                        <VolumeX className="h-3.5 w-3.5" />
+                      ) : (
+                        <Volume2 className="h-3.5 w-3.5" />
+                      )}
+                      {trashTalkMuted ? 'Trash talk muted' : 'Mute trash talk'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+            {session.kind === 'friend-ghost' && (
+              <div className="w-full max-w-xl space-y-1.5 rounded-2xl border border-accent/35 bg-accent/10 px-3.5 py-2.5">
+                <div className="text-xs font-extrabold uppercase tracking-wider text-accent">
+                  {session.mode === 'record'
+                    ? `Record Your Ghost for Room ${session.code}`
+                    : `Race u/${session.friendName}'s Ghost`}
+                </div>
+                {session.mode === 'race' && session.friendGhost && (
                   <div
-                    className={`text-xs font-extrabold uppercase tracking-wider ${
-                      lastRoundResult.won ? 'text-win' : 'text-danger'
-                    }`}
+                    className="font-mono text-xs font-extrabold text-win"
+                    data-testid="friend-racing-best-label"
                   >
-                    Round {lastRoundResult.roundNumber} {lastRoundResult.won ? 'Won' : 'Lost'}
+                    Racing u/{session.friendName}’s best: {formatMs(session.friendGhost.totalMs)}
                   </div>
-                  <div className="mt-2 font-mono text-4xl font-extrabold tabular-nums text-ink">
-                    {formatMs(lastRoundResult.playerTimeMs)}
+                )}
+                <div className="text-xs font-semibold text-ink-2">
+                  {session.mode === 'record'
+                    ? 'Your friend can race your stored ghost as soon as they open the invite!'
+                    : `Live match timed out — beat u/${session.friendName}'s ghost run!`}
+                </div>
+                {session.mode === 'race' && session.taunts?.introId && (
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        soundEngine.unlockFromGesture();
+                        void soundEngine.playFriendTauntById(
+                          session.taunts?.introId ?? '',
+                          session.friendName,
+                          session.taunts?.customNote,
+                          { bypassMute: true }
+                        );
+                      }}
+                      className="btn btn-ghost btn-sm text-[11px]"
+                    >
+                      <Volume2 className="h-3.5 w-3.5 text-accent" />
+                      Hear taunt
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleToggleTrashMute}
+                      className="btn btn-ghost btn-sm text-[11px] text-ink-2"
+                      data-testid="arena-mute-trash-talk-btn"
+                    >
+                      {trashTalkMuted ? (
+                        <VolumeX className="h-3.5 w-3.5" />
+                      ) : (
+                        <Volume2 className="h-3.5 w-3.5" />
+                      )}
+                      {trashTalkMuted ? 'Trash talk muted' : 'Mute trash talk'}
+                    </button>
                   </div>
-                </motion.div>
-              ) : (
-                <KeyRibbon
-                  sequence={typingState.sequence}
-                  cursor={typingState.cursor}
-                  rivalCursor={!isSolo && settings.showRivalGhost ? rivalCursor : undefined}
-                  stunned={stunnedNow}
-                  falseStarted={typingState.falseStarted}
-                  shakeKey={shakeKey}
-                  layoutMode={keyLayout}
-                  phase={typingState.phase}
-                  stunRemainingRatio={stunRatio}
-                  onLetterPress={(letter) => handleKeyInput(letter, true)}
-                />
+                )}
+              </div>
+            )}
+            <div className="font-mono text-xs font-bold uppercase tracking-wider text-ink-3">
+              {(session.kind === 'twist' && session.twistSession.twist.clickOnly) ||
+              (session.kind === 'custom-challenge' && session.customSession.clickOnly)
+                ? 'Tap START or press Space / Enter · Click keys below once GO! appears'
+                : 'Ready when you are · Press Space / Enter or tap START'}
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                disabled={startingGo || !audioReady}
+                onClick={() => void triggerStartGo()}
+                className="btn btn-primary btn-lg px-8"
+              >
+                <Play className="h-4 w-4 fill-current" />
+                {!audioReady ? 'Loading audio...' : startingGo ? 'Starting...' : 'START'}
+              </button>
+              {activeRuleId && (
+                <button
+                  type="button"
+                  onClick={handleHearRules}
+                  className="btn btn-ghost btn-sm text-xs text-ink-2"
+                  data-testid="hear-rules-btn"
+                >
+                  <Volume2 className="h-3.5 w-3.5 text-accent" />
+                  Hear rules
+                </button>
               )}
-            </AnimatePresence>
+              {voicePlaying && (
+                <button
+                  type="button"
+                  onClick={handleSkipVoice}
+                  className="btn btn-ghost btn-sm text-xs text-danger"
+                  data-testid="skip-voice-btn"
+                >
+                  <SkipForward className="h-3.5 w-3.5" />
+                  Skip
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {session.kind === 'twist' && typingState.phase === 'racing' && (
+          <div className="flex flex-wrap items-center justify-center gap-2 text-[11px] font-bold">
+            {session.twistSession.twist.clickOnly && (
+              <span
+                className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-amber-700 dark:text-amber-300"
+                data-testid="twist-racing-click-only"
+              >
+                Mouse only today, your keyboard won't work.
+              </span>
+            )}
+            {session.twistSession.twist.blackoutAfterMs !== null && (
+              <span
+                className={`rounded-full px-2.5 py-0.5 font-mono uppercase ${
+                  twistBlackoutActive
+                    ? 'bg-purple-600 text-white'
+                    : 'bg-purple-500/15 text-purple-600 dark:text-purple-300'
+                }`}
+              >
+                {twistBlackoutActive
+                  ? 'BLACKOUT ACTIVE · CLICK FROM MEMORY'
+                  : `Blackout in ${Math.max(1, Math.ceil((session.twistSession.twist.blackoutAfterMs - elapsedMs) / 1000))}s`}
+              </span>
+            )}
+            {session.twistSession.twist.suddenDeath && (
+              <span className="rounded-full bg-rose-500/15 px-2.5 py-0.5 font-mono uppercase text-danger">
+                Sudden Death · 1 Mistake = Instant Out
+              </span>
+            )}
+          </div>
+        )}
+
+        {isReadyCheck && liveMatch && (
+          <div className="card-glass space-y-3 p-4 text-center">
+            <div className="flex items-center justify-between text-xs font-bold text-ink-3">
+              <span>Ready Check</span>
+              <span className="font-mono text-accent">{readyLeftSec}s left</span>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div className="subtile flex items-center justify-between rounded-xl px-3 py-2">
+                <span className="truncate text-xs font-bold text-ink">
+                  {selfPlayer?.username ?? 'You'}
+                </span>
+                <span
+                  className={`font-mono text-xs font-extrabold ${
+                    selfReady ? 'text-win' : 'text-ink-3'
+                  }`}
+                >
+                  {selfReady ? 'Ready ✔' : 'Waiting...'}
+                </span>
+              </div>
+              <div className="subtile flex items-center justify-between rounded-xl px-3 py-2">
+                <span className="truncate text-xs font-bold text-ink">
+                  {oppPlayer?.username ?? 'Opponent'}
+                </span>
+                <span
+                  className={`font-mono text-xs font-extrabold ${
+                    oppReady ? 'text-win' : 'text-ink-3'
+                  }`}
+                >
+                  {oppReady
+                    ? oppPlayer?.isBot
+                      ? `${oppPlayer.username} is ready ✔`
+                      : 'Ready ✔'
+                    : 'Waiting...'}
+                </span>
+              </div>
+            </div>
+            {!selfReady ? (
+              <button
+                type="button"
+                disabled={readyActionPending}
+                onClick={() => void triggerLiveReady()}
+                className="btn btn-primary btn-lg w-full"
+              >
+                <Check className="h-4 w-4" />
+                {readyActionPending ? 'Confirming...' : 'READY'}
+              </button>
+            ) : (
+              <div className="font-mono text-xs font-bold text-win">
+                You are ready! Waiting for opponent...
+              </div>
+            )}
+            {(activeRuleId || voicePlaying) && (
+              <div className="flex items-center justify-center gap-2 pt-0.5">
+                {activeRuleId && (
+                  <button
+                    type="button"
+                    onClick={handleHearRules}
+                    className="btn btn-ghost btn-sm text-xs text-ink-2"
+                    data-testid="hear-rules-btn"
+                  >
+                    <Volume2 className="h-3.5 w-3.5 text-accent" />
+                    Hear rules
+                  </button>
+                )}
+                {voicePlaying && (
+                  <button
+                    type="button"
+                    onClick={handleSkipVoice}
+                    className="btn btn-ghost btn-sm text-xs text-danger"
+                    data-testid="skip-voice-btn"
+                  >
+                    <SkipForward className="h-3.5 w-3.5" />
+                    Skip
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {memoryFlashMs > 0 &&
+          (typingState.phase === 'countdown' ||
+            (typingState.phase === 'racing' && !memoryHidden)) && (
+            <div
+              className="subtile rounded-xl border border-amber-400/40 bg-amber-500/10 px-3 py-2 text-center"
+              data-testid="memory-flash-preview"
+            >
+              <div className="font-mono text-[10px] font-extrabold uppercase tracking-wider text-amber-600 dark:text-amber-300">
+                🧠 Memorize Shuffled Order (hides in{' '}
+                {Math.max(
+                  1,
+                  Math.ceil(
+                    (memoryFlashMs - (typingState.phase === 'racing' ? elapsedMs : 0)) / 1000
+                  )
+                )}
+                s)
+              </div>
+              <div className="mt-1 break-all font-mono text-xs font-extrabold tracking-widest text-ink">
+                {typingState.sequence.join(' ')}
+              </div>
+            </div>
+          )}
+
+        {/* Huge current target letter + live PB split + Emotes bar */}
+        {typingState.phase !== 'ready' && (
+          <div className="flex items-center justify-between gap-2 px-1">
+            <div className="min-w-[78px] font-mono text-xs font-extrabold">
+              {liveSplitMs !== null ? (
+                <span className={liveSplitMs <= 0 ? 'text-win' : 'text-danger'}>
+                  {liveSplitMs <= 0 ? '' : '+'}
+                  {(liveSplitMs / 1000).toFixed(2)}s vs PB
+                </span>
+              ) : oppPlayer ? (
+                <span className="text-ink-3 sm:hidden">
+                  Opponent on <strong className="text-danger">{rivalLetter}</strong>
+                </span>
+              ) : null}
+            </div>
+
+            <div className="flex items-baseline gap-2">
+              <span
+                className={`font-mono font-extrabold leading-none tracking-tight transition-all ${
+                  trollTinyText
+                    ? 'text-xs sm:text-sm'
+                    : pressureTrailing
+                      ? 'text-xl opacity-85 sm:text-2xl'
+                      : 'text-4xl sm:text-5xl'
+                } ${
+                  trollInvisibleLetter
+                    ? 'opacity-0'
+                    : stunned
+                      ? trollColorLie
+                        ? 'text-win animate-key-shake'
+                        : 'text-danger animate-key-shake'
+                      : trollColorLie
+                        ? 'text-danger'
+                        : 'text-accent'
+                }`}
+              >
+                {memoryHidden ? '?' : targetLetter}
+              </span>
+              {showKeyGuide &&
+                nextLetter &&
+                typingState.phase === 'racing' &&
+                !trollInvisibleLetter &&
+                !memoryHidden && (
+                  <span
+                    className="font-mono text-sm font-bold text-ink-3"
+                    data-testid="next-letter-guide-arrow"
+                  >
+                    → {nextLetter}
+                  </span>
+                )}
+              {showKeyGuide && (
+                <span
+                  className="rounded-md bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-amber-600 dark:text-amber-300"
+                  data-testid="practice-key-guide-badge"
+                >
+                  KEY GUIDE · UNSCORED
+                </span>
+              )}
+              {memoryHidden && (
+                <span className="rounded-md bg-amber-500/15 px-1.5 py-0.5 font-mono text-[11px] font-extrabold text-amber-600 dark:text-amber-300">
+                  FROM MEMORY
+                </span>
+              )}
+              {trollDecoyLetter && typingState.phase === 'racing' && (
+                <span className="rounded-md bg-amber-400/20 px-1.5 py-0.5 font-mono text-xs font-extrabold text-amber-500">
+                  DECOY: {trollDecoyLetter}
+                </span>
+              )}
+            </div>
+
+            <div className="flex min-w-[78px] items-center justify-end gap-1">
+              {session.kind === 'live-match' &&
+                MATCH_EMOTES.map((emote) => (
+                  <button
+                    key={emote}
+                    type="button"
+                    disabled={emoteCoolingDown}
+                    onClick={() => void handleSendEmote(emote)}
+                    className="rounded-lg border border-black/8 bg-white/70 px-1.5 py-0.5 text-sm transition hover:scale-110 active:scale-95 disabled:opacity-40 dark:border-white/10 dark:bg-white/5"
+                    title={`Send ${emote}`}
+                  >
+                    {emote}
+                  </button>
+                ))}
+            </div>
+          </div>
+        )}
+
+        {showFirstRaceHint && typingState.cursor < 4 && typingState.phase !== 'ready' && (
+          <div className="rounded-xl border border-accent/25 bg-accent/10 px-3 py-1.5 text-center text-xs font-semibold text-accent">
+            {twistDesktopKeyboardDisabled
+              ? 'Click or tap each letter key below once GO! appears.'
+              : 'Tap each letter key below or use your keyboard as soon as GO! appears.'}
+          </div>
+        )}
+
+        {(shiftHintBanner || stealBanner || waitingOpponentBanner || dojoBanner || cupBanner || trollBanner) && (
+          <div className="rounded-xl bg-accent/15 px-3 py-2 text-center text-xs font-bold text-accent">
+            {shiftHintBanner ?? stealBanner ?? trollBanner ?? waitingOpponentBanner ?? dojoBanner ?? cupBanner}
+          </div>
+        )}
+
+        {(submitError || cupSubmitError) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-danger/40 bg-rose-500/12 px-3 py-2 text-xs font-semibold text-danger">
+            <span className="inline-flex items-center gap-1.5">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              {submitError ?? cupSubmitError}
+            </span>
+            <button
+              type="button"
+              disabled={submitting || cupSubmitting}
+              onClick={() => {
+                if (submitError) void pendingRetryRef.current?.();
+                else onRetryCupSubmit?.();
+              }}
+              className="btn btn-primary btn-sm"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              {submitting || cupSubmitting ? 'Retrying...' : 'Retry Submit'}
+            </button>
           </div>
         )}
       </div>
 
-      {/* Leave Modal */}
-      {confirmExit && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-          <div className="card w-full max-w-xs rounded-3xl p-6 text-center">
-            <h3 className="text-base font-bold text-ink">Leave match?</h3>
-            <div className="mt-5 flex justify-center gap-2">
-              <button
-                type="button"
-                onClick={() => setConfirmExit(false)}
-                className="btn btn-secondary btn-sm"
-              >
-                Stay
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  clearAllAsync();
-                  onExitArena();
-                }}
-                className="btn btn-primary btn-sm"
-              >
-                Leave
-              </button>
+        <div
+          className={`relative mx-auto mt-auto w-full max-w-5xl pb-0.5 transition-transform sm:mt-0 sm:pb-1 ${
+            trollSlowMotion ? 'duration-500 opacity-85' : 'duration-200'
+          } ${trollUpsideDown ? 'rotate-180' : ''}`}
+          data-testid="arena-keyboard-stage"
+        >
+          {trollFakeFinish && (
+            <div
+              className="pointer-events-none absolute inset-x-4 top-2 z-20 rounded-xl border border-amber-400 bg-amber-500/90 px-3 py-1.5 text-center font-mono text-xs font-extrabold text-black shadow-lg"
+              data-testid="troll-fake-finish-banner"
+            >
+              🏆 RUN COMPLETE! ...PSYCH! HIT Z!
             </div>
-          </div>
+          )}
+          {trollFrozen && (
+            <div
+              className="pointer-events-auto absolute inset-0 z-20 flex flex-col items-center justify-center rounded-2xl border-2 border-cyan-400/75 bg-cyan-400/20 backdrop-blur-[2px]"
+              data-testid="troll-ice-overlay"
+            >
+              <div className="rounded-full bg-cyan-950/85 px-4 py-1.5 font-mono text-sm font-extrabold text-cyan-200 shadow-lg">
+                ❄️ FROZEN · 1.0s
+              </div>
+            </div>
+          )}
+          <KeyRibbon
+            sequence={typingState.sequence}
+            cursor={typingState.cursor}
+            rivalCursor={oppPlayer ? rivalCursor : undefined}
+            stunned={stunned}
+            falseStarted={typingState.falseStarted}
+            wrongLetter={wrongLetter}
+            recentHitLetter={recentHitLetter}
+            hitKey={hitKey}
+            shakeKey={shakeKey}
+            phase={typingState.phase}
+            stunRemainingRatio={stunRatio}
+            mirrored={twistMirrored}
+            blackout={twistBlackoutActive}
+            hideActiveHighlight={memoryHidden}
+            showKeyGuide={showKeyGuide && !memoryHidden}
+            requireShift={requireShift}
+            shiftActive={shiftLocked}
+            onToggleShift={requireShift ? handleToggleShift : undefined}
+            customRows={
+              trollShuffleScrambled
+                ? trollShuffledRows
+                : trollKeySwappedRows
+            }
+            onLetterPress={(l) => handleLetterInput(l)}
+          />
         </div>
-      )}
+
+        {ruleDebugEnabled && (
+          <div
+            data-testid="rule-debug-overlay"
+            className="pointer-events-none fixed left-2 bottom-2 z-50 max-w-sm rounded-xl border border-indigo-400/40 bg-black/85 p-2.5 font-mono text-[10px] text-indigo-200 shadow-xl"
+          >
+            <div className="font-extrabold text-white">RULE DEBUG</div>
+            <div>ruleId: {activeRuleId ?? 'none'}</div>
+            <div>explainerClipId: {activeRuleDef?.explainerClipId ?? 'none'}</div>
+            <div className="break-all text-emerald-300">seq: {typingState.sequence.join('')}</div>
+          </div>
+        )}
+
+        {audioDebugEnabled && (
+          <div
+            data-testid="audio-debug-overlay"
+            className="fixed right-2 bottom-2 z-50 max-w-xs rounded-xl border border-accent/40 bg-black/85 p-2.5 font-mono text-[10px] text-emerald-300 shadow-xl"
+          >
+            <div className="mb-1 flex items-center justify-between gap-2 font-bold text-white">
+              <span>AUDIO DEBUG (offset {settings.audioOffsetMs}ms)</span>
+              <span>lat {(soundEngine.getOutputLatencySec() * 1000).toFixed(0)}ms</span>
+            </div>
+            {audioDebugEntries.length === 0 ? (
+              <div className="text-slate-400">Waiting for countdown...</div>
+            ) : (
+              <div className="space-y-0.5">
+                {audioDebugEntries.map((e, i) => (
+                  <div key={`${e.stepNum}-${i}`} className="flex justify-between gap-3">
+                    <span>{e.label}</span>
+                    <span>
+                      sched {e.scheduledVisualSec.toFixed(3)}s · drift{' '}
+                      <strong className={Math.abs(e.driftMs) < 40 ? 'text-emerald-300' : 'text-rose-400'}>
+                        {e.driftMs >= 0 ? `+${e.driftMs}` : e.driftMs}ms
+                      </strong>
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
     </div>
+  );
+}
+
+export function ArenaView(props: ArenaViewProps) {
+  const { session, onDojoComplete, onCupComplete } = props;
+  const [liveMatch, setLiveMatch] = useState<MatchState | null>(
+    session.kind === 'live-match' ? session.match : null
+  );
+  const [dojoRound, setDojoRound] = useState(1);
+  const [dojoPlayerScore, setDojoPlayerScore] = useState(0);
+  const [dojoBotScore, setDojoBotScore] = useState(0);
+  const [dojoSplits, setDojoSplits] = useState<number[]>([]);
+  const [dojoAccuracies, setDojoAccuracies] = useState<number[]>([]);
+  const [dojoBanner, setDojoBanner] = useState<string | null>(null);
+
+  const [cupRound, setCupRound] = useState(1);
+  const [cupPlayerScore, setCupPlayerScore] = useState(0);
+  const [cupOppScore, setCupOppScore] = useState(0);
+  const [cupSplits, setCupSplits] = useState<number[]>([]);
+  const [cupAccuracies, setCupAccuracies] = useState<number[]>([]);
+  const [cupBanner, setCupBanner] = useState<string | null>(null);
+  const [cupRoundLogs, setCupRoundLogs] = useState<CupSubmittedRound[]>([]);
+  const [cupSubmitting, setCupSubmitting] = useState(false);
+  const [cupSubmitError, setCupSubmitError] = useState<string | null>(null);
+  const cupRetryRef = useRef<(() => Promise<void>) | null>(null);
+
+  const submitCupSeries = useCallback(
+    async (
+      finalLogs: CupSubmittedRound[],
+      splits: number[],
+      accs: number[],
+      lastSequence: string[]
+    ) => {
+      if (session.kind !== 'cup-match') return;
+      const exec = async () => {
+        setCupSubmitting(true);
+        setCupSubmitError(null);
+        try {
+          const res = await apiClient.finishCupMatch({
+            dayKey: session.cupSession.cupDayKey,
+            matchId: session.cupSession.match.matchId,
+            rounds: finalLogs,
+          });
+          onCupComplete(res, {
+            bestSplitMs: Math.min(...splits),
+            avgAccuracyPct:
+              Math.round((accs.reduce((a, b) => a + b, 0) / Math.max(1, accs.length)) * 10) / 10,
+            lastRoundSequence: lastSequence,
+            lastRoundKeyLog: finalLogs[finalLogs.length - 1]?.keyLog ?? [],
+          });
+        } catch (err) {
+          setCupSubmitError(
+            err instanceof Error ? err.message : 'Failed to submit Cup match. Tap Retry.'
+          );
+        } finally {
+          setCupSubmitting(false);
+        }
+      };
+      cupRetryRef.current = exec;
+      await exec();
+    },
+    [onCupComplete, session]
+  );
+
+  const handleAdvanceCupRound = useCallback(
+    (params: {
+      wonRound: boolean;
+      splitMs: number;
+      accPct: number;
+      ghostMs: number;
+      roundLog: CupSubmittedRound;
+      sequence: string[];
+    }) => {
+      if (session.kind !== 'cup-match') return;
+      const nextPS = cupPlayerScore + (params.wonRound ? 1 : 0);
+      const nextOS = cupOppScore + (params.wonRound ? 0 : 1);
+      const nextSplits = [...cupSplits, params.splitMs];
+      const nextAccs = [...cupAccuracies, params.accPct];
+      const nextLogs = [...cupRoundLogs, params.roundLog];
+      const winsNeeded = Math.ceil(session.cupSession.seriesFormat / 2);
+
+      if (nextPS >= winsNeeded || nextOS >= winsNeeded) {
+        setCupPlayerScore(nextPS);
+        setCupOppScore(nextOS);
+        setCupRoundLogs(nextLogs);
+        setCupBanner('Submitting Cup series...');
+        void submitCupSeries(nextLogs, nextSplits, nextAccs, params.sequence);
+      } else {
+        setCupPlayerScore(nextPS);
+        setCupOppScore(nextOS);
+        setCupSplits(nextSplits);
+        setCupAccuracies(nextAccs);
+        setCupRoundLogs(nextLogs);
+        setCupBanner(
+          `${params.wonRound ? 'Round Won' : 'Rival Took Round'} (${formatMs(params.splitMs)} vs ${formatMs(params.ghostMs)}) · Next round starting...`
+        );
+        window.setTimeout(() => {
+          setCupBanner(null);
+          setCupRound((r) => r + 1);
+        }, 1800);
+      }
+    },
+    [
+      cupAccuracies,
+      cupOppScore,
+      cupPlayerScore,
+      cupRoundLogs,
+      cupSplits,
+      session,
+      submitCupSeries,
+    ]
+  );
+
+  const handleAdvanceDojoRound = useCallback(
+    (wonRound: boolean, splitMs: number, accPct: number, botMs: number) => {
+      if (session.kind !== 'bot-dojo') return;
+      const nextPS = dojoPlayerScore + (wonRound ? 1 : 0);
+      const nextBS = dojoBotScore + (wonRound ? 0 : 1);
+      const nextSplits = [...dojoSplits, splitMs];
+      const nextAccs = [...dojoAccuracies, accPct];
+      const winsNeeded = Math.ceil(session.seriesFormat / 2);
+
+      if (nextPS >= winsNeeded || nextBS >= winsNeeded) {
+        onDojoComplete({
+          won: nextPS >= winsNeeded,
+          playerScore: nextPS,
+          opponentScore: nextBS,
+          bestSplitMs: Math.min(...nextSplits),
+          avgAccuracyPct:
+            Math.round((nextAccs.reduce((a, b) => a + b, 0) / nextAccs.length) * 10) / 10,
+        });
+      } else {
+        setDojoPlayerScore(nextPS);
+        setDojoBotScore(nextBS);
+        setDojoSplits(nextSplits);
+        setDojoAccuracies(nextAccs);
+        setDojoBanner(
+          `${wonRound ? 'Round Won' : 'Bot Won Round'} (${formatMs(splitMs)} vs ${formatMs(botMs)})`
+        );
+        window.setTimeout(() => {
+          setDojoBanner(null);
+          setDojoRound((r) => r + 1);
+        }, 1800);
+      }
+    },
+    [
+      dojoAccuracies,
+      dojoBotScore,
+      dojoPlayerScore,
+      dojoSplits,
+      onDojoComplete,
+      session,
+    ]
+  );
+
+  const roundKey =
+    session.kind === 'solo'
+      ? session.race.raceId
+      : session.kind === 'live-match'
+        ? `${liveMatch?.matchId ?? session.match.matchId}_r${liveMatch?.currentRound ?? 1}_${liveMatch?.roundSeed ?? ''}`
+        : session.kind === 'cup-match'
+          ? `cup_${session.cupSession.match.matchId}_r${cupRound}`
+          : session.kind === 'twist'
+            ? session.twistSession.raceId
+            : session.kind === 'troll'
+              ? session.trollSession.raceId
+              : session.kind === 'custom-challenge'
+                ? session.customSession.raceId
+                : session.kind === 'friend-ghost'
+                  ? session.raceKey
+                  : `dojo_r${dojoRound}`;
+
+  return (
+    <ArenaRoundRunner
+      key={roundKey}
+      {...props}
+      liveMatch={liveMatch}
+      setLiveMatch={setLiveMatch}
+      dojoRound={dojoRound}
+      dojoPlayerScore={dojoPlayerScore}
+      dojoBotScore={dojoBotScore}
+      dojoBanner={dojoBanner}
+      onAdvanceDojoRound={handleAdvanceDojoRound}
+      cupRound={cupRound}
+      cupPlayerScore={cupPlayerScore}
+      cupOppScore={cupOppScore}
+      cupBanner={cupBanner}
+      onAdvanceCupRound={handleAdvanceCupRound}
+      cupSubmitting={cupSubmitting}
+      cupSubmitError={cupSubmitError}
+      onRetryCupSubmit={() => void cupRetryRef.current?.()}
+    />
   );
 }

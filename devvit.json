@@ -1,0 +1,92 @@
+{
+  "$schema": "https://developers.reddit.com/schema/config-file.v1.json",
+  "name": "atoz-1v1",
+  "permissions": {
+    "redis": true,
+    "realtime": true,
+    "reddit": {
+      "enable": true,
+      "asUser": [
+        "SUBMIT_POST",
+        "SUBMIT_COMMENT"
+      ]
+    }
+  },
+  "post": {
+    "dir": "dist/client",
+    "entrypoints": {
+      "default": {
+        "inline": true,
+        "entry": "splash.html"
+      },
+      "game": {
+        "entry": "game.html"
+      }
+    }
+  },
+  "server": {
+    "dir": "dist/server",
+    "entry": "index.cjs"
+  },
+  "scheduler": {
+    "tasks": {
+      "daily-post": {
+        "endpoint": "/internal/daily-post",
+        "cron": "0 0 * * *"
+      },
+      "cup-lock-groups": {
+        "endpoint": "/internal/cup-advance",
+        "cron": "0 6 * * *"
+      },
+      "cup-close-groups": {
+        "endpoint": "/internal/cup-advance",
+        "cron": "0 12 * * *"
+      },
+      "cup-close-quarters": {
+        "endpoint": "/internal/cup-advance",
+        "cron": "0 16 * * *"
+      },
+      "cup-close-semis": {
+        "endpoint": "/internal/cup-advance",
+        "cron": "0 20 * * *"
+      },
+      "update-pinned-results": {
+        "endpoint": "/internal/update-pinned-results",
+        "cron": "*/5 * * * *"
+      }
+    }
+  },
+  "menu": {
+    "items": [
+      {
+        "label": "AtoZ: create today's post",
+        "description": "Create today's AtoZ Daily custom post (if missing) and open it",
+        "location": "subreddit",
+        "forUserType": "moderator",
+        "endpoint": "/internal/daily-post"
+      },
+      {
+        "label": "AtoZ: review flagged runs",
+        "description": "Inspect and approve or reject flagged sub-2.6s speed runs",
+        "location": "post",
+        "forUserType": "moderator",
+        "postFilter": "currentApp",
+        "endpoint": "/internal/menu/flagged-runs"
+      }
+    ]
+  },
+  "forms": {
+    "approveFlaggedForm": "/internal/form/approve-flagged"
+  },
+  "triggers": {
+    "onAppInstall": "/internal/triggers/on-app-install",
+    "onAppUpgrade": "/internal/triggers/on-app-upgrade"
+  },
+  "scripts": {
+    "dev": "vite build --watch",
+    "build": "node scripts/verify-rule-clips.mjs && node scripts/verify-share-links.mjs && vite build"
+  },
+  "dev": {
+    "subreddit": "atoz_1v1_dev"
+  }
+}

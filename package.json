@@ -1,29 +1,55 @@
 {
-  "name": "atoz-1v1",
   "private": true,
-  "version": "0.1.0",
+  "name": "atoz-1v1",
+  "version": "0.0.0",
+  "license": "BSD-3-Clause",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "tsc --noEmit && vite build",
-    "preview": "vite preview",
+    "build": "node scripts/verify-rule-clips.mjs && node scripts/verify-share-links.mjs && vite build",
+    "verify:clips": "node scripts/verify-rule-clips.mjs",
+    "verify:links": "node scripts/verify-share-links.mjs",
+    "deploy": "npm run test:types && npm run lint && devvit upload",
+    "dev": "devvit playtest",
+    "launch": "npm run deploy && devvit publish",
+    "lint": "eslint src",
+    "login": "devvit login",
+    "prettier": "prettier --write .",
+    "test:types": "tsc --build",
+    "test:unit": "vitest run",
     "test": "vitest run"
   },
+  "engines": {
+    "node": ">=24.0.0"
+  },
   "dependencies": {
-    "framer-motion": "^12.4.7",
-    "lucide-react": "^0.475.0",
-    "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "@devvit/start": "0.15.6",
+    "@devvit/web": "0.15.6",
+    "@hono/node-server": "2.1.6",
+    "devvit": "0.15.6",
+    "flag-icons": "^7.6.0",
+    "framer-motion": "^14.14.0",
+    "hono": "4.13.17",
+    "lucide-react": "^1.84.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
   },
   "devDependencies": {
-    "@tailwindcss/vite": "^4.0.9",
-    "@types/react": "^19.0.10",
-    "@types/react-dom": "^19.0.4",
-    "@vitejs/plugin-react": "^4.3.4",
-    "jsdom": "^26.0.0",
-    "tailwindcss": "^4.0.9",
-    "typescript": "^5.7.3",
-    "vite": "^6.2.0",
-    "vitest": "^3.0.7"
+    "@eslint/js": "10.0.1",
+    "@tailwindcss/vite": "4.3.5",
+    "@types/node": "^24.13.3",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.0",
+    "eslint": "10.14.0",
+    "eslint-plugin-react-hooks": "7.1.1",
+    "eslint-plugin-react-refresh": "0.5.7",
+    "globals": "17.14.0",
+    "jsdom": "^29.1.1",
+    "prettier": "3.9.10",
+    "tailwindcss": "4.3.5",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.72.2",
+    "vite": "8.3.7",
+    "vitest": "^5.1.2"
   }
 }

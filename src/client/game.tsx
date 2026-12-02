@@ -1,0 +1,1635 @@
+import './index.css';
+
+import { StrictMode, useCallback, useEffect, useRef, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import {
+  getShareData,
+  navigateTo,
+  navigateToPost,
+  showLoginPrompt,
+  showToast,
+} from '@devvit/web/client';
+import { isT3 } from '@devvit/shared-types/tid.js';
+import { Loader2, MessageSquareQuote, Play, RefreshCw, SkipForward, Swords } from 'lucide-react';
+import { generateSequence } from '../shared/sequences';
+import { getViewerCupCeremonyOutcome, type CupCeremonyOutcome } from '../shared/cup';
+import { RULE_REGISTRY } from '../shared/rules';
+import { isMobileBrowserOutsideRedditApp } from '../shared/shareLinks';
+import type {
+  BotPreset,
+  CupFinishMatchResponse,
+  CupMatch,
+  CupTournamentView,
+  CustomChallengeView,
+  FriendRoom,
+  FriendTauntConfig,
+  GhostRun,
+  InitPayload,
+  KeyLogEntry,
+  MatchState,
+  PlayerProfile,
+  QueueType,
+  RaceStartResponse,
+  SequenceMode,
+  SeriesFormat,
+  SoloFinishResponse,
+  TrollFinishResponse,
+  TrollStartResponse,
+  TwistFinishResponse,
+  TwistStartResponse,
+} from '../shared/types';
+import { AmbientAlphabetBg } from './components/AmbientAlphabetBg';
+import { BoardsView } from './components/BoardsView';
+import { CountryPickerModal } from './components/CountryPickerModal';
+import { type CreateCustomChallengeSubmitParams } from './components/CreateCustomChallengeModal';
+import { CupCeremonyModal } from './components/CupCeremonyModal';
+import { CustomChallengeViewPanel } from './components/CustomChallengeView';
+import { MyChallengesView } from './components/MyChallengesView';
+import { OpenInRedditAppCard } from './components/OpenInRedditAppCard';
+import { FriendDuelModal, QueueOverlay } from './components/QueueAndFriendModal';
+import { SettingsModal } from './components/SettingsModal';
+import { TopAudioControls } from './components/TopAudioControls';
+import { apiClient, syncServerClock } from './engine/apiClient';
+import { soundEngine, type ActiveVoiceCaption } from './engine/soundEngine';
+import { useUiPrefs } from './hooks/useUiPrefs';
+import {
+  ArenaView,
+  type ArenaSession,
+  type CustomChallengeFinishPayload,
+  type CustomChallengeStartPayload,
+} from './views/ArenaView';
+import { HomeView, type ShellNavTab } from './views/HomeView';
+import { ResultView, type AnyResultPayload } from './views/ResultView';
+
+type ScreenState =
+  | { kind: 'home' }
+  | { kind: 'arena'; session: ArenaSession }
+  | { kind: 'result'; payload: AnyResultPayload }
+  | { kind: 'custom-challenge'; view: CustomChallengeView }
+  | { kind: 'my-challenges' };
+
+type LaunchIntent = {
+  tab?: 'today' | '1v1' | 'cup';
+  autoStartSolo?: boolean;
+  startTwist?: boolean;
+  cupAction?: 'join' | 'watch-final';
+  inviteRoomCode?: string;
+  customChallengeId?: string;
+};
+
+type OfflineFriendOffer = {
+  code?: string | undefined;
+  friendUserId?: string | undefined;
+  friendName: string;
+  friendSnoovatarUrl?: string | null | undefined;
+  sequenceMode: SequenceMode;
+};
+
+function readInitialUrlAndShareTokens(): {
+  roomCode: string | undefined;
+  challengeId: string | undefined;
+} {
+  let roomCode: string | undefined;
+  let challengeId: string | undefined;
+  try {
+    const share = getShareData()?.trim() ?? '';
+    if (share.startsWith('challenge:')) {
+      challengeId = share.slice('challenge:'.length).trim() || undefined;
+    } else if (share.length === 5 && /^[A-Z0-9]{5}$/i.test(share)) {
+      roomCode = share.toUpperCase();
+    }
+  } catch {
+    // ignore
+  }
+  try {
+    if (typeof window !== 'undefined' && window.location?.search) {
+      const sp = new URLSearchParams(window.location.search);
+      const qRoom = sp.get('room')?.trim().toUpperCase();
+      if (!roomCode && qRoom && qRoom.length === 5) roomCode = qRoom;
+      const qChal = sp.get('challenge')?.trim();
+      if (!challengeId && qChal) challengeId = qChal;
+    }
+  } catch {
+    // ignore
+  }
+  return { roomCode, challengeId };
+}
+
+function consumeLaunchIntent(): LaunchIntent | null {
+  try {
+    const raw = window.localStorage.getItem('atoz:ui:launchIntent');
+    if (!raw) return null;
+    window.localStorage.removeItem('atoz:ui:launchIntent');
+    return JSON.parse(raw) as LaunchIntent;
+  } catch {
+    return null;
+  }
+}
+
+function createGuestProfile(): PlayerProfile {
+  return {
+    userId: 'guest',
+    username: 'Player',
+    snoovatarUrl: null,
+    countryCode: 'US',
+    countryUpdatedAt: 0,
+    countryChosen: false,
+    rating: 1000,
+    rankedWins: 0,
+    rankedLosses: 0,
+    rankedWinStreak: 0,
+    lastRankedAt: 0,
+    sprintPbMs: null,
+    pbOffsetsMs: null,
+    recentTimes: [],
+    streak: 0,
+    bestStreak: 0,
+    lastStreakDay: null,
+    letterStats: {},
+    createdAt: 0,
+  };
+}
+
+export function App() {
+  const {
+    theme,
+    toggleTheme,
+    audioProfile,
+    setAudioProfile,
+    settings,
+    updateSetting,
+    toggleMusic,
+    firstRaceHintSeen,
+    dismissFirstRaceHint,
+  } = useUiPrefs();
+
+  const toggleSound = useCallback(() => {
+    updateSetting('masterMuted', !settings.masterMuted);
+  }, [settings.masterMuted, updateSetting]);
+
+  const [initialLaunchIntent] = useState<LaunchIntent | null>(() => consumeLaunchIntent());
+  const [homeTab, setHomeTab] = useState<ShellNavTab>(() =>
+    initialLaunchIntent?.tab === '1v1'
+      ? '1v1'
+      : initialLaunchIntent?.tab === 'cup'
+        ? 'cup'
+        : 'today'
+  );
+  const [init, setInit] = useState<InitPayload | null>(null);
+  const [cup, setCup] = useState<CupTournamentView | null>(null);
+  const [cupLoading, setCupLoading] = useState(false);
+  const [cupJoining, setCupJoining] = useState(false);
+  const [cupStartingMatch, setCupStartingMatch] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [screen, setScreen] = useState<ScreenState>({ kind: 'home' });
+
+  useEffect(() => {
+    if (screen.kind === 'home') {
+      soundEngine.cancelResultSequence();
+      soundEngine.setLobbyMusicWanted(true, 450);
+    }
+  }, [screen.kind]);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [countryPickerOpen, setCountryPickerOpen] = useState(false);
+  const [pendingRankedQueue, setPendingRankedQueue] = useState(false);
+  const [activeQueue, setActiveQueue] = useState<QueueType | null>(null);
+  const [voiceCaption, setVoiceCaption] = useState<ActiveVoiceCaption | null>(null);
+  const [initialUrlTokens] = useState(() => readInitialUrlAndShareTokens());
+  const [friendOpen, setFriendOpen] = useState(false);
+  const [refreshingBoards, setRefreshingBoards] = useState(false);
+  const [lastDojo, setLastDojo] = useState<{
+    bot: BotPreset;
+    sequenceMode: SequenceMode;
+    seriesFormat: SeriesFormat;
+  } | null>(null);
+  const [sharedRoomCode, setSharedRoomCode] = useState<string | undefined>(
+    initialLaunchIntent?.inviteRoomCode ?? initialUrlTokens.roomCode
+  );
+  const [customQuota, setCustomQuota] = useState(3);
+  const [customCreating, setCustomCreating] = useState(false);
+  const [customCreateError, setCustomCreateError] = useState<string | null>(null);
+  const [joiningCodeLoading, setJoiningCodeLoading] = useState(false);
+  const [challengeBackTarget, setChallengeBackTarget] = useState<'home' | 'my-challenges'>('home');
+  const [hubRefreshSeq, setHubRefreshSeq] = useState(0);
+  const [offlineFriendOffer, setOfflineFriendOffer] = useState<OfflineFriendOffer | null>(null);
+  const [ghostLoading, setGhostLoading] = useState(false);
+  const [resultSeq, setResultSeq] = useState(0);
+  const [cupCeremony, setCupCeremony] = useState<{
+    dayKey: string;
+    outcome: CupCeremonyOutcome;
+  } | null>(null);
+
+  const autoLaunchRanRef = useRef(false);
+  const welcomeTriggeredRef = useRef(false);
+  const [localSeenExplainers, setLocalSeenExplainers] = useState<Partial<Record<string, boolean>>>(
+    {}
+  );
+
+  const markWelcomeSeenEverywhere = useCallback(() => {
+    try {
+      window.localStorage.setItem('atoz:voice:welcomeSeen', '1');
+    } catch {
+      // ignore storage errors
+    }
+    setInit((prev) =>
+      prev?.voiceState
+        ? { ...prev, voiceState: { ...prev.voiceState, welcomeSeen: true } }
+        : prev
+    );
+    void apiClient.markVoiceWelcomeSeen().catch(() => undefined);
+  }, []);
+
+  const handleMarkExplainerSeen = useCallback(
+    (ruleId: string) => {
+      const dayKey = init?.postDayKey;
+      setLocalSeenExplainers((prev) => ({ ...prev, [ruleId]: true }));
+      if (dayKey) {
+        try {
+          window.localStorage.setItem(`atoz:voice:explainer:${dayKey}:${ruleId}`, '1');
+        } catch {
+          // ignore storage errors
+        }
+        void apiClient.markVoiceExplainerSeen(dayKey, ruleId).catch(() => undefined);
+      }
+      setInit((prev) =>
+        prev?.voiceState
+          ? {
+              ...prev,
+              voiceState: {
+                ...prev.voiceState,
+                seenExplainersToday: {
+                  ...prev.voiceState.seenExplainersToday,
+                  [ruleId]: true,
+                },
+              },
+            }
+          : prev
+      );
+    },
+    [init?.postDayKey]
+  );
+
+  // Preload & decode ALL audio upfront on first mount so races never lazy-load
+  useEffect(() => {
+    void soundEngine.preloadAllAudioReady();
+  }, []);
+
+  // Trigger Cup Winner / Podium Ceremony once per finished Cup day on first open
+  useEffect(() => {
+    if (!cup || !init?.profile || screen.kind !== 'home') return;
+    const outcome = getViewerCupCeremonyOutcome(cup, init.profile.userId);
+    if (!outcome) return;
+    const key = `atoz:cup:ceremonySeen:${cup.dayKey}:${init.profile.userId}`;
+    try {
+      if (window.localStorage.getItem(key) === '1') return;
+      window.localStorage.setItem(key, '1');
+    } catch {
+      // ignore storage errors
+    }
+    const rafId = requestAnimationFrame(() => {
+      setCupCeremony({ dayKey: cup.dayKey, outcome });
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [cup, init?.profile, screen.kind]);
+
+  // Sync active daily announcer whenever init loads or changes day
+  useEffect(() => {
+    if (!init) return;
+    if (init.voiceState?.announcerId) {
+      soundEngine.setActiveAnnouncer(init.voiceState.announcerId);
+    } else {
+      soundEngine.setActiveDayKey(init.postDayKey);
+    }
+  }, [init]);
+
+  // First-ever visit: play the 10-second welcome explaining AtoZ once ever on first gesture
+  useEffect(() => {
+    if (!init || screen.kind !== 'home' || welcomeTriggeredRef.current) return;
+    const seenInServer = Boolean(init.voiceState?.welcomeSeen);
+    let seenLocal: boolean;
+    try {
+      seenLocal = window.localStorage.getItem('atoz:voice:welcomeSeen') === '1';
+    } catch {
+      seenLocal = false;
+    }
+    if (seenInServer || seenLocal) {
+      welcomeTriggeredRef.current = true;
+      return;
+    }
+
+    const triggerOnce = () => {
+      if (welcomeTriggeredRef.current) return;
+      welcomeTriggeredRef.current = true;
+      soundEngine.unlockFromGesture();
+      markWelcomeSeenEverywhere();
+      void soundEngine.playVoiceLine('welcome_first_visit', { skippable: true });
+    };
+
+    window.addEventListener('pointerdown', triggerOnce, { capture: true, once: true, passive: true });
+    window.addEventListener('keydown', triggerOnce, { capture: true, once: true });
+    return () => {
+      window.removeEventListener('pointerdown', triggerOnce, { capture: true });
+      window.removeEventListener('keydown', triggerOnce, { capture: true });
+    };
+  }, [init, markWelcomeSeenEverywhere, screen.kind]);
+
+  const refreshCup = useCallback(async (dayKey?: string) => {
+    setCupLoading(true);
+    try {
+      const view = await apiClient.getCupState(dayKey);
+      setCup(view);
+      return view;
+    } catch {
+      return null;
+    } finally {
+      setCupLoading(false);
+    }
+  }, []);
+
+  const refreshInit = useCallback(async () => {
+    try {
+      await syncServerClock();
+      const data = await apiClient.getInit();
+      setLoadError(null);
+      setInit(data);
+      void refreshCup(data.postDayKey);
+      return data;
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Unable to connect to game server.');
+      return null;
+    } finally {
+      setLoading(false);
+    }
+  }, [refreshCup]);
+
+  const handleRequireLogin = useCallback(() => {
+    try {
+      showLoginPrompt();
+    } catch {
+      showToast('Please log in to Reddit to play!');
+    }
+  }, []);
+
+  useEffect(() => {
+    const unlock = () => soundEngine.unlockFromGesture();
+    window.addEventListener('pointerdown', unlock, { capture: true, once: true, passive: true });
+    window.addEventListener('keydown', unlock, { capture: true, once: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlock, { capture: true });
+      window.removeEventListener('keydown', unlock, { capture: true });
+    };
+  }, []);
+
+  useEffect(() => {
+    return soundEngine.subscribeCaptions(setVoiceCaption);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void syncServerClock()
+      .then(() => apiClient.getInit())
+      .then((data) => {
+        if (!active) return;
+        setLoadError(null);
+        setInit(data);
+        void refreshCup(data.postDayKey).then((cupView) => {
+          if (
+            active &&
+            initialLaunchIntent?.cupAction === 'join' &&
+            data.profile &&
+            cupView?.canJoin &&
+            !cupView.joined &&
+            !autoLaunchRanRef.current
+          ) {
+            autoLaunchRanRef.current = true;
+            void apiClient.joinCup(data.postDayKey).then((joinedView) => {
+              if (active) {
+                setCup(joinedView);
+                showToast({ appearance: 'success', text: "Joined today's Daily Cup!" });
+              }
+            }).catch(() => undefined);
+          }
+        });
+
+        // 1. Direct Custom Challenge link / post landing
+        const targetChallengeId =
+          data.customChallenge?.challenge.id ??
+          initialLaunchIntent?.customChallengeId ??
+          initialUrlTokens.challengeId;
+        if (targetChallengeId && !autoLaunchRanRef.current) {
+          autoLaunchRanRef.current = true;
+          if (data.customChallenge) {
+            setScreen({ kind: 'custom-challenge', view: data.customChallenge });
+          } else {
+            void apiClient
+              .getCustomChallenge(targetChallengeId)
+              .then((res) => {
+                if (active) setScreen({ kind: 'custom-challenge', view: res.view });
+              })
+              .catch(() => {
+                showToast('Custom challenge not found or expired.');
+              });
+          }
+          return;
+        }
+
+        // 2. Direct 1v1 Invite Link landing -> open straight into match lobby (no menus)
+        const inviteCode =
+          initialLaunchIntent?.inviteRoomCode ??
+          data.inviteRoomCode ??
+          initialUrlTokens.roomCode;
+        if (inviteCode && !autoLaunchRanRef.current) {
+          autoLaunchRanRef.current = true;
+          if (!data.profile) {
+            setSharedRoomCode(inviteCode);
+            handleRequireLogin();
+            return;
+          }
+          const viewerProf = data.profile;
+          void apiClient
+            .getRoomStatus(inviteCode)
+            .then(async (statusRes) => {
+              if (!active) return;
+              if (
+                statusRes.match &&
+                statusRes.match.playerIds.includes(viewerProf.userId) &&
+                statusRes.match.status !== 'cancelled' &&
+                statusRes.match.status !== 'finished'
+              ) {
+                setScreen({
+                  kind: 'arena',
+                  session: { kind: 'live-match', match: statusRes.match, viewer: viewerProf },
+                });
+                return;
+              }
+              if (
+                statusRes.room &&
+                statusRes.room.host.userId !== viewerProf.userId &&
+                !statusRes.room.matchId
+              ) {
+                try {
+                  const joined = await apiClient.joinRoom(inviteCode);
+                  if (!active) return;
+                  setScreen({
+                    kind: 'arena',
+                    session: { kind: 'live-match', match: joined.match, viewer: viewerProf },
+                  });
+                  return;
+                } catch {
+                  // Fall through to ghost offer if join raced or host closed
+                }
+              }
+              if (statusRes.room && statusRes.room.host.userId === viewerProf.userId && !statusRes.room.matchId) {
+                setSharedRoomCode(inviteCode);
+                setFriendOpen(true);
+                return;
+              }
+              setOfflineFriendOffer({
+                code: inviteCode,
+                friendUserId: statusRes.room?.host.userId,
+                friendName: statusRes.room?.host.username ?? 'Friend',
+                friendSnoovatarUrl: statusRes.room?.host.snoovatarUrl ?? null,
+                sequenceMode: statusRes.room?.sequenceMode ?? 'classic',
+              });
+            })
+            .catch(() => {
+              if (active) {
+                setOfflineFriendOffer({
+                  code: inviteCode,
+                  friendName: 'Friend',
+                  sequenceMode: 'classic',
+                });
+              }
+            });
+          return;
+        }
+
+        if (
+          initialLaunchIntent?.autoStartSolo &&
+          !data.isPastDayPost &&
+          !autoLaunchRanRef.current
+        ) {
+          autoLaunchRanRef.current = true;
+          if (data.profile) {
+            void apiClient
+              .startRace({ mode: 'solo-daily' })
+              .then((race) => {
+                if (!active) return;
+                setScreen({
+                  kind: 'arena',
+                  session: { kind: 'solo', race, viewer: data.profile ?? null },
+                });
+              })
+              .catch((err) => {
+                showToast(err instanceof Error ? err.message : 'Unable to start race');
+              });
+          } else {
+            handleRequireLogin();
+          }
+        } else if (
+          initialLaunchIntent?.startTwist &&
+          !data.isPastDayPost &&
+          !autoLaunchRanRef.current
+        ) {
+          autoLaunchRanRef.current = true;
+          if (data.profile) {
+            void apiClient
+              .startTwist(data.postDayKey)
+              .then((twistSession) => {
+                if (!active) return;
+                setScreen({
+                  kind: 'arena',
+                  session: { kind: 'twist', twistSession, viewer: data.profile ?? null },
+                });
+              })
+              .catch((err) => {
+                showToast(err instanceof Error ? err.message : 'Unable to start Twist');
+              });
+          } else {
+            handleRequireLogin();
+          }
+        }
+      })
+      .catch((err) => {
+        if (!active) return;
+        setLoadError(err instanceof Error ? err.message : 'Unable to connect to game server.');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [
+    handleRequireLogin,
+    initialLaunchIntent?.autoStartSolo,
+    initialLaunchIntent?.cupAction,
+    initialLaunchIntent?.customChallengeId,
+    initialLaunchIntent?.inviteRoomCode,
+    initialLaunchIntent?.startTwist,
+    initialUrlTokens.challengeId,
+    initialUrlTokens.roomCode,
+    refreshCup,
+  ]);
+
+  useEffect(() => {
+    const onFocus = () => {
+      if (screen.kind !== 'arena') {
+        void refreshInit();
+      }
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [refreshInit, screen.kind]);
+
+  const launchSoloRace = useCallback(
+    async (mode: 'solo-daily' | 'sprint') => {
+      try {
+        await syncServerClock();
+        const race = await apiClient.startRace({ mode });
+        setScreen({
+          kind: 'arena',
+          session: { kind: 'solo', race, viewer: init?.profile ?? null },
+        });
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Unable to start race');
+      }
+    },
+    [init]
+  );
+
+  const launchTwistRace = useCallback(async () => {
+    try {
+      await syncServerClock();
+      const twistSession = await apiClient.startTwist(init?.postDayKey);
+      setScreen({
+        kind: 'arena',
+        session: { kind: 'twist', twistSession, viewer: init?.profile ?? null },
+      });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to start Daily Twist');
+    }
+  }, [init]);
+
+  const handleTwistComplete = useCallback(
+    (data: TwistFinishResponse, twistSession: TwistStartResponse, keyLog: KeyLogEntry[]) => {
+      setResultSeq((s) => s + 1);
+      setScreen({
+        kind: 'result',
+        payload: {
+          kind: 'twist',
+          data,
+          twistSession,
+          dayKey: twistSession.dayKey,
+          postNumber: twistSession.postNumber ?? init?.postNumber ?? 1,
+          subredditName: init?.subredditName ?? null,
+          sequence: twistSession.sequence,
+          keyLog,
+          viewer: data.profile ?? init?.profile ?? null,
+        },
+      });
+      void refreshInit();
+    },
+    [init?.postNumber, init?.profile, init?.subredditName, refreshInit]
+  );
+
+  const launchTrollRace = useCallback(async () => {
+    try {
+      await syncServerClock();
+      const trollSession = await apiClient.startTroll(init?.postDayKey);
+      setScreen({
+        kind: 'arena',
+        session: { kind: 'troll', trollSession, viewer: init?.profile ?? null },
+      });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to start Daily Troll');
+    }
+  }, [init]);
+
+  const handleTrollComplete = useCallback(
+    (data: TrollFinishResponse, trollSession: TrollStartResponse, keyLog: KeyLogEntry[]) => {
+      setResultSeq((s) => s + 1);
+      setScreen({
+        kind: 'result',
+        payload: {
+          kind: 'troll',
+          data,
+          trollSession,
+          dayKey: trollSession.dayKey,
+          postNumber: trollSession.postNumber ?? init?.postNumber ?? 1,
+          subredditName: init?.subredditName ?? null,
+          sequence: trollSession.sequence,
+          keyLog,
+          viewer: data.profile ?? init?.profile ?? null,
+        },
+      });
+      void refreshInit();
+    },
+    [init?.postNumber, init?.profile, init?.subredditName, refreshInit]
+  );
+
+  const launchCustomChallengeRun = useCallback(
+    async (challengeId: string, isHostSetup: boolean) => {
+      if (!init?.profile) {
+        handleRequireLogin();
+        return;
+      }
+      try {
+        await syncServerClock();
+        const customSession = await apiClient.startCustomChallenge(challengeId, isHostSetup);
+        setScreen({
+          kind: 'arena',
+          session: {
+            kind: 'custom-challenge',
+            customSession,
+            viewer: init.profile,
+          },
+        });
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Unable to start challenge');
+      }
+    },
+    [handleRequireLogin, init]
+  );
+
+  const handleCustomComplete = useCallback(
+    (
+      data: CustomChallengeFinishPayload,
+      customSession: CustomChallengeStartPayload,
+      _keyLog: KeyLogEntry[]
+    ) => {
+      if (data.isHostSetup && data.passed) {
+        setCustomQuota(data.view.remainingDailyQuota);
+        setHubRefreshSeq((n) => n + 1);
+        showToast({
+          appearance: 'success',
+          text: 'Challenge live! Copy Link, Share, or manage it in Active.',
+        });
+        setScreen({ kind: 'my-challenges' });
+        return;
+      }
+      setResultSeq((s) => s + 1);
+      setScreen({
+        kind: 'result',
+        payload: {
+          kind: 'custom-challenge',
+          data,
+          customSession,
+        },
+      });
+    },
+    []
+  );
+
+  const openChallengesHub = useCallback(() => {
+    setCustomCreateError(null);
+    setScreen({ kind: 'my-challenges' });
+    if (init?.profile) {
+      void apiClient
+        .getCustomQuota()
+        .then((res) => setCustomQuota(res.remainingDailyQuota))
+        .catch(() => undefined);
+    }
+  }, [init?.profile]);
+
+  const handleJoinChallengeByCode = useCallback(async (code: string) => {
+    setJoiningCodeLoading(true);
+    try {
+      const res = await apiClient.getCustomChallengeByCode(code);
+      setChallengeBackTarget('my-challenges');
+      setScreen({ kind: 'custom-challenge', view: res.view });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'No challenge found for that code.');
+    } finally {
+      setJoiningCodeLoading(false);
+    }
+  }, []);
+
+  const handleOpenChallengeFromMyList = useCallback(async (challengeId: string) => {
+    try {
+      const res = await apiClient.getCustomChallenge(challengeId);
+      setChallengeBackTarget('my-challenges');
+      setScreen({ kind: 'custom-challenge', view: res.view });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to open challenge.');
+    }
+  }, []);
+
+  const handleCreateCustomChallenge = useCallback(
+    async (params: CreateCustomChallengeSubmitParams): Promise<boolean> => {
+      setCustomCreating(true);
+      setCustomCreateError(null);
+      try {
+        const res = await apiClient.createCustomChallenge(params);
+        setCustomQuota(res.view.remainingDailyQuota);
+        if (res.view.challenge.status === 'awaiting-host') {
+          await launchCustomChallengeRun(res.challengeId, true);
+          return false;
+        }
+        setHubRefreshSeq((n) => n + 1);
+        setScreen({ kind: 'my-challenges' });
+        showToast({
+          appearance: 'success',
+          text:
+            res.view.challenge.mode === 'live'
+              ? 'Live Challenge created! Copy Link or Share from Active.'
+              : 'Challenge created using your personal best ghost!',
+        });
+        return true;
+      } catch (err) {
+        setCustomCreateError(err instanceof Error ? err.message : 'Unable to create challenge.');
+        return false;
+      } finally {
+        setCustomCreating(false);
+      }
+    },
+    [launchCustomChallengeRun]
+  );
+
+  const startFriendGhostRace = useCallback(
+    async (offer: OfflineFriendOffer, mode: 'race' | 'record') => {
+      if (!init?.profile) {
+        handleRequireLogin();
+        return;
+      }
+      setGhostLoading(true);
+      try {
+        let friendGhost: GhostRun | null = null;
+        let friendTaunts: FriendTauntConfig | undefined;
+        if (mode === 'race') {
+          const res = await apiClient.getRoomGhostMatch({
+            code: offer.code,
+            opponentUserId: offer.friendUserId,
+            opponentUsername: offer.friendName,
+            opponentSnoovatarUrl: offer.friendSnoovatarUrl,
+            sequenceMode: offer.sequenceMode,
+          });
+          friendGhost = res.ghost;
+          friendTaunts = res.taunts;
+        }
+        const seq = generateSequence(offer.sequenceMode);
+        setOfflineFriendOffer(null);
+        setFriendOpen(false);
+        setScreen({
+          kind: 'arena',
+          session: {
+            kind: 'friend-ghost',
+            raceKey: `fg_${Date.now()}`,
+            code: offer.code ?? 'GHOST',
+            friendName: offer.friendName,
+            friendGhost,
+            mode,
+            sequenceMode: offer.sequenceMode,
+            sequence: seq,
+            viewer: init.profile,
+            taunts: friendTaunts,
+          },
+        });
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Unable to launch friend ghost');
+      } finally {
+        setGhostLoading(false);
+      }
+    },
+    [handleRequireLogin, init]
+  );
+
+  const handleFriendGhostComplete = useCallback(
+    (summary: {
+      code: string;
+      mode: 'race' | 'record';
+      friendName: string;
+      friendGhost: GhostRun | null;
+      timeMs: number | null;
+      won: boolean | null;
+      accuracyPct: number;
+      completed: boolean;
+      taunts?: FriendTauntConfig | undefined;
+    }) => {
+      setResultSeq((s) => s + 1);
+      setScreen({
+        kind: 'result',
+        payload: {
+          kind: 'friend-ghost',
+          ...summary,
+        },
+      });
+    },
+    []
+  );
+
+  const handleSoloComplete = useCallback(
+    (data: SoloFinishResponse, race: RaceStartResponse, keyLog: KeyLogEntry[]) => {
+      setResultSeq((s) => s + 1);
+      setScreen({
+        kind: 'result',
+        payload: {
+          kind: 'solo',
+          mode: race.mode,
+          challengeName: race.challengeName,
+          data,
+          dayKey: race.dayKey,
+          postNumber: race.postNumber ?? init?.postNumber ?? 1,
+          subredditName: init?.subredditName ?? null,
+          sequence: race.sequence,
+          keyLog,
+          viewer: data.profile ?? init?.profile ?? null,
+        },
+      });
+      void refreshInit();
+    },
+    [init?.postNumber, init?.profile, init?.subredditName, refreshInit]
+  );
+
+  const handleLiveMatchFound = useCallback(
+    async (match: MatchState) => {
+      setActiveQueue(null);
+      setFriendOpen(false);
+      setSharedRoomCode(undefined);
+      await syncServerClock();
+      const existingProfile = init?.profile ?? null;
+      if (!existingProfile) {
+        const refreshed = await refreshInit();
+        if (!refreshed?.profile) return;
+        setScreen({
+          kind: 'arena',
+          session: { kind: 'live-match', match, viewer: refreshed.profile },
+        });
+        return;
+      }
+      setScreen({
+        kind: 'arena',
+        session: { kind: 'live-match', match, viewer: existingProfile },
+      });
+    },
+    [init, refreshInit]
+  );
+
+  const handleLiveMatchComplete = useCallback(
+    (
+      finalMatch: MatchState,
+      reason?: 'cancelled' | 'finished',
+      lastRoundKeyLog?: KeyLogEntry[],
+      lastRoundSequence?: string[]
+    ) => {
+      if (reason === 'cancelled' || finalMatch.status === 'cancelled') {
+        setScreen({ kind: 'home' });
+        setHomeTab('1v1');
+        if (finalMatch.mode === 'friend') {
+          const viewerId = init?.profile?.userId;
+          const opp = finalMatch.players.find((p) => p.userId !== viewerId) ?? finalMatch.players[1];
+          setOfflineFriendOffer({
+            friendUserId: opp?.userId,
+            friendName: opp?.username ?? 'Friend',
+            friendSnoovatarUrl: opp?.snoovatarUrl ?? null,
+            sequenceMode: finalMatch.sequenceMode,
+          });
+          return;
+        }
+        showToast({ appearance: 'neutral', text: "Opponent didn't show up" });
+        if (finalMatch.queueOrigin === 'ranked' || finalMatch.queueOrigin === 'duel-daily') {
+          setActiveQueue(finalMatch.queueOrigin);
+        }
+        return;
+      }
+
+      const viewerId = init?.profile?.userId ?? finalMatch.playerIds[0];
+      const streakAfter = finalMatch.streakUpdate?.streak ?? init?.profile?.streak ?? 0;
+      setResultSeq((s) => s + 1);
+      setScreen({
+        kind: 'result',
+        payload: {
+          kind: 'match',
+          match: finalMatch,
+          viewerUserId: viewerId,
+          streakAfter,
+          postNumber: finalMatch.postNumber ?? init?.postNumber ?? 1,
+          subredditName: init?.subredditName ?? null,
+          lastRoundSequence,
+          lastRoundKeyLog,
+        },
+      });
+      void refreshInit();
+    },
+    [init?.postNumber, init?.profile?.streak, init?.profile?.userId, init?.subredditName, refreshInit]
+  );
+
+  const handleStartRanked = useCallback(() => {
+    if (!init?.profile) {
+      handleRequireLogin();
+      return;
+    }
+    if (!init.profile.countryChosen) {
+      setPendingRankedQueue(true);
+      setCountryPickerOpen(true);
+      return;
+    }
+    setActiveQueue('ranked');
+  }, [handleRequireLogin, init]);
+
+  const handleStartBotDojo = useCallback(
+    (bot: BotPreset, sequenceMode: SequenceMode, seriesFormat: SeriesFormat) => {
+      setLastDojo({ bot, sequenceMode, seriesFormat });
+      const fallbackViewer = init?.profile ?? createGuestProfile();
+      setScreen({
+        kind: 'arena',
+        session: {
+          kind: 'bot-dojo',
+          bot,
+          sequenceMode,
+          seriesFormat,
+          viewer: fallbackViewer,
+        },
+      });
+    },
+    [init?.profile]
+  );
+
+  const handleJoinCup = useCallback(async () => {
+    if (!init?.profile) {
+      handleRequireLogin();
+      return;
+    }
+    setCupJoining(true);
+    try {
+      const view = await apiClient.joinCup(init.postDayKey);
+      setCup(view);
+      showToast({ appearance: 'success', text: "Joined today's Daily Cup!" });
+      void refreshInit();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to join Daily Cup.');
+    } finally {
+      setCupJoining(false);
+    }
+  }, [handleRequireLogin, init, refreshInit]);
+
+  const handlePlayCupMatch = useCallback(
+    async (match: CupMatch) => {
+      if (!init?.profile) {
+        handleRequireLogin();
+        return;
+      }
+      setCupStartingMatch(true);
+      try {
+        await syncServerClock();
+        const cupSession = await apiClient.startCupMatch(match.matchId, init.postDayKey);
+        setScreen({
+          kind: 'arena',
+          session: { kind: 'cup-match', cupSession, viewer: init.profile },
+        });
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Unable to start Cup match.');
+      } finally {
+        setCupStartingMatch(false);
+      }
+    },
+    [handleRequireLogin, init]
+  );
+
+  const handleCupComplete = useCallback(
+    (
+      res: CupFinishMatchResponse,
+      summary: {
+        bestSplitMs: number;
+        avgAccuracyPct: number;
+        lastRoundSequence: string[];
+        lastRoundKeyLog: KeyLogEntry[];
+      }
+    ) => {
+      setCup(res.cup);
+      setResultSeq((s) => s + 1);
+      setScreen({
+        kind: 'result',
+        payload: {
+          kind: 'cup',
+          response: res,
+          viewer: init?.profile ?? createGuestProfile(),
+          postNumber: init?.postNumber ?? 1,
+          subredditName: init?.subredditName ?? null,
+          bestSplitMs: summary.bestSplitMs,
+          avgAccuracyPct: summary.avgAccuracyPct,
+          lastRoundSequence: summary.lastRoundSequence,
+          lastRoundKeyLog: summary.lastRoundKeyLog,
+        },
+      });
+      void refreshInit();
+    },
+    [init?.postNumber, init?.profile, init?.subredditName, refreshInit]
+  );
+
+  const handleRefreshBoards = useCallback(async () => {
+    if (!init) return;
+    setRefreshingBoards(true);
+    try {
+      const freshBoards = await apiClient.getBoards(init.postDayKey);
+      setInit((prev) => (prev ? { ...prev, boards: freshBoards } : prev));
+    } catch {
+      showToast('Failed to refresh boards.');
+    } finally {
+      setRefreshingBoards(false);
+    }
+  }, [init]);
+
+  const handlePlayTodayNavigation = useCallback(() => {
+    if (!init) return;
+    if (init.todayPostId) {
+      const t3Id = init.todayPostId.startsWith('t3_') ? init.todayPostId : `t3_${init.todayPostId}`;
+      if (isT3(t3Id)) {
+        try {
+          navigateToPost(t3Id, { presentation: 'expanded' });
+          return;
+        } catch {
+          // fallback to URL navigation below
+        }
+      }
+    }
+    if (init.todayPostUrl) {
+      navigateTo(init.todayPostUrl);
+      return;
+    }
+    showToast("Today's daily post hasn't been posted yet — check the subreddit feed!");
+  }, [init]);
+
+  if (loading && !init) {
+    return (
+      <div className="dot-matrix flex min-h-dvh flex-col items-center justify-center gap-3 bg-[var(--color-bg)] text-ink">
+        <Loader2 className="h-7 w-7 animate-spin text-accent" />
+        <p className="text-xs font-bold uppercase tracking-wider text-ink-3">Loading AtoZ 1v1...</p>
+      </div>
+    );
+  }
+
+  if (loadError && !init) {
+    const mobileBrowserOutsideApp = isMobileBrowserOutsideRedditApp();
+    return (
+      <div className="dot-matrix flex min-h-dvh flex-col items-center justify-center gap-3 bg-[var(--color-bg)] p-4 text-center text-ink">
+        {mobileBrowserOutsideApp ? (
+          <div className="w-full max-w-md space-y-3">
+            <OpenInRedditAppCard
+              postUrl="https://www.reddit.com/r/atoz_1v1_dev/"
+              subtitle={loadError}
+            />
+            <button type="button" onClick={() => void refreshInit()} className="btn btn-secondary btn-sm">
+              <RefreshCw className="h-3.5 w-3.5" />
+              Retry here
+            </button>
+          </div>
+        ) : (
+          <>
+            <p className="text-sm font-bold text-danger">{loadError}</p>
+            <button type="button" onClick={() => void refreshInit()} className="btn btn-primary">
+              <RefreshCw className="h-4 w-4" />
+              Retry
+            </button>
+          </>
+        )}
+      </div>
+    );
+  }
+
+  if (!init) return null;
+
+  if (init.isPastDayPost) {
+    return (
+      <div className="dot-matrix min-h-dvh overflow-x-hidden bg-[var(--color-bg)] text-ink">
+        <AmbientAlphabetBg theme={theme} hidden={!settings.showAmbientBg} />
+        <div className="relative z-10">
+          <div className="flex items-center justify-end px-3 pt-2 sm:px-6">
+            <TopAudioControls
+              musicEnabled={settings.musicEnabled}
+              onToggleMusic={toggleMusic}
+              soundMuted={settings.masterMuted}
+              onToggleSound={toggleSound}
+              compact
+            />
+          </div>
+          <BoardsView
+            boards={init.boards}
+            cupSummary={init.cupSummary}
+            dayKey={init.postDayKey}
+            profile={init.profile}
+            rankedStanding={init.rankedStanding}
+            initialTab="daily"
+            archiveDateLabel={init.postDaily.formattedDate}
+            onPlayToday={handlePlayTodayNavigation}
+            onRefresh={() => void handleRefreshBoards()}
+            refreshing={refreshingBoards}
+          />
+          {init.todayPostUrl && (
+            <div className="mx-auto max-w-3xl px-4 pb-6 text-center text-xs text-ink-3">
+              Today&apos;s post link:{' '}
+              <button
+                type="button"
+                onClick={handlePlayTodayNavigation}
+                className="cursor-pointer font-semibold text-accent underline"
+              >
+                {init.todayPostUrl}
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  const mergedSeenExplainers: Record<string, boolean> = (() => {
+    const dayKey = init.postDayKey;
+    const out: Record<string, boolean> = {};
+    const srv = init.voiceState?.seenExplainersToday ?? {};
+    for (const [k, v] of Object.entries(srv)) {
+      if (v) out[k] = true;
+    }
+    for (const [k, v] of Object.entries(localSeenExplainers)) {
+      if (v) out[k] = true;
+    }
+    for (const rule of RULE_REGISTRY) {
+      try {
+        if (window.localStorage.getItem(`atoz:voice:explainer:${dayKey}:${rule.ruleId}`) === '1') {
+          out[rule.ruleId] = true;
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+    return out;
+  })();
+
+  const showFriendDialog = Boolean(init.profile) && friendOpen;
+
+  return (
+    <div className="dot-matrix relative min-h-dvh overflow-x-hidden bg-[var(--color-bg)] text-ink">
+      {screen.kind === 'arena' && (
+        <AmbientAlphabetBg theme={theme} hidden={!settings.showAmbientBg} dimmed />
+      )}
+
+      {/* Voice / Explainer / Roast / Hype Caption Speech Bubble (with Skip when skippable) */}
+      {voiceCaption && settings.captionsEnabled && (
+        <div
+          className={`pointer-events-none fixed left-1/2 z-50 w-full max-w-md -translate-x-1/2 px-3 ${
+            screen.kind === 'arena' ? 'bottom-56 sm:bottom-auto sm:top-3' : 'top-3'
+          }`}
+        >
+          <div className="pointer-events-auto flex items-center gap-2 rounded-2xl border border-accent/35 bg-[var(--color-surface)]/95 px-3.5 py-2 text-xs font-bold text-ink shadow-xl backdrop-blur-md">
+            <MessageSquareQuote className="h-4 w-4 shrink-0 text-accent" />
+            <div className="min-w-0 flex-1 leading-snug">
+              {voiceCaption.characterName && (
+                <span className="mr-1.5 font-mono text-[10px] font-extrabold uppercase tracking-wider text-accent">
+                  {voiceCaption.characterName}:
+                </span>
+              )}
+              <span>{voiceCaption.caption}</span>
+            </div>
+            {voiceCaption.skippable && (
+              <button
+                type="button"
+                onClick={() => soundEngine.stopActiveVoice()}
+                className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-black/8 px-2 py-1 font-mono text-[10px] font-extrabold text-ink-2 transition hover:bg-danger/15 hover:text-danger dark:bg-white/10"
+                data-testid="caption-skip-btn"
+              >
+                <SkipForward className="h-3 w-3" />
+                Skip
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      <div className="relative z-10">
+        {screen.kind === 'home' && (
+          <HomeView
+            init={init}
+            cup={cup}
+            cupLoading={cupLoading}
+            cupJoining={cupJoining}
+            cupStartingMatch={cupStartingMatch}
+            activeTab={homeTab}
+            onSelectTab={(t) => {
+              setHomeTab(t);
+              if (t === 'cup') void refreshCup(init.postDayKey);
+            }}
+            theme={theme}
+            onToggleTheme={toggleTheme}
+            musicEnabled={settings.musicEnabled}
+            onToggleMusic={toggleMusic}
+            soundMuted={settings.masterMuted}
+            onToggleSound={toggleSound}
+            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenCountryPicker={() => setCountryPickerOpen(true)}
+            onRefreshBoards={() => void handleRefreshBoards()}
+            refreshingBoards={refreshingBoards}
+            onRefreshCup={() => void refreshCup(init.postDayKey)}
+            onJoinCup={() => void handleJoinCup()}
+            onPlayCupMatch={(m) => void handlePlayCupMatch(m)}
+            onStartSoloDaily={() => void launchSoloRace('solo-daily')}
+            onStartDuelDaily={() => setActiveQueue('duel-daily')}
+            onStartTwistDaily={() => void launchTwistRace()}
+            onStartTrollDaily={() => void launchTrollRace()}
+            onStartRanked={handleStartRanked}
+            onOpenFriendDuel={() => {
+              setSharedRoomCode(undefined);
+              setFriendOpen(true);
+            }}
+            onOpenMyChallenges={openChallengesHub}
+            onStartSprint={() => void launchSoloRace('sprint')}
+            onStartBotDojo={handleStartBotDojo}
+            onRequireLogin={handleRequireLogin}
+          />
+        )}
+
+        {screen.kind === 'my-challenges' && (
+          <MyChallengesView
+            loggedIn={Boolean(init.profile)}
+            remainingQuota={customQuota}
+            creating={customCreating}
+            createError={customCreateError}
+            joiningCodeLoading={joiningCodeLoading}
+            refreshSeq={hubRefreshSeq}
+            subredditName={init.subredditName}
+            todayPostUrl={init.todayPostUrl}
+            musicEnabled={settings.musicEnabled}
+            onToggleMusic={toggleMusic}
+            soundMuted={settings.masterMuted}
+            onToggleSound={toggleSound}
+            onOpenChallenge={(challengeId) => void handleOpenChallengeFromMyList(challengeId)}
+            onJoinByCode={handleJoinChallengeByCode}
+            onCreateChallenge={handleCreateCustomChallenge}
+            onRequireLogin={handleRequireLogin}
+            onBack={() => {
+              setScreen({ kind: 'home' });
+              void refreshInit();
+            }}
+          />
+        )}
+
+        {screen.kind === 'custom-challenge' && (
+          <CustomChallengeViewPanel
+            view={screen.view}
+            profile={init.profile}
+            loggedIn={Boolean(init.profile)}
+            subredditName={init.subredditName}
+            todayPostUrl={init.todayPostUrl}
+            musicEnabled={settings.musicEnabled}
+            onToggleMusic={toggleMusic}
+            soundMuted={settings.masterMuted}
+            onToggleSound={toggleSound}
+            onUpdateView={(nextView) => setScreen({ kind: 'custom-challenge', view: nextView })}
+            onPlayRun={(challengeId, isHostSetup) =>
+              void launchCustomChallengeRun(challengeId, isHostSetup)
+            }
+            onJoinedLiveRoom={(roomCode) => {
+              setSharedRoomCode(roomCode);
+              setFriendOpen(true);
+            }}
+            onBack={() => {
+              setScreen({ kind: challengeBackTarget });
+              if (challengeBackTarget === 'home') {
+                void refreshInit();
+              }
+            }}
+            onRequireLogin={handleRequireLogin}
+          />
+        )}
+
+        {screen.kind === 'arena' && (
+          <ArenaView
+            session={screen.session}
+            settings={settings}
+            theme={theme}
+            onToggleTheme={toggleTheme}
+            audioProfile={audioProfile}
+            onChangeAudio={setAudioProfile}
+            musicEnabled={settings.musicEnabled}
+            onToggleMusic={toggleMusic}
+            soundMuted={settings.masterMuted}
+            onToggleSound={toggleSound}
+            dailySoloKind={init.daily.solo.kind}
+            dailyDuelKind={init.daily.duel.kind}
+            seenExplainersToday={mergedSeenExplainers}
+            onMarkExplainerSeen={handleMarkExplainerSeen}
+            showFirstRaceHint={!firstRaceHintSeen}
+            onDismissHint={dismissFirstRaceHint}
+            onSoloComplete={handleSoloComplete}
+            onLiveMatchComplete={handleLiveMatchComplete}
+            onDojoComplete={(summary) => {
+              if (screen.session.kind !== 'bot-dojo') return;
+              setResultSeq((s) => s + 1);
+              setScreen({
+                kind: 'result',
+                payload: {
+                  kind: 'dojo',
+                  botName: screen.session.bot.name,
+                  botElo: screen.session.bot.elo,
+                  ...summary,
+                },
+              });
+            }}
+            onCupComplete={handleCupComplete}
+            onTwistComplete={handleTwistComplete}
+            onTrollComplete={handleTrollComplete}
+            onCustomComplete={handleCustomComplete}
+            onFriendGhostComplete={handleFriendGhostComplete}
+            onExitArena={() => {
+              setScreen({ kind: 'home' });
+              void refreshInit();
+            }}
+          />
+        )}
+
+        {screen.kind === 'result' && (
+          <div className="flex min-h-dvh flex-col">
+            <div className="mx-auto flex w-full max-w-2xl items-center justify-end px-3 pt-2 sm:px-5">
+              <TopAudioControls
+                musicEnabled={settings.musicEnabled}
+                onToggleMusic={toggleMusic}
+                soundMuted={settings.masterMuted}
+                onToggleSound={toggleSound}
+                compact
+              />
+            </div>
+            <div className="flex-1">
+              <ResultView
+                key={resultSeq}
+                result={screen.payload}
+                theme={theme}
+                audioProfile={audioProfile}
+                todayPostUrl={init.todayPostUrl}
+                postedResultToday={Boolean(init.postedResultToday)}
+                onResultPostedToday={() =>
+                  setInit((prev) => (prev ? { ...prev, postedResultToday: true } : prev))
+                }
+                onRematchReady={(newMatch) => void handleLiveMatchFound(newMatch)}
+                onOpenCustomChallenge={(nextView) =>
+                  setScreen({ kind: 'custom-challenge', view: nextView })
+                }
+                onPlayAgain={() => {
+                  if (screen.payload.kind === 'solo') {
+                    void launchSoloRace(screen.payload.mode);
+                  } else if (screen.payload.kind === 'dojo') {
+                    if (lastDojo) {
+                      handleStartBotDojo(lastDojo.bot, lastDojo.sequenceMode, lastDojo.seriesFormat);
+                    } else {
+                      setScreen({ kind: 'home' });
+                    }
+                  } else if (screen.payload.kind === 'cup') {
+                    setHomeTab('cup');
+                    setScreen({ kind: 'home' });
+                  } else if (screen.payload.kind === 'twist') {
+                    void launchTwistRace();
+                  } else if (screen.payload.kind === 'troll') {
+                    void launchTrollRace();
+                  } else if (screen.payload.kind === 'custom-challenge') {
+                    void launchCustomChallengeRun(
+                      screen.payload.customSession.challengeId,
+                      screen.payload.customSession.isHostSetup
+                    );
+                  } else if (screen.payload.kind === 'friend-ghost') {
+                    const payload = screen.payload;
+                    void startFriendGhostRace(
+                      {
+                        code: payload.code,
+                        friendName: payload.friendName,
+                        sequenceMode: 'classic',
+                      },
+                      payload.mode
+                    );
+                  } else {
+                    const mode = screen.payload.match.mode;
+                    if (mode === 'duel-daily') setActiveQueue('duel-daily');
+                    else if (mode === 'ranked') setActiveQueue('ranked');
+                    else setFriendOpen(true);
+                  }
+                }}
+                onNextOpponent={
+                  screen.payload.kind === 'match' &&
+                  (screen.payload.match.mode === 'duel-daily' ||
+                    screen.payload.match.mode === 'ranked')
+                    ? () => {
+                        const q: QueueType =
+                          screen.payload.kind === 'match' && screen.payload.match.mode === 'ranked'
+                            ? 'ranked'
+                            : 'duel-daily';
+                        setScreen({ kind: 'home' });
+                        setHomeTab('1v1');
+                        setActiveQueue(q);
+                      }
+                    : undefined
+                }
+                onOpenBoards={() => {
+                  setScreen({ kind: 'home' });
+                  setHomeTab('rankings');
+                  void handleRefreshBoards();
+                }}
+                onBackHome={() => {
+                  if (screen.payload.kind === 'cup') {
+                    setHomeTab('cup');
+                  }
+                  setScreen({ kind: 'home' });
+                  void refreshInit();
+                }}
+              />
+            </div>
+          </div>
+        )}
+      </div>
+
+      {init.profile && (
+        <>
+          <QueueOverlay
+            queue={activeQueue}
+            userId={init.profile.userId}
+            challengeName={activeQueue === 'ranked' ? 'Ranked Best of 3' : init.daily.duel.name}
+            onMatched={(m) => void handleLiveMatchFound(m)}
+            onCancel={() => setActiveQueue(null)}
+          />
+
+          <FriendDuelModal
+            open={showFriendDialog}
+            userId={init.profile.userId}
+            initialJoinCode={sharedRoomCode}
+            todayPostUrl={init.todayPostUrl}
+            subredditName={init.subredditName}
+            onMatched={(m) => void handleLiveMatchFound(m)}
+            onRecordGhostForRoom={(room: FriendRoom) => {
+              void startFriendGhostRace(
+                {
+                  code: room.code,
+                  friendName: 'Friend',
+                  sequenceMode: room.sequenceMode,
+                },
+                'record'
+              );
+            }}
+            onClose={() => {
+              setFriendOpen(false);
+              setSharedRoomCode(undefined);
+            }}
+          />
+
+          {offlineFriendOffer && (
+            <div
+              className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-3 backdrop-blur-xs"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Race friend's ghost later"
+              data-testid="friend-offline-ghost-modal"
+            >
+              <div className="glass-bezel w-full max-w-sm">
+                <div className="glass-chamber space-y-4 p-5 text-center">
+                  <div className="space-y-1">
+                    <div className="inline-flex items-center gap-1.5 font-mono text-xs font-extrabold uppercase tracking-wider text-accent">
+                      <Swords className="h-3.5 w-3.5" />
+                      Friend Not Online
+                    </div>
+                    <h2 className="text-lg font-extrabold text-ink">
+                      Race {offlineFriendOffer.friendName}&apos;s ghost later?
+                    </h2>
+                    <p className="text-xs text-ink-2">
+                      The 60s ready lobby ended — race their ghost right now or record yours for when they open the invite.
+                    </p>
+                  </div>
+
+                  <div className="flex flex-col gap-2">
+                    <button
+                      type="button"
+                      disabled={ghostLoading}
+                      onClick={() => void startFriendGhostRace(offlineFriendOffer, 'race')}
+                      className="btn btn-primary w-full"
+                    >
+                      <Play className="h-4 w-4 fill-current" />
+                      {ghostLoading
+                        ? 'Loading Ghost...'
+                        : `Race u/${offlineFriendOffer.friendName}'s Ghost`}
+                    </button>
+                    {offlineFriendOffer.code && (
+                      <button
+                        type="button"
+                        disabled={ghostLoading}
+                        onClick={() => void startFriendGhostRace(offlineFriendOffer, 'record')}
+                        className="btn btn-secondary w-full"
+                      >
+                        Set My Ghost for Friend
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setOfflineFriendOffer(null)}
+                      className="btn btn-ghost btn-sm w-full"
+                    >
+                      Back
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          <CountryPickerModal
+            open={countryPickerOpen}
+            profile={init.profile}
+            onSaved={(updatedProfile, updatedStanding) => {
+              setInit((prev) =>
+                prev ? { ...prev, profile: updatedProfile, rankedStanding: updatedStanding } : prev
+              );
+              setCountryPickerOpen(false);
+              if (pendingRankedQueue) {
+                setPendingRankedQueue(false);
+                setActiveQueue('ranked');
+              }
+            }}
+            onClose={() => {
+              setCountryPickerOpen(false);
+              setPendingRankedQueue(false);
+            }}
+          />
+        </>
+      )}
+
+      <CupCeremonyModal
+        open={Boolean(cupCeremony)}
+        dayKey={cupCeremony?.dayKey ?? init.postDayKey}
+        outcome={cupCeremony?.outcome ?? null}
+        profile={init.profile}
+        audioProfile={audioProfile}
+        todayPostUrl={init.todayPostUrl}
+        onClose={() => setCupCeremony(null)}
+      />
+
+      <SettingsModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        audioProfile={audioProfile}
+        onChangeAudio={setAudioProfile}
+        settings={settings}
+        onUpdateSetting={updateSetting}
+        profile={init.profile}
+        onOpenCountryPicker={() => setCountryPickerOpen(true)}
+        onToggleShowRankFlair={(next) => {
+          setInit((prev) =>
+            prev?.profile
+              ? { ...prev, profile: { ...prev.profile, showRankFlair: next } }
+              : prev
+          );
+          void apiClient
+            .updatePreferences(next)
+            .then((res) => {
+              if (res.profile) {
+                setInit((prev) => (prev ? { ...prev, profile: res.profile } : prev));
+              }
+            })
+            .catch(() => showToast('Failed to update flair preference.'));
+        }}
+      />
+    </div>
+  );
+}
+
+createRoot(document.getElementById('root')!).render(
+  <StrictMode>
+    <App />
+  </StrictMode>
+);

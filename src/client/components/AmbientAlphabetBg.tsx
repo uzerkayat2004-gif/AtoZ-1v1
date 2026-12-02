@@ -1,18 +1,18 @@
 import { useEffect, useRef } from 'react';
-import type { ThemeMode } from '@/shared/types';
+import type { ThemeMode } from '../../shared/types';
 
-interface AmbientAlphabetBgProps {
-  dimmed?: boolean;
-  hidden?: boolean;
-  theme?: ThemeMode;
-}
+type AmbientAlphabetBgProps = {
+  dimmed?: boolean | undefined;
+  hidden?: boolean | undefined;
+  theme?: ThemeMode | undefined;
+};
 
-interface PaletteSwatch {
+type PaletteSwatch = {
   tileFill: string;
   tileBorder: string;
   tileLip: string;
   text: string;
-}
+};
 
 const LIGHT_SWATCHES: PaletteSwatch[] = [
   {
@@ -47,7 +47,6 @@ const LIGHT_SWATCHES: PaletteSwatch[] = [
   },
 ];
 
-/* Warm Matte Carbon & Creamy-Sand Keycaps (Zero purple/blue AI tint!) */
 const DARK_SWATCHES: PaletteSwatch[] = [
   {
     tileFill: 'rgba(34, 32, 29, 0.78)',
@@ -81,7 +80,7 @@ const DARK_SWATCHES: PaletteSwatch[] = [
   },
 ];
 
-interface GlyphParticle {
+type GlyphParticle = {
   char: string;
   x: number;
   y: number;
@@ -92,25 +91,20 @@ interface GlyphParticle {
   vAngle: number;
   colorIndex: number;
   flash: number;
-}
+};
 
-interface Shockwave {
+type Shockwave = {
   x: number;
   y: number;
   radius: number;
   maxRadius: number;
   alpha: number;
   rgb: string;
-}
+};
 
 const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 const LIGHT_WAVES = ['91, 76, 255', '14, 165, 233', '16, 185, 129', '255, 77, 109'];
 const DARK_WAVES = ['235, 168, 123', '245, 230, 211', '52, 211, 153', '217, 155, 102'];
-
-export function dispatchKeyPulse(char?: string) {
-  if (typeof window === 'undefined') return;
-  window.dispatchEvent(new CustomEvent('atoz:keypulse', { detail: { char } }));
-}
 
 export function AmbientAlphabetBg({
   dimmed = false,
@@ -119,7 +113,10 @@ export function AmbientAlphabetBg({
 }: AmbientAlphabetBgProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const themeRef = useRef<ThemeMode>(theme);
-  themeRef.current = theme;
+
+  useEffect(() => {
+    themeRef.current = theme;
+  }, [theme]);
 
   useEffect(() => {
     if (hidden) return;
@@ -146,10 +143,10 @@ export function AmbientAlphabetBg({
     };
     resize();
 
-    const count = Math.min(34, Math.max(20, Math.floor((width * height) / 44000)));
+    const count = Math.min(34, Math.max(18, Math.floor((width * height) / 44000)));
     const glyphs: GlyphParticle[] = Array.from({ length: count }, (_, i) => {
       const z = 0.3 + ((i * 37) % 70) / 100;
-      const char = LETTERS[i % 26];
+      const char = LETTERS[i % 26] ?? 'A';
       return {
         char,
         x: Math.random() * width,
@@ -178,17 +175,19 @@ export function AmbientAlphabetBg({
     };
 
     const onKeyPulse = (e: Event) => {
+      if (reducedMotion) return;
       const detail = (e as CustomEvent<{ char?: string }>).detail;
       const cx = width * 0.5 + (Math.random() - 0.5) * 240;
       const cy = height * 0.46 + (Math.random() - 0.5) * 120;
       const waves = themeRef.current === 'dark' ? DARK_WAVES : LIGHT_WAVES;
+      const rgb = waves[waveIdx++ % waves.length] ?? '91, 76, 255';
       shockwaves.push({
         x: cx,
         y: cy,
         radius: 24,
         maxRadius: Math.min(width, height) * 0.54,
         alpha: 0.42,
-        rgb: waves[waveIdx++ % waves.length],
+        rgb,
       });
       if (shockwaves.length > 5) shockwaves.shift();
 
@@ -214,6 +213,7 @@ export function AmbientAlphabetBg({
 
       for (let i = shockwaves.length - 1; i >= 0; i--) {
         const sw = shockwaves[i];
+        if (!sw) continue;
         sw.radius += (sw.maxRadius - sw.radius) * 0.065 + 4;
         sw.alpha *= 0.94;
 
@@ -265,7 +265,7 @@ export function AmbientAlphabetBg({
           if (g.x < -pad) g.x = width + pad;
         }
 
-        const swatch = palette[g.colorIndex];
+        const swatch = palette[g.colorIndex] ?? palette[0]!;
         const scale = 1 + g.flash * 0.25;
         const size = Math.round((18 + g.z * 26) * scale);
         const boxSize = size * 1.65;
@@ -324,7 +324,6 @@ export function AmbientAlphabetBg({
         dimmed ? 'opacity-45' : 'opacity-100'
       }`}
     >
-      {/* Light Mode Pastel Aurora vs Dark Mode Subtle Warm Amber-Cream Glow */}
       <div
         className="absolute left-1/2 -top-[24%] h-[600px] w-[920px] -translate-x-1/2 rounded-full blur-[150px]"
         style={{

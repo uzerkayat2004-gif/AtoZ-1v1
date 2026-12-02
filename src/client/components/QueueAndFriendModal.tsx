@@ -1,0 +1,601 @@
+import { useEffect, useState, type FormEvent } from 'react';
+import { connectRealtime, showToast } from '@devvit/web/client';
+import { buildFriendRoomSharePayload } from '../../shared/shareLinks';
+import { Check, Copy, Link2, Loader2, Play, Swords, Users, X } from 'lucide-react';
+import { formatLocalAndUtcTime } from '../../shared/calendar';
+import {
+  FRIEND_ROOM_CONFIG,
+  MATCHMAKING_CONFIG,
+  getUserRealtimeChannel,
+} from '../../shared/config';
+import { SEQUENCE_LABELS } from '../../shared/sequences';
+import {
+  FRIEND_INTRO_TAUNTS,
+  FRIEND_WIN_TAUNTS,
+  sanitizeFriendTauntConfig,
+} from '../../shared/taunts';
+import type {
+  FriendRoom,
+  MatchState,
+  QueueType,
+  RealtimeUserEvent,
+  SequenceMode,
+} from '../../shared/types';
+import { apiClient } from '../engine/apiClient';
+import { copyTextToClipboard } from '../engine/shareCard';
+import { soundEngine } from '../engine/soundEngine';
+import { FriendTauntPicker } from './FriendTauntPicker';
+
+type QueueOverlayProps = {
+  queue: QueueType | null;
+  userId: string;
+  challengeName: string;
+  onMatched: (match: MatchState) => void;
+  onCancel: () => void;
+};
+
+function QueueSearchDialog({
+  queue,
+  userId,
+  challengeName,
+  onMatched,
+  onCancel,
+}: {
+  queue: QueueType;
+  userId: string;
+  challengeName: string;
+  onMatched: (match: MatchState) => void;
+  onCancel: () => void;
+}) {
+  const [waitedMs, setWaitedMs] = useState(0);
+  const [botOfferAvailable, setBotOfferAvailable] = useState(false);
+  const [botAccepted, setBotAccepted] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const startMs = Date.now();
+
+    const tickInterval = window.setInterval(() => {
+      if (!cancelled) setWaitedMs(Date.now() - startMs);
+    }, 100);
+
+    const realtimeConn = connectRealtime({
+      channel: getUserRealtimeChannel(userId),
+      onMessage: (raw) => {
+        if (cancelled) return;
+        const msg = raw as RealtimeUserEvent;
+        if (msg && msg.type === 'match_found' && msg.match) {
+          soundEngine.playMatchFound('thock');
+          onMatched(msg.match);
+        }
+      },
+    });
+
+    void apiClient
+      .joinQueue(queue)
+      .then((res) => {
+        if (cancelled) return;
+        if (res.status === 'matched' && res.match) {
+          onMatched(res.match);
+        } else if (res.status === 'bot-available') {
+          setBotOfferAvailable(true);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : 'Unable to join matchmaking queue');
+        }
+      });
+
+    const pollInterval = window.setInterval(() => {
+      void apiClient
+        .getQueueStatus()
+        .then((res) => {
+          if (cancelled) return;
+          if (res.status === 'matched' && res.match) {
+            onMatched(res.match);
+          } else if (res.status === 'bot-available') {
+            setBotOfferAvailable(true);
+          }
+        })
+        .catch(() => {
+          // Keep retrying cleanly
+        });
+    }, MATCHMAKING_CONFIG.pollIntervalMs);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(tickInterval);
+      window.clearInterval(pollInterval);
+      void realtimeConn.disconnect();
+    };
+  }, [queue, userId, onMatched]);
+
+  const targetSec =
+    queue === 'ranked'
+      ? Math.round(MATCHMAKING_CONFIG.rankedBotOfferWaitMs / 1000)
+      : Math.round(MATCHMAKING_CONFIG.botFallbackWaitMs / 1000);
+
+  const statusText = botOfferAvailable
+    ? 'No human opponents matched after 20s — ready to play a Smart Bot?'
+    : waitedMs >= targetSec * 650
+      ? 'Widening rating search across Reddit...'
+      : waitedMs >= 3000
+        ? 'Expanding skill range...'
+        : 'Searching for an online opponent...';
+
+  const handleAcceptBot = async () => {
+    setBotAccepted(true);
+    setError(null);
+    try {
+      const res = await apiClient.acceptBotMatch();
+      onMatched(res.match);
+    } catch (err) {
+      setBotAccepted(false);
+      setError(err instanceof Error ? err.message : 'Could not start bot match.');
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
+      <div className="glass-bezel w-full max-w-sm">
+        <div className="glass-chamber space-y-5 p-6 text-center">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-accent/15 text-accent">
+            <Loader2 className={`h-6 w-6 ${botOfferAvailable ? '' : 'animate-spin'}`} />
+          </div>
+          <div className="space-y-1">
+            <div className="eyebrow">{queue === 'ranked' ? 'Ranked 1v1' : 'Today’s 1v1'}</div>
+            <h2 className="text-xl font-extrabold text-ink">{challengeName}</h2>
+            <p className="text-xs font-semibold text-ink-2">{statusText}</p>
+          </div>
+
+          <div className="subtile rounded-xl px-4 py-2 font-mono text-lg font-extrabold text-ink">
+            {(waitedMs / 1000).toFixed(1)}s
+            <span className="ml-2 text-xs font-semibold text-ink-3">
+              / {targetSec}s {queue === 'ranked' ? 'human search' : 'bot offer'}
+            </span>
+          </div>
+
+          {error && (
+            <div className="rounded-xl bg-rose-500/10 px-3 py-2 text-xs font-semibold text-danger">
+              {error}
+            </div>
+          )}
+
+          {botOfferAvailable ? (
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                disabled={botAccepted}
+                onClick={() => void handleAcceptBot()}
+                className="btn btn-primary w-full"
+              >
+                <Swords className="h-4 w-4" />
+                {botAccepted ? 'Starting vs Bot...' : 'Play vs Bot'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void apiClient.leaveQueue().catch(() => undefined);
+                  onCancel();
+                }}
+                className="btn btn-ghost w-full"
+              >
+                Cancel Search
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                void apiClient.leaveQueue().catch(() => undefined);
+                onCancel();
+              }}
+              className="btn btn-secondary w-full"
+            >
+              Cancel Search
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function QueueOverlay({
+  queue,
+  userId,
+  challengeName,
+  onMatched,
+  onCancel,
+}: QueueOverlayProps) {
+  if (!queue) return null;
+  return (
+    <QueueSearchDialog
+      key={queue}
+      queue={queue}
+      userId={userId}
+      challengeName={challengeName}
+      onMatched={onMatched}
+      onCancel={onCancel}
+    />
+  );
+}
+
+type FriendDuelModalProps = {
+  open: boolean;
+  userId: string;
+  initialJoinCode?: string | undefined;
+  todayPostUrl?: string | null | undefined;
+  subredditName?: string | null | undefined;
+  onMatched: (match: MatchState) => void;
+  onRecordGhostForRoom?: ((room: FriendRoom) => void) | undefined;
+  onClose: () => void;
+};
+
+function FriendDuelDialogBody({
+  userId,
+  initialJoinCode,
+  todayPostUrl,
+  subredditName,
+  onMatched,
+  onRecordGhostForRoom,
+  onClose,
+}: {
+  userId: string;
+  initialJoinCode?: string | undefined;
+  todayPostUrl?: string | null | undefined;
+  subredditName?: string | null | undefined;
+  onMatched: (match: MatchState) => void;
+  onRecordGhostForRoom?: ((room: FriendRoom) => void) | undefined;
+  onClose: () => void;
+}) {
+  const [tab, setTab] = useState<'create' | 'join'>(initialJoinCode ? 'join' : 'create');
+  const [sequenceMode, setSequenceMode] = useState<SequenceMode>('classic');
+  const [seriesFormat, setSeriesFormat] = useState<3 | 5>(3);
+  const [introId, setIntroId] = useState(FRIEND_INTRO_TAUNTS[0]?.id ?? '');
+  const [winId, setWinId] = useState(FRIEND_WIN_TAUNTS[0]?.id ?? '');
+  const [customNote, setCustomNote] = useState('');
+  const [room, setRoom] = useState<FriendRoom | null>(null);
+  const [joinCode, setJoinCode] = useState((initialJoinCode ?? '').toUpperCase());
+  const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!room) return;
+    let active = true;
+
+    const rtConn = connectRealtime({
+      channel: getUserRealtimeChannel(userId),
+      onMessage: (raw) => {
+        if (!active) return;
+        const msg = raw as RealtimeUserEvent;
+        if (msg && msg.type === 'friend_joined' && msg.code === room.code) {
+          onMatched(msg.match);
+        }
+      },
+    });
+
+    const poll = window.setInterval(() => {
+      void apiClient
+        .getRoomStatus(room.code)
+        .then((res) => {
+          if (active && res.match) {
+            onMatched(res.match);
+          }
+        })
+        .catch(() => undefined);
+    }, 1500);
+
+    return () => {
+      active = false;
+      window.clearInterval(poll);
+      void rtConn.disconnect();
+    };
+  }, [room, userId, onMatched]);
+
+  const handleCreate = async () => {
+    const tauntCheck = sanitizeFriendTauntConfig({
+      introId: introId || null,
+      winId: winId || null,
+      customNote: customNote || null,
+    });
+    if (!tauntCheck.ok) {
+      setError(tauntCheck.error);
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const created = await apiClient.createRoom({
+        sequenceMode,
+        seriesFormat,
+        ...(tauntCheck.value ? { taunts: tauntCheck.value } : {}),
+      });
+      setRoom(created);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to create room');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleJoin = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const cleaned = joinCode.trim().toUpperCase();
+    if (cleaned.length !== FRIEND_ROOM_CONFIG.codeLength) {
+      setError(`Enter a ${FRIEND_ROOM_CONFIG.codeLength}-character room code.`);
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+      const res = await apiClient.joinRoom(cleaned);
+      onMatched(res.match);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to join room');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-3 backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Friend Duel"
+    >
+      <div className="glass-bezel max-h-[92dvh] w-full max-w-md overflow-y-auto overflow-x-hidden">
+        <div className="glass-chamber space-y-3 p-4 sm:p-5">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Users className="h-4 w-4 text-accent" />
+              <h2 className="text-lg font-extrabold text-ink">Invite a Friend</h2>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="btn btn-ghost btn-sm px-2"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1 rounded-xl border border-line bg-black/5 p-1 dark:bg-black/25">
+            <button
+              type="button"
+              onClick={() => {
+                setTab('create');
+                setError(null);
+              }}
+              className={`cursor-pointer rounded-lg py-1.5 text-xs font-bold transition ${
+                tab === 'create'
+                  ? 'bg-accent text-[var(--color-accent-ink)]'
+                  : 'text-ink-2 hover:text-ink'
+              }`}
+            >
+              Invite Link
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTab('join');
+                setError(null);
+              }}
+              className={`cursor-pointer rounded-lg py-1.5 text-xs font-bold transition ${
+                tab === 'join'
+                  ? 'bg-accent text-[var(--color-accent-ink)]'
+                  : 'text-ink-2 hover:text-ink'
+              }`}
+            >
+              Join Code
+            </button>
+          </div>
+
+          {tab === 'create' ? (
+            room ? (
+              <div className="space-y-3 text-center">
+                <p className="text-xs font-medium text-ink-2">
+                  Send this invite link to jump straight into the 1v1 lobby. Expires{' '}
+                  {formatLocalAndUtcTime(room.expiresAt ?? room.createdAt + FRIEND_ROOM_CONFIG.ttlSec * 1000)}.
+                </p>
+                <div className="subtile rounded-2xl py-3 font-mono text-3xl font-extrabold tracking-[0.25em] text-accent">
+                  {room.code}
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const payload = buildFriendRoomSharePayload({
+                        code: room.code,
+                        todayPostUrl,
+                        subredditName,
+                      });
+                      void copyTextToClipboard(payload.copyLink);
+                      setCopied(true);
+                      showToast('Invite link & code copied!');
+                      setTimeout(() => setCopied(false), 1800);
+                    }}
+                    className="btn btn-secondary"
+                    data-testid="copy-friend-invite-link"
+                  >
+                    {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+                    {copied ? 'Copied' : 'Copy Invite Link'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const payload = buildFriendRoomSharePayload({
+                        code: room.code,
+                        todayPostUrl,
+                        subredditName,
+                      });
+                      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+                        void navigator
+                          .share({
+                            title: payload.title,
+                            text: payload.text,
+                            url: payload.url,
+                          })
+                          .catch(() => {
+                            void copyTextToClipboard(payload.copyLink);
+                            showToast('Invite link & code copied!');
+                          });
+                      } else {
+                        void copyTextToClipboard(payload.copyLink);
+                        showToast('Invite link & code copied!');
+                      }
+                    }}
+                    className="btn btn-primary"
+                  >
+                    <Link2 className="h-4 w-4" />
+                    Share Link
+                  </button>
+                </div>
+                <div className="flex items-center justify-center gap-2 pt-1 text-xs font-semibold text-ink-2">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
+                  Waiting for friend to open link (60s ready lobby)...
+                </div>
+                {onRecordGhostForRoom && (
+                  <button
+                    type="button"
+                    onClick={() => onRecordGhostForRoom(room)}
+                    className="btn btn-ghost btn-sm w-full text-xs text-accent"
+                  >
+                    <Play className="h-3.5 w-3.5" />
+                    Friend offline? Set ghost to race later
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="space-y-1.5">
+                  <div className="text-xs font-bold uppercase tracking-wider text-ink-3">
+                    Sequence
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {(['classic', 'reverse', 'shuffled'] as SequenceMode[]).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => setSequenceMode(m)}
+                        className={`cursor-pointer rounded-lg py-2 text-xs font-bold transition ${
+                          sequenceMode === m
+                            ? 'bg-accent text-[var(--color-accent-ink)]'
+                            : 'subtile text-ink-2 hover:text-ink'
+                        }`}
+                      >
+                        {SEQUENCE_LABELS[m]}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="text-xs font-bold uppercase tracking-wider text-ink-3">
+                    Format
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {([3, 5] as const).map((fmt) => (
+                      <button
+                        key={fmt}
+                        type="button"
+                        onClick={() => setSeriesFormat(fmt)}
+                        className={`cursor-pointer rounded-lg py-2 text-xs font-bold transition ${
+                          seriesFormat === fmt
+                            ? 'bg-accent text-[var(--color-accent-ink)]'
+                            : 'subtile text-ink-2 hover:text-ink'
+                        }`}
+                      >
+                        Best of {fmt}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <FriendTauntPicker
+                  introId={introId}
+                  onChangeIntroId={setIntroId}
+                  winId={winId}
+                  onChangeWinId={setWinId}
+                  customNote={customNote}
+                  onChangeCustomNote={setCustomNote}
+                  noteError={null}
+                />
+
+                {error && <div className="text-xs font-semibold text-danger">{error}</div>}
+
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleCreate()}
+                  className="btn btn-primary w-full"
+                >
+                  <Swords className="h-4 w-4" />
+                  {busy ? 'Creating Link...' : 'Create Invite Link'}
+                </button>
+              </div>
+            )
+          ) : (
+            <form onSubmit={(e) => void handleJoin(e)} className="space-y-3">
+              <div className="space-y-1">
+                <label
+                  htmlFor="friend-room-code"
+                  className="text-xs font-bold uppercase tracking-wider text-ink-3"
+                >
+                  5-Character Room Code
+                </label>
+                <input
+                  id="friend-room-code"
+                  type="text"
+                  maxLength={FRIEND_ROOM_CONFIG.codeLength}
+                  value={joinCode}
+                  onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+                  placeholder="E.g. K7M2P"
+                  className="subtile w-full rounded-xl px-4 py-3 text-center font-mono text-xl font-extrabold uppercase tracking-[0.25em] text-ink placeholder:text-ink-3"
+                />
+              </div>
+
+              {error && <div className="text-xs font-semibold text-danger">{error}</div>}
+
+              <button type="submit" disabled={busy} className="btn btn-primary w-full">
+                {busy ? 'Joining...' : 'Join Friend Match'}
+              </button>
+            </form>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function FriendDuelModal({
+  open,
+  userId,
+  initialJoinCode,
+  todayPostUrl,
+  subredditName,
+  onMatched,
+  onRecordGhostForRoom,
+  onClose,
+}: FriendDuelModalProps) {
+  if (!open) return null;
+  return (
+    <FriendDuelDialogBody
+      key={initialJoinCode ?? 'friend-dialog'}
+      userId={userId}
+      initialJoinCode={initialJoinCode}
+      todayPostUrl={todayPostUrl}
+      subredditName={subredditName}
+      onMatched={onMatched}
+      onRecordGhostForRoom={onRecordGhostForRoom}
+      onClose={onClose}
+    />
+  );
+}

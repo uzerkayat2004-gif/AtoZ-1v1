@@ -3,9 +3,8 @@
 
 /*
  * AtoZ 1v1 — Dual-Mode Design System
- * Light Mode (Default): Bright Daylight Pearl + Creamy Tactile Controls
- * Dark Mode: Premium Warm Matte Carbon (#141312) + Creamy Peach-Sand (#EBA87B) & Ivory (#F4E4D2)
- *            Zero purple/blue "default AI" neon!
+ * Light Mode: Bright Daylight Pearl + Creamy Tactile Controls
+ * Dark Mode: Warm Matte Carbon (#141312) + Creamy Peach-Sand (#EBA87B) & Ivory (#F5E6D3)
  */
 @theme {
   --font-sans: "Outfit", ui-sans-serif, system-ui, sans-serif;
@@ -61,6 +60,7 @@ html.dark {
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     transition: background-color 0.22s ease, color 0.22s ease;
+    overscroll-behavior: contain;
   }
 
   body {
@@ -78,7 +78,6 @@ html.dark {
 }
 
 @layer components {
-  /* Multi-Bevel Card: Frosted Pearl (Light) & Matte Espresso-Carbon (Dark) */
   .card {
     position: relative;
     background: linear-gradient(
@@ -103,10 +102,9 @@ html.dark {
       0 18px 40px -14px rgba(0, 0, 0, 0.65);
   }
 
-  /* Outer Bezel Frame */
   .glass-bezel {
-    padding: 8px;
-    border-radius: 30px;
+    padding: 6px;
+    border-radius: 24px;
     background: linear-gradient(
       180deg,
       rgba(255, 255, 255, 0.96) 0%,
@@ -117,7 +115,13 @@ html.dark {
     border: 1.5px solid #FFFFFF;
     box-shadow:
       0 4px 8px rgba(15, 23, 42, 0.04),
-      0 28px 64px -16px rgba(79, 70, 229, 0.16);
+      0 24px 54px -16px rgba(79, 70, 229, 0.16);
+  }
+  @media (min-width: 640px) {
+    .glass-bezel {
+      padding: 8px;
+      border-radius: 28px;
+    }
   }
   html.dark .glass-bezel {
     background: #1B1A18;
@@ -125,14 +129,19 @@ html.dark {
     border: 1px solid rgba(255, 246, 235, 0.08);
     box-shadow:
       inset 0 1px 0 rgba(255, 250, 244, 0.05),
-      0 26px 58px -16px rgba(0, 0, 0, 0.72);
+      0 24px 54px -16px rgba(0, 0, 0, 0.72);
   }
 
   .glass-chamber {
-    border-radius: 23px;
+    border-radius: 19px;
     background: linear-gradient(180deg, #FAFCFF 0%, #F1F5FF 100%);
     border: 1px solid rgba(99, 102, 241, 0.12);
     box-shadow: inset 0 2px 10px rgba(99, 102, 241, 0.05);
+  }
+  @media (min-width: 640px) {
+    .glass-chamber {
+      border-radius: 22px;
+    }
   }
   html.dark .glass-chamber {
     background: #21201E;
@@ -140,7 +149,6 @@ html.dark {
     box-shadow: none;
   }
 
-  /* Sub-tile inside cards (matches screenshot's nested provider tiles) */
   .subtile {
     background: rgba(255, 255, 255, 0.9);
     border: 1px solid rgba(15, 23, 42, 0.08);
@@ -150,32 +158,31 @@ html.dark {
     border: 1px solid rgba(255, 246, 235, 0.08);
   }
 
-  /* 3D Custom 65% Mechanical Keyboard Case: Pearl (Light) & Warm Espresso-Carbon (Dark) */
+  /* 3D Custom 65% Mechanical Keyboard Case */
   .mech-case-outer {
     position: relative;
-    border-radius: 30px;
+    border-radius: 24px;
     background: linear-gradient(180deg, #FFFFFF 0%, #EAEFFD 78%, #D8E2F6 100%);
     border: 2px solid #FFFFFF;
     box-shadow:
-      0 10px 0 #BCCAE6,
-      0 12px 0 #A8B8DA,
-      0 34px 72px -12px rgba(55, 48, 163, 0.22),
+      0 8px 0 #BCCAE6,
+      0 10px 0 #A8B8DA,
+      0 28px 60px -12px rgba(55, 48, 163, 0.22),
       inset 0 2px 0 #FFFFFF;
   }
   html.dark .mech-case-outer {
     background: linear-gradient(180deg, #242320 0%, #1C1B19 78%, #161513 100%);
     border: 1px solid rgba(255, 246, 235, 0.11);
     box-shadow:
-      0 10px 0 #0E0D0C,
-      0 12px 0 #090807,
-      0 34px 74px -12px rgba(0, 0, 0, 0.85),
+      0 8px 0 #0E0D0C,
+      0 10px 0 #090807,
+      0 28px 62px -12px rgba(0, 0, 0, 0.85),
       inset 0 1px 0 rgba(255, 250, 244, 0.08);
   }
 
-  /* Recessed Switch Plate Well */
   .mech-plate-well {
     position: relative;
-    border-radius: 20px;
+    border-radius: 18px;
     background:
       linear-gradient(
         105deg,
@@ -198,10 +205,9 @@ html.dark {
     box-shadow: inset 0 4px 14px rgba(0, 0, 0, 0.75);
   }
 
-  /* Sculpted 3D Spherical Mechanical Keycaps */
   .mech-cap {
     position: relative;
-    border-radius: 12px;
+    border-radius: 11px;
     background: linear-gradient(180deg, #FFFFFF 0%, #F5F7FE 100%);
     border: 1px solid #E2E8F5;
     box-shadow:
@@ -218,7 +224,7 @@ html.dark {
     content: "";
     position: absolute;
     inset: 3px 4px 5px 4px;
-    border-radius: 8px;
+    border-radius: 7px;
     background: radial-gradient(
       circle at 50% 35%,
       rgba(241, 245, 255, 0.55) 0%,
@@ -243,10 +249,9 @@ html.dark {
     );
   }
 
-  /* Modifier Side Keys */
   .mech-cap-mod {
     position: relative;
-    border-radius: 12px;
+    border-radius: 11px;
     background: linear-gradient(180deg, #FAF5EE 0%, #EFE6D8 100%);
     border: 1px solid #DFD2C0;
     box-shadow:
@@ -267,7 +272,7 @@ html.dark {
 
   .mech-cap-novelty-coral {
     position: relative;
-    border-radius: 12px;
+    border-radius: 11px;
     background: linear-gradient(180deg, #FF758F 0%, #FF4D6D 100%);
     border: 1px solid #FFA3B5;
     box-shadow:
@@ -287,7 +292,7 @@ html.dark {
 
   .mech-cap-novelty-amber {
     position: relative;
-    border-radius: 12px;
+    border-radius: 11px;
     background: linear-gradient(180deg, #F6DEC5 0%, #EBA87B 100%);
     border: 1px solid #F9EADB;
     box-shadow:
@@ -300,7 +305,7 @@ html.dark {
   .mech-cap-active {
     position: relative;
     z-index: 5;
-    border-radius: 12px;
+    border-radius: 11px;
     transform: translateY(-2px);
     background: linear-gradient(180deg, #8375FF 0%, #5B4CFF 100%);
     border: 1.5px solid #C4BDFF;
@@ -324,7 +329,7 @@ html.dark {
 
   .mech-cap-next {
     position: relative;
-    border-radius: 12px;
+    border-radius: 11px;
     background: linear-gradient(180deg, #FFFFFF 0%, #EBF0FF 100%);
     border: 1.5px solid #818CF8;
     box-shadow:
@@ -344,7 +349,7 @@ html.dark {
 
   .mech-cap-done {
     position: relative;
-    border-radius: 12px;
+    border-radius: 11px;
     transform: translateY(3px);
     background: linear-gradient(180deg, #D1FAE5 0%, #A7F3D0 100%);
     border: 1px solid #6EE7B7;
@@ -363,7 +368,7 @@ html.dark {
   .mech-cap-stun {
     position: relative;
     z-index: 5;
-    border-radius: 12px;
+    border-radius: 11px;
     background: linear-gradient(180deg, #FF758F 0%, #FF4D6D 100%);
     border: 1.5px solid #FECDD3;
     box-shadow:
@@ -373,7 +378,6 @@ html.dark {
     color: #FFFFFF;
   }
 
-  /* Rival Live Ghost Keycap Ring on 3D Board */
   .mech-cap-rival {
     box-shadow:
       0 5px 0 #E11D48,
@@ -389,7 +393,6 @@ html.dark {
     border-color: #F87171 !important;
   }
 
-  /* Title-Bar & Sidebar Dock */
   .glass-dock {
     position: relative;
     background: linear-gradient(
@@ -414,62 +417,12 @@ html.dark {
       0 18px 42px -12px rgba(0, 0, 0, 0.75);
   }
 
-  .well {
-    background: rgba(236, 241, 252, 0.8);
-    border: 1px solid rgba(15, 23, 42, 0.06);
-  }
-  html.dark .well {
-    background: #181715;
-    border: 1px solid rgba(255, 246, 235, 0.07);
-  }
-
   .dot-matrix {
     background-image: radial-gradient(rgba(91, 76, 255, 0.075) 1px, transparent 1px);
     background-size: 18px 18px;
   }
   html.dark .dot-matrix {
     background-image: radial-gradient(rgba(245, 230, 211, 0.05) 1px, transparent 1px);
-  }
-
-  .band-sky {
-    background: linear-gradient(
-      180deg,
-      rgba(224, 235, 255, 0.72) 0%,
-      rgba(235, 245, 255, 0.76) 50%,
-      rgba(237, 233, 254, 0.62) 100%
-    );
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
-    border-top: 1.5px solid rgba(255, 255, 255, 0.95);
-    border-bottom: 1.5px solid rgba(255, 255, 255, 0.95);
-  }
-  html.dark .band-sky {
-    background: #181715;
-    backdrop-filter: none;
-    border-top: 1px solid rgba(255, 246, 235, 0.07);
-    border-bottom: 1px solid rgba(255, 246, 235, 0.07);
-  }
-
-  .band-lavender {
-    background: linear-gradient(
-      180deg,
-      rgba(238, 234, 255, 0.7) 0%,
-      rgba(230, 249, 243, 0.66) 100%
-    );
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
-    border-top: 1.5px solid rgba(255, 255, 255, 0.95);
-    border-bottom: 1.5px solid rgba(255, 255, 255, 0.95);
-  }
-  html.dark .band-lavender {
-    background: #171614;
-    backdrop-filter: none;
-    border-top: 1px solid rgba(255, 246, 235, 0.07);
-    border-bottom: 1px solid rgba(255, 246, 235, 0.07);
-  }
-
-  .hero-heading {
-    color: var(--color-ink);
   }
 
   .playful-gradient-text {
@@ -483,18 +436,17 @@ html.dark {
     -webkit-text-fill-color: transparent;
   }
 
-  /* Tactile Buttons — Creamy Secondary & Warm Creamy-Peach Dark Primary! */
   .btn {
     position: relative;
     overflow: hidden;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 0.5rem;
-    height: 44px;
-    padding: 0 22px;
-    border-radius: 14px;
-    font-size: 14px;
+    gap: 0.45rem;
+    height: 42px;
+    padding: 0 18px;
+    border-radius: 13px;
+    font-size: 13.5px;
     font-weight: 700;
     letter-spacing: -0.01em;
     line-height: 1;
@@ -505,17 +457,21 @@ html.dark {
       box-shadow 0.12s ease,
       background 0.16s ease;
   }
+  .btn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
   .btn-sm {
-    height: 36px;
-    padding: 0 15px;
-    font-size: 13px;
-    border-radius: 11px;
+    height: 34px;
+    padding: 0 13px;
+    font-size: 12.5px;
+    border-radius: 10px;
   }
   .btn-lg {
-    height: 52px;
-    padding: 0 30px;
+    height: 48px;
+    padding: 0 24px;
     font-size: 15px;
-    border-radius: 16px;
+    border-radius: 15px;
   }
 
   .btn-primary {
@@ -527,16 +483,15 @@ html.dark {
       0 12px 26px -6px rgba(91, 76, 255, 0.45),
       inset 0 1.5px 0 rgba(255, 255, 255, 0.38);
   }
-  .btn-primary:hover {
+  .btn-primary:hover:not(:disabled) {
     transform: translateY(-1.5px);
     background: linear-gradient(180deg, #8174FF 0%, #6456FF 100%);
   }
-  .btn-primary:active {
+  .btn-primary:active:not(:disabled) {
     transform: translateY(2.5px);
     box-shadow: 0 1.5px 0 #3929D1;
   }
 
-  /* Dark Mode Primary Button: Warm Creamy Peach-Apricot (Matches Screenshot "+ Add Provider"!) */
   html.dark .btn-primary {
     background: linear-gradient(180deg, #F1B68D 0%, #E49E70 100%);
     color: #1B130C;
@@ -546,20 +501,15 @@ html.dark {
       0 12px 24px -8px rgba(235, 168, 123, 0.32),
       inset 0 1.5px 0 rgba(255, 255, 255, 0.45);
   }
-  html.dark .btn-primary:hover {
+  html.dark .btn-primary:hover:not(:disabled) {
     transform: translateY(-1.5px);
     background: linear-gradient(180deg, #F5C19C 0%, #EBA87B 100%);
-    box-shadow:
-      0 5px 0 #9A5C34,
-      0 16px 28px -8px rgba(235, 168, 123, 0.4),
-      inset 0 1.5px 0 rgba(255, 255, 255, 0.55);
   }
-  html.dark .btn-primary:active {
+  html.dark .btn-primary:active:not(:disabled) {
     transform: translateY(2.5px);
     box-shadow: 0 1.5px 0 #9A5C34;
   }
 
-  /* Secondary Button: Warm Creamy Sand-Ivory! */
   .btn-secondary {
     background: linear-gradient(180deg, #FFFDF9 0%, #F6ECE0 100%);
     color: #2A2118;
@@ -569,12 +519,12 @@ html.dark {
       0 10px 20px -8px rgba(42, 33, 24, 0.1),
       inset 0 1.5px 0 #FFFFFF;
   }
-  .btn-secondary:hover {
+  .btn-secondary:hover:not(:disabled) {
     transform: translateY(-1.5px);
     border-color: #D6C3AB;
     background: linear-gradient(180deg, #FFFFFF 0%, #F9F1E7 100%);
   }
-  .btn-secondary:active {
+  .btn-secondary:active:not(:disabled) {
     transform: translateY(2.5px);
     box-shadow: 0 1.5px 0 #CFC0AC;
   }
@@ -588,11 +538,11 @@ html.dark {
       0 10px 22px -8px rgba(0, 0, 0, 0.55),
       inset 0 1.5px 0 rgba(255, 255, 255, 0.65);
   }
-  html.dark .btn-secondary:hover {
+  html.dark .btn-secondary:hover:not(:disabled) {
     transform: translateY(-1.5px);
     background: linear-gradient(180deg, #FAF0E4 0%, #F0DCC5 100%);
   }
-  html.dark .btn-secondary:active {
+  html.dark .btn-secondary:active:not(:disabled) {
     transform: translateY(2.5px);
     box-shadow: 0 1.5px 0 #9E876E;
   }
@@ -600,15 +550,14 @@ html.dark {
   .btn-ghost {
     color: var(--color-ink-2);
   }
-  .btn-ghost:hover {
+  .btn-ghost:hover:not(:disabled) {
     color: var(--color-ink);
     background: rgba(148, 163, 184, 0.12);
   }
-  html.dark .btn-ghost:hover {
+  html.dark .btn-ghost:hover:not(:disabled) {
     background: rgba(255, 246, 235, 0.06);
   }
 
-  /* Creamy Pill Toggle Switch (Matches Screenshot Toggles!) */
   .creamy-toggle {
     position: relative;
     display: inline-flex;
@@ -658,28 +607,29 @@ html.dark {
     color: var(--color-accent);
   }
 
-  /* Grid fallback keycaps (Two-Row / Single-Ribbon modes) */
+  /* Grid fallback keycaps (Two-Row / Single-Ribbon modes — tuned for 360px phone touch targets) */
   .key {
     position: relative;
     background: linear-gradient(180deg, #FFFFFF 0%, #F4F7FE 100%);
     border: 1.5px solid #DCE4F5;
     box-shadow:
-      0 4px 0 #C5D1EA,
-      0 6px 10px -3px rgba(15, 23, 42, 0.08),
+      0 3.5px 0 #C5D1EA,
+      0 5px 8px -3px rgba(15, 23, 42, 0.08),
       inset 0 1.5px 0 #FFFFFF;
     color: #1E293B;
+    touch-action: manipulation;
   }
   html.dark .key {
     background: linear-gradient(180deg, #2D2B28 0%, #242320 100%);
     border: 1px solid rgba(255, 246, 235, 0.1);
-    box-shadow: 0 4px 0 #121110, inset 0 1px 0 rgba(255, 250, 244, 0.09);
+    box-shadow: 0 3.5px 0 #121110, inset 0 1px 0 rgba(255, 250, 244, 0.09);
     color: #F5EFE6;
   }
 
   .key-next {
     background: linear-gradient(180deg, #FFFFFF 0%, #EEF2FF 100%);
     border-color: #818CF8;
-    box-shadow: 0 4px 0 #6366F1;
+    box-shadow: 0 3.5px 0 #6366F1;
     color: #4338CA;
   }
   html.dark .key-next {
@@ -692,8 +642,8 @@ html.dark {
     background: linear-gradient(180deg, #7466FF 0%, #5B4CFF 100%);
     border: 1.5px solid #9B91FF;
     box-shadow:
-      0 5px 0 #3929D1,
-      0 10px 24px -4px rgba(91, 76, 255, 0.55),
+      0 4px 0 #3929D1,
+      0 10px 22px -4px rgba(91, 76, 255, 0.55),
       inset 0 1.5px 0 rgba(255, 255, 255, 0.45);
     color: #FFFFFF;
   }
@@ -701,7 +651,7 @@ html.dark {
     background: linear-gradient(180deg, #F5DFC9 0%, #EBA87B 100%);
     border: 1.5px solid #FFF3E6;
     box-shadow:
-      0 5px 0 #9E5E36,
+      0 4px 0 #9E5E36,
       0 10px 22px -4px rgba(235, 168, 123, 0.4),
       inset 0 1.5px 0 rgba(255, 255, 255, 0.6);
     color: #1C120B;
@@ -712,7 +662,7 @@ html.dark {
     border: 1.5px solid #6EE7B7;
     box-shadow: 0 1.5px 0 #34D399;
     color: #047857;
-    transform: translateY(3px);
+    transform: translateY(2.5px);
   }
   html.dark .key-done {
     background: rgba(52, 211, 153, 0.16);
@@ -724,9 +674,111 @@ html.dark {
   .key-stun {
     background: linear-gradient(180deg, #FF6B86 0%, #FF4D6D 100%);
     border: 1.5px solid #FFA3B5;
-    box-shadow: 0 4px 0 #C9184A, 0 10px 24px -4px rgba(255, 77, 109, 0.5);
+    box-shadow: 0 3.5px 0 #C9184A, 0 10px 22px -4px rgba(255, 77, 109, 0.5);
     color: #FFFFFF;
   }
+
+  .mech-cap-flash {
+    position: relative;
+    z-index: 6;
+    border-radius: 11px;
+    background: linear-gradient(180deg, #34D399 0%, #10B981 100%);
+    border: 1.5px solid #A7F3D0;
+    box-shadow:
+      0 3px 0 #047857,
+      0 0 0 4px rgba(16, 185, 129, 0.35),
+      0 10px 22px -2px rgba(16, 185, 129, 0.55);
+    color: #FFFFFF;
+  }
+
+  .phone-kb-dock {
+    border-radius: 18px;
+    background: rgba(226, 232, 240, 0.92);
+    border: 1px solid rgba(15, 23, 42, 0.08);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+  }
+  html.dark .phone-kb-dock {
+    background: rgba(24, 23, 21, 0.96);
+    border: 1px solid rgba(255, 246, 235, 0.08);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  }
+
+  .phone-key {
+    border-radius: 8px;
+    background: #FFFFFF;
+    border: 1px solid rgba(15, 23, 42, 0.09);
+    box-shadow: 0 2px 0 rgba(15, 23, 42, 0.16);
+    color: #0F172A;
+  }
+  html.dark .phone-key {
+    background: #33312E;
+    border: 1px solid rgba(255, 246, 235, 0.08);
+    box-shadow: 0 2px 0 #11100F;
+    color: #F5F2EC;
+  }
+
+  .phone-key-active {
+    border-radius: 8px;
+    background: linear-gradient(180deg, #7C6EFF 0%, #5B4CFF 100%);
+    border: 1.5px solid #C4BDFF;
+    box-shadow:
+      0 2px 0 #3729C7,
+      0 0 0 3px rgba(91, 76, 255, 0.28),
+      0 6px 14px rgba(91, 76, 255, 0.45);
+    color: #FFFFFF;
+  }
+  html.dark .phone-key-active {
+    background: linear-gradient(180deg, #F5DFC9 0%, #EBA87B 100%);
+    border: 1.5px solid #FFF3E6;
+    box-shadow:
+      0 2px 0 #9E5E36,
+      0 0 0 3px rgba(235, 168, 123, 0.25),
+      0 6px 14px rgba(235, 168, 123, 0.35);
+    color: #1C120B;
+  }
+
+  .phone-key-done {
+    border-radius: 8px;
+    background: #D1FAE5;
+    border: 1px solid #6EE7B7;
+    box-shadow: 0 1px 0 #34D399;
+    color: #065F46;
+  }
+  html.dark .phone-key-done {
+    background: rgba(52, 211, 153, 0.18);
+    border: 1px solid rgba(52, 211, 153, 0.38);
+    box-shadow: 0 1px 0 #064E3B;
+    color: #6EE7B7;
+  }
+
+  .phone-key-flash {
+    border-radius: 8px;
+    background: linear-gradient(180deg, #34D399 0%, #10B981 100%);
+    border: 1.5px solid #A7F3D0;
+    box-shadow:
+      0 2px 0 #047857,
+      0 0 0 3px rgba(16, 185, 129, 0.35);
+    color: #FFFFFF;
+  }
+
+  .phone-key-wrong {
+    border-radius: 8px;
+    background: linear-gradient(180deg, #FF758F 0%, #FF4D6D 100%);
+    border: 1.5px solid #FECDD3;
+    box-shadow:
+      0 2px 0 #BE123C,
+      0 0 0 3px rgba(255, 77, 109, 0.32);
+    color: #FFFFFF;
+  }
+}
+
+@keyframes key-flash {
+  0% { transform: scale(1.08) translateY(2px); }
+  100% { transform: scale(1) translateY(0); }
+}
+
+.animate-key-flash {
+  animation: key-flash 0.18s ease-out;
 }
 
 @keyframes key-shake {
@@ -740,15 +792,61 @@ html.dark {
   animation: key-shake 0.16s ease-in-out;
 }
 
-::-webkit-scrollbar {
-  width: 9px;
-  height: 9px;
+@keyframes pb-shake {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  15% { transform: translate3d(-4px, 2px, 0); }
+  30% { transform: translate3d(4px, -2px, 0); }
+  45% { transform: translate3d(-3px, -1px, 0); }
+  60% { transform: translate3d(3px, 2px, 0); }
+  75% { transform: translate3d(-2px, 1px, 0); }
 }
-::-webkit-scrollbar-track {
-  background: var(--color-bg);
+
+.animate-pb-shake {
+  animation: pb-shake 0.42s cubic-bezier(0.36, 0.07, 0.19, 0.97);
 }
-::-webkit-scrollbar-thumb {
-  background: rgba(166, 160, 150, 0.3);
-  border-radius: 9999px;
-  border: 2px solid var(--color-bg);
+
+@keyframes elo-drop-shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-6px); }
+  45% { transform: translateX(5px); }
+  70% { transform: translateX(-3px); }
+}
+
+.animate-elo-shake {
+  animation: elo-drop-shake 0.36s ease-in-out;
+}
+
+@keyframes combo-flame-pop {
+  0% { transform: scale(0.92); }
+  50% { transform: scale(1.06); }
+  100% { transform: scale(1); }
+}
+
+.animate-combo-flame {
+  animation: combo-flame-pop 0.45s ease-in-out infinite alternate;
+}
+
+@keyframes troll-screen-shake {
+  0%, 100% { transform: translate3d(0, 0, 0) rotate(0deg); }
+  12% { transform: translate3d(-7px, 4px, 0) rotate(-0.9deg); }
+  25% { transform: translate3d(8px, -5px, 0) rotate(0.9deg); }
+  37% { transform: translate3d(-8px, -3px, 0) rotate(-0.7deg); }
+  50% { transform: translate3d(7px, 5px, 0) rotate(0.8deg); }
+  62% { transform: translate3d(-6px, 4px, 0) rotate(-0.6deg); }
+  75% { transform: translate3d(6px, -4px, 0) rotate(0.6deg); }
+  88% { transform: translate3d(-4px, 2px, 0) rotate(-0.4deg); }
+}
+
+.animate-troll-shake {
+  animation: troll-screen-shake 0.34s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-key-shake,
+  .animate-key-flash,
+  .animate-pb-shake,
+  .animate-elo-shake,
+  .animate-combo-flame {
+    animation: none !important;
+  }
 }

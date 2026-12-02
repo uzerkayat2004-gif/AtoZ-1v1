@@ -1,0 +1,178 @@
+import { ANTI_CHEAT_CONFIG, GAME_CONFIG } from './config';
+import type { KeyLogEntry } from './types';
+
+export type KeyLogValidationInput = {
+  keyLog: readonly KeyLogEntry[];
+  expectedLength: number;
+  startedAtMs: number;
+  serverNowMs: number;
+  falseStarted: boolean;
+  allowIncomplete?: boolean | undefined;
+  wallClockToleranceMs?: number | undefined;
+  minInterKeyGapMs?: number | undefined;
+  minValid26Ms?: number | undefined;
+  flagBelow26EquivalentMs?: number | undefined;
+};
+
+export type KeyLogValidationResult =
+  | {
+      valid: false;
+      reason:
+        | 'invalid-log-shape'
+        | 'non-increasing-timestamps'
+        | 'wrong-letter-order'
+        | 'duplicate-letter-hit'
+        | 'missing-stun-delay'
+        | 'missing-false-start-delay'
+        | 'impossible-key-gap'
+        | 'too-fast'
+        | 'wall-clock-mismatch'
+        | 'incomplete-sequence';
+    }
+  | {
+      valid: true;
+      completed: boolean;
+      reachedIndex: number;
+      timeMs: number | null;
+      equivalent26Ms: number | null;
+      flaggedUnverified: boolean;
+      mistakesInLog: number;
+      accuracyPct: number;
+    };
+
+export function validateKeyLog(input: KeyLogValidationInput): KeyLogValidationResult {
+  const {
+    keyLog,
+    expectedLength,
+    startedAtMs,
+    serverNowMs,
+    falseStarted,
+    allowIncomplete = false,
+  } = input;
+
+  const wallTolerance = input.wallClockToleranceMs ?? ANTI_CHEAT_CONFIG.wallClockToleranceMs;
+  const minGap = input.minInterKeyGapMs ?? ANTI_CHEAT_CONFIG.minInterKeyGapMs;
+  const minValid26 = input.minValid26Ms ?? ANTI_CHEAT_CONFIG.minValid26Ms;
+  const flagThreshold26 =
+    input.flagBelow26EquivalentMs ?? ANTI_CHEAT_CONFIG.flagBelow26EquivalentMs;
+
+  if (!Array.isArray(keyLog) || expectedLength <= 0) {
+    return { valid: false, reason: 'invalid-log-shape' };
+  }
+
+  let expectedCursor = 0;
+  let prevEventMs = -1;
+  let prevCorrectMs: number | null = null;
+  let pendingMistakeMs: number | null = null;
+  let mistakesInLog = 0;
+  const seenCorrectIndices = new Set<number>();
+
+  for (let i = 0; i < keyLog.length; i++) {
+    const entry = keyLog[i];
+    if (!Array.isArray(entry) || entry.length !== 3) {
+      return { valid: false, reason: 'invalid-log-shape' };
+    }
+
+    const [letterIndex, msSinceStart, correct] = entry;
+    if (
+      typeof letterIndex !== 'number' ||
+      !Number.isInteger(letterIndex) ||
+      typeof msSinceStart !== 'number' ||
+      !Number.isFinite(msSinceStart) ||
+      msSinceStart < 0 ||
+      typeof correct !== 'boolean'
+    ) {
+      return { valid: false, reason: 'invalid-log-shape' };
+    }
+
+    if (i === 0 && falseStarted && msSinceStart < ANTI_CHEAT_CONFIG.falseStartStunMs - 2) {
+      return { valid: false, reason: 'missing-false-start-delay' };
+    }
+
+    if (msSinceStart <= prevEventMs) {
+      return { valid: false, reason: 'non-increasing-timestamps' };
+    }
+
+    if (pendingMistakeMs !== null && msSinceStart - pendingMistakeMs < ANTI_CHEAT_CONFIG.mistakeStunMs - 2) {
+      return { valid: false, reason: 'missing-stun-delay' };
+    }
+
+    if (correct) {
+      if (seenCorrectIndices.has(letterIndex)) {
+        return { valid: false, reason: 'duplicate-letter-hit' };
+      }
+      if (letterIndex !== expectedCursor) {
+        return { valid: false, reason: 'wrong-letter-order' };
+      }
+      if (prevCorrectMs !== null && msSinceStart - prevCorrectMs < minGap) {
+        return { valid: false, reason: 'impossible-key-gap' };
+      }
+      seenCorrectIndices.add(letterIndex);
+      expectedCursor += 1;
+      prevCorrectMs = msSinceStart;
+      pendingMistakeMs = null;
+    } else {
+      if (letterIndex !== expectedCursor) {
+        return { valid: false, reason: 'wrong-letter-order' };
+      }
+      mistakesInLog += 1;
+      pendingMistakeMs = msSinceStart;
+    }
+
+    prevEventMs = msSinceStart;
+  }
+
+  const completed = expectedCursor === expectedLength;
+  const totalAttempts = expectedCursor + mistakesInLog;
+  const accuracyPct =
+    totalAttempts > 0
+      ? Math.max(0, Math.min(100, Math.round((expectedCursor / totalAttempts) * 1000) / 10))
+      : 100;
+
+  if (!completed) {
+    if (!allowIncomplete) {
+      return { valid: false, reason: 'incomplete-sequence' };
+    }
+    return {
+      valid: true,
+      completed: false,
+      reachedIndex: expectedCursor,
+      timeMs: null,
+      equivalent26Ms: null,
+      flaggedUnverified: false,
+      mistakesInLog,
+      accuracyPct,
+    };
+  }
+
+  const finalMs = prevCorrectMs ?? prevEventMs;
+  if (finalMs <= 0) {
+    return { valid: false, reason: 'too-fast' };
+  }
+
+  const minScaledTotalMs = Math.round(
+    (expectedLength / GAME_CONFIG.alphabetLength) * minValid26
+  );
+  if (finalMs < minScaledTotalMs) {
+    return { valid: false, reason: 'too-fast' };
+  }
+
+  const serverElapsedMs = serverNowMs - startedAtMs;
+  if (serverElapsedMs < finalMs - wallTolerance) {
+    return { valid: false, reason: 'wall-clock-mismatch' };
+  }
+
+  const equivalent26Ms = (finalMs * GAME_CONFIG.alphabetLength) / expectedLength;
+  const flaggedUnverified = equivalent26Ms < flagThreshold26;
+
+  return {
+    valid: true,
+    completed: true,
+    reachedIndex: expectedCursor,
+    timeMs: Math.round(finalMs),
+    equivalent26Ms: Math.round(equivalent26Ms),
+    flaggedUnverified,
+    mistakesInLog,
+    accuracyPct,
+  };
+}

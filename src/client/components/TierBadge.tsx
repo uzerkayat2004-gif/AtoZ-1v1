@@ -1,12 +1,12 @@
-import { TIERS } from '@/shared/elo';
-import type { TierName } from '@/shared/types';
+import { TIERS } from '../../shared/elo';
+import type { TierName } from '../../shared/types';
 
-interface TierBadgeProps {
+type TierBadgeProps = {
   tier: TierName;
-  size?: 'xs' | 'sm' | 'md' | 'lg';
-  showLabel?: boolean;
-  labelOverride?: string;
-}
+  size?: 'xs' | 'sm' | 'md' | 'lg' | undefined;
+  showLabel?: boolean | undefined;
+  labelOverride?: string | undefined;
+};
 
 export function TierBadge({
   tier,
@@ -15,6 +15,7 @@ export function TierBadge({
   labelOverride,
 }: TierBadgeProps) {
   const def = TIERS.find((t) => t.name === tier) ?? TIERS[0];
+  if (!def) return null;
 
   const iconSize =
     size === 'xs'
