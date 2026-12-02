@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { motion } from 'framer-motion';
-import { Award, Check, Crown, Medal, MessageSquare, SkipForward, Trophy, X } from 'lucide-react';
+import { ArrowLeft, Award, Check, Crown, Home, Medal, MessageSquare, SkipForward, Trophy, X } from 'lucide-react';
 import { canRunAsUser, showToast } from '@devvit/web/client';
 import { formatLocalTimeWithZone, getNextUtcResetMs } from '../../shared/calendar';
 import type { CupCeremonyOutcome } from '../../shared/cup';
@@ -21,6 +21,7 @@ type CupCeremonyModalProps = {
   todayPostUrl?: string | null | undefined;
   subredditName?: string | null | undefined;
   onClose: () => void;
+  onHome?: (() => void) | undefined;
 };
 
 const CONFETTI_COLORS = ['#F59E0B', '#6366F1', '#10B981', '#EC4899', '#38BDF8', '#F97316'];
@@ -34,6 +35,7 @@ export function CupCeremonyModal({
   todayPostUrl,
   subredditName,
   onClose,
+  onHome,
 }: CupCeremonyModalProps) {
   const [sharing, setSharing] = useState(false);
   const [sharedDone, setSharedDone] = useState(false);
@@ -145,10 +147,29 @@ export function CupCeremonyModal({
 
       <div className="glass-bezel relative z-10 w-full max-w-md">
         <div className="glass-chamber dot-matrix space-y-4 p-5 text-center sm:p-6">
-          <div className="flex items-center justify-between">
-            <span className="font-mono text-[11px] font-extrabold uppercase tracking-wider text-amber-500">
-              {isWinner ? '🏆 Daily Cup Champion' : 'Daily Cup Ceremony'}
-            </span>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={onClose}
+                className="btn btn-ghost btn-sm px-2 text-xs"
+                aria-label="Back"
+                data-testid="nav-back-btn"
+              >
+                <ArrowLeft className="h-4 w-4" />
+                Back
+              </button>
+              <button
+                type="button"
+                onClick={onHome ?? onClose}
+                className="btn btn-ghost btn-sm px-2 text-xs"
+                aria-label="Home"
+                data-testid="nav-home-btn"
+              >
+                <Home className="h-3.5 w-3.5" />
+                Home
+              </button>
+            </div>
             <button
               type="button"
               onClick={onClose}
@@ -158,6 +179,9 @@ export function CupCeremonyModal({
               <SkipForward className="h-3.5 w-3.5" />
               Skip
             </button>
+          </div>
+          <div className="font-mono text-[11px] font-extrabold uppercase tracking-wider text-amber-500">
+            {isWinner ? '🏆 Daily Cup Champion' : 'Daily Cup Ceremony'}
           </div>
 
           {/* Animated Trophy / Medal Drop */}

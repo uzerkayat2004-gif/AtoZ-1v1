@@ -45,7 +45,9 @@ export async function getOrAssignPostNumber(
   if (existing) {
     const parsed = Number.parseInt(existing, 10);
     if (Number.isFinite(parsed) && parsed >= 1) {
-      return Math.max(parsed, calendarDay);
+      // Preserve the exact day number assigned when this day's post was created
+      // so the Reddit post title ("AtoZ Day N") and card inside always match.
+      return parsed;
     }
   }
 

@@ -5,6 +5,7 @@ import {
   Clock,
   Copy,
   Ghost,
+  Home,
   Lock,
   Play,
   Radio,
@@ -49,6 +50,7 @@ type CustomChallengeViewPanelProps = {
   onPlayRun: (challengeId: string, isHostSetup: boolean) => void;
   onJoinedLiveRoom: (roomCode: string) => void;
   onBack: () => void;
+  onHome?: (() => void) | undefined;
   onRequireLogin: () => void;
 };
 
@@ -67,6 +69,7 @@ export function CustomChallengeViewPanel({
   onPlayRun,
   onJoinedLiveRoom,
   onBack,
+  onHome,
   onRequireLogin,
 }: CustomChallengeViewPanelProps) {
   const { challenge } = view;
@@ -388,15 +391,27 @@ export function CustomChallengeViewPanel({
   return (
     <div className="mx-auto flex w-full max-w-2xl flex-col gap-4 p-3 sm:p-5" data-testid="custom-challenge-screen">
       <div className="flex items-center justify-between gap-2">
-        <button
-          type="button"
-          onClick={onBack}
-          className="btn btn-ghost btn-sm px-2 text-xs"
-          data-testid="custom-challenge-back-btn"
-        >
-          <ArrowLeft className="h-4 w-4" />
-          Back
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={onBack}
+            className="btn btn-ghost btn-sm px-2 text-xs"
+            data-testid="custom-challenge-back-btn"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            Back
+          </button>
+          <button
+            type="button"
+            onClick={onHome ?? onBack}
+            className="btn btn-ghost btn-sm px-2 text-xs"
+            aria-label="Home"
+            data-testid="nav-home-btn"
+          >
+            <Home className="h-3.5 w-3.5" />
+            Home
+          </button>
+        </div>
 
         <div className="flex items-center gap-1">
           {!view.viewerIsHost && challenge.taunts && (

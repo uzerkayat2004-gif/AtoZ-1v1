@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Flag, Moon, Play, Sun, Volume2, VolumeX, X } from 'lucide-react';
+import { ArrowLeft, Flag, Home, Moon, Play, Sun, Volume2, VolumeX, X } from 'lucide-react';
 import { APP_VERSION } from '../../shared/config';
 import { getCountryByCode } from '../../shared/countries';
 import type {
@@ -14,6 +14,7 @@ import { CountryFlag } from './CountryFlag';
 type SettingsModalProps = {
   open: boolean;
   onClose: () => void;
+  onHome?: (() => void) | undefined;
   theme: ThemeMode;
   onToggleTheme: () => void;
   audioProfile: AudioProfile;
@@ -90,6 +91,7 @@ function VolumeRow({
 export function SettingsModal({
   open,
   onClose,
+  onHome,
   theme,
   onToggleTheme,
   audioProfile,
@@ -131,8 +133,30 @@ export function SettingsModal({
     >
       <div className="glass-bezel max-h-[90dvh] w-full max-w-md overflow-y-auto">
         <div className="glass-chamber space-y-3.5 p-4 sm:p-5">
-          <div className="flex items-center justify-between">
-            <h2 className="text-lg font-extrabold text-ink">Settings</h2>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={onClose}
+                className="btn btn-ghost btn-sm px-2 text-xs"
+                aria-label="Back"
+                data-testid="nav-back-btn"
+              >
+                <ArrowLeft className="h-4 w-4" />
+                Back
+              </button>
+              <button
+                type="button"
+                onClick={onHome ?? onClose}
+                className="btn btn-ghost btn-sm px-2 text-xs"
+                aria-label="Home"
+                data-testid="nav-home-btn"
+              >
+                <Home className="h-3.5 w-3.5" />
+                Home
+              </button>
+            </div>
+            <h2 className="text-base font-extrabold text-ink">Settings</h2>
             <button
               type="button"
               onClick={onClose}

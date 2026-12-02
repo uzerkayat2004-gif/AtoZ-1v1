@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Check, Search, X } from 'lucide-react';
+import { ArrowLeft, Check, Home, Search, X } from 'lucide-react';
 import { COUNTRY_CONFIG } from '../../shared/config';
 import {
   COUNTRIES,
@@ -18,6 +18,7 @@ type CountryPickerModalProps = {
   subtitle?: string | undefined;
   onSaved: (profile: PlayerProfile, standing: RankedStanding) => void;
   onClose: () => void;
+  onHome?: (() => void) | undefined;
 };
 
 export function CountryPickerModal({
@@ -27,6 +28,7 @@ export function CountryPickerModal({
   subtitle = 'Pick your flag for Regional & Country leaderboards. You can change it once every 30 days.',
   onSaved,
   onClose,
+  onHome,
 }: CountryPickerModalProps) {
   const guessed = useMemo(
     () => (profile.countryChosen ? profile.countryCode : detectDefaultCountryCode()),
@@ -70,10 +72,28 @@ export function CountryPickerModal({
     >
       <div className="glass-bezel w-full max-w-md">
         <div className="glass-chamber space-y-3.5 p-4 sm:p-5">
-          <div className="flex items-start justify-between gap-2">
-            <div>
-              <h2 className="text-lg font-extrabold text-ink">{title}</h2>
-              <p className="text-xs font-medium text-ink-2">{subtitle}</p>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={onClose}
+                className="btn btn-ghost btn-sm px-2 text-xs"
+                aria-label="Back"
+                data-testid="nav-back-btn"
+              >
+                <ArrowLeft className="h-4 w-4" />
+                Back
+              </button>
+              <button
+                type="button"
+                onClick={onHome ?? onClose}
+                className="btn btn-ghost btn-sm px-2 text-xs"
+                aria-label="Home"
+                data-testid="nav-home-btn"
+              >
+                <Home className="h-3.5 w-3.5" />
+                Home
+              </button>
             </div>
             <button
               type="button"
@@ -83,6 +103,10 @@ export function CountryPickerModal({
             >
               <X className="h-4 w-4" />
             </button>
+          </div>
+          <div>
+            <h2 className="text-lg font-extrabold text-ink">{title}</h2>
+            <p className="text-xs font-medium text-ink-2">{subtitle}</p>
           </div>
 
           {daysLocked > 0 && (

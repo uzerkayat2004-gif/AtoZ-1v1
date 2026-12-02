@@ -236,7 +236,9 @@ api.get('/init', async (c) => {
   ]);
 
   const rawPostNum = readPostNumberFromPostData(context.postData);
-  const postNumber = Math.max(rawPostNum ?? postDayNumber, postDayNumber);
+  // Trust the post's own stored postNumber (from when its "AtoZ Day N" title was created)
+  // so old posts and new posts always show the exact same day number on title and card.
+  const postNumber = rawPostNum ?? postDayNumber;
   const [daily, postDaily, postedCommentLock] = await Promise.all([
     getEffectiveDailyMetadata(todayKey, todayPostNumber),
     getEffectiveDailyMetadata(activePostDayKey, postNumber),

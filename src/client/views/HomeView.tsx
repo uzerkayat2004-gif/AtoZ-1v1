@@ -48,6 +48,7 @@ import { CareerView } from '../components/CareerView';
 import { CountryFlag } from '../components/CountryFlag';
 import { CupView } from '../components/CupView';
 import { Logo } from '../components/Logo';
+import { ScreenNavBar } from '../components/ScreenNavBar';
 import { TierBadge } from '../components/TierBadge';
 import { TopAudioControls } from '../components/TopAudioControls';
 import { getServerNowMs } from '../engine/apiClient';
@@ -86,6 +87,8 @@ type HomeViewProps = {
   onOpenMyChallenges: () => void;
   onStartSprint: () => void;
   onStartBotDojo: (bot: BotPreset, seq: SequenceMode, fmt: SeriesFormat) => void;
+  onOpenFinalBoards?: (() => void) | undefined;
+  onPlayTodayPost?: (() => void) | undefined;
   onRequireLogin: () => void;
 };
 
@@ -128,9 +131,12 @@ export function HomeView({
   onOpenMyChallenges,
   onStartSprint,
   onStartBotDojo,
+  onOpenFinalBoards,
+  onPlayTodayPost,
   onRequireLogin,
 }: HomeViewProps) {
   const [modesSub, setModesSub] = useState<'grid' | 'dojo'>('grid');
+  const [tabHistory, setTabHistory] = useState<ShellNavTab[]>([]);
   const [dojoSeq, setDojoSeq] = useState<SequenceMode>('classic');
   const [dojoFmt, setDojoFmt] = useState<SeriesFormat>(3);
   const [podiumTab, setPodiumTab] = useState<'solo' | '1v1' | 'twist' | 'troll' | 'cup'>('solo');
@@ -157,7 +163,7 @@ export function HomeView({
   } = init;
   const resetShortLabel = formatLocalResetTimeShort(nowMs);
   const shortDateLabel = formatShortUtcDate(daily.dayKey);
-  const displayDayNumber = Math.max(daily.postNumber, profile?.streak ?? 1);
+  const displayDayNumber = daily.postNumber;
   const activeAnnouncer = getDailyAnnouncerForDay(init.postDayKey);
   const announcerName = voiceState?.announcerName ?? activeAnnouncer.name;
   const announcerArchetype = voiceState?.announcerArchetype ?? activeAnnouncer.archetype;
@@ -215,8 +221,31 @@ export function HomeView({
 
   const switchTab = (tab: ShellNavTab) => {
     soundEngine.unlockFromGesture();
+    if (tab !== activeTab) {
+      setTabHistory((prev) => [...prev.slice(-15), activeTab]);
+    }
     onSelectTab(tab);
     if (tab === 'modes') setModesSub('grid');
+  };
+
+  const handleSubTabBack = () => {
+    if (activeTab === 'modes' && modesSub === 'dojo') {
+      setModesSub('grid');
+      return;
+    }
+    if (tabHistory.length > 0) {
+      const prevTab = tabHistory[tabHistory.length - 1] ?? 'today';
+      setTabHistory((prev) => prev.slice(0, -1));
+      onSelectTab(prevTab);
+      return;
+    }
+    onSelectTab('today');
+  };
+
+  const handleGoHomeTab = () => {
+    setTabHistory([]);
+    setModesSub('grid');
+    onSelectTab('today');
   };
 
   const ruleDebugEnabled =
@@ -419,9 +448,49 @@ export function HomeView({
 
         {/* Main Content Area */}
         <main className="min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-3 pt-3 pb-20 sm:px-6 sm:pt-4 sm:pb-0 lg:px-8">
+        {activeTab !== 'today' && (
+          <div className="mx-auto mb-2.5 w-full max-w-3xl">
+            <ScreenNavBar
+              onBack={handleSubTabBack}
+              onHome={handleGoHomeTab}
+              backLabel={activeTab === 'modes' && modesSub === 'dojo' ? 'All Modes' : 'Back'}
+            />
+          </div>
+        )}
         {/* TAB 1: TODAY (Default) — Clean single-column layout */}
         {activeTab === 'today' && (
           <div className="mx-auto flex w-full max-w-3xl flex-col gap-3.5" data-testid="today-clean-layout">
+            {init.isPastDayPost && (
+              <div
+                className="subtile flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-accent/25 px-3.5 py-2 text-xs"
+                data-testid="past-post-home-banner"
+              >
+                <span className="font-bold text-ink-2">
+                  Opened from {init.postDaily.formattedDate} post · Playing today&apos;s AtoZ
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {onOpenFinalBoards && (
+                    <button
+                      type="button"
+                      onClick={onOpenFinalBoards}
+                      className="btn btn-ghost btn-sm px-2 text-xs"
+                      data-testid="home-open-final-boards-btn"
+                    >
+                      Final boards
+                    </button>
+                  )}
+                  {onPlayTodayPost && init.todayPostUrl && (
+                    <button
+                      type="button"
+                      onClick={onPlayTodayPost}
+                      className="btn btn-primary btn-sm px-2.5 text-xs"
+                    >
+                      Open today&apos;s post
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
             {/* a) One compact line: "Day N · Dec 1" + streak + "Resets 5:30 AM IST" */}
             <div
               className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-0.5"

@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   Bot,
   Crown,
   FastForward,
+  Home,
   Pause,
   Play,
   SkipForward,
@@ -239,6 +241,38 @@ function CupWatchPlayer({
     >
       <div className="glass-bezel w-full max-w-2xl">
         <div className="glass-chamber dot-matrix space-y-4 p-4 sm:p-6">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={onClose}
+                className="btn btn-ghost btn-sm px-2 text-xs"
+                aria-label="Back"
+                data-testid="nav-back-btn"
+              >
+                <ArrowLeft className="h-4 w-4" />
+                Back
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                className="btn btn-ghost btn-sm px-2 text-xs"
+                aria-label="Home"
+                data-testid="nav-home-btn"
+              >
+                <Home className="h-3.5 w-3.5" />
+                Home
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="btn btn-ghost btn-sm px-2"
+              aria-label="Close replay"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
           <div className="flex items-start justify-between gap-2">
             <div>
               <div className="inline-flex items-center gap-1.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-accent">

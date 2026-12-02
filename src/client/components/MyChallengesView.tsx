@@ -9,6 +9,7 @@ import {
   ExternalLink,
   Ghost,
   History,
+  Home,
   Loader2,
   LogIn,
   Plus,
@@ -53,6 +54,7 @@ type MyChallengesViewProps = {
   onCreateChallenge: (params: CreateCustomChallengeSubmitParams) => Promise<boolean> | void;
   onRequireLogin?: (() => void) | undefined;
   onBack: () => void;
+  onHome?: (() => void) | undefined;
 };
 
 function formatShortDate(ms: number): string {
@@ -133,6 +135,7 @@ export function MyChallengesView({
   onCreateChallenge,
   onRequireLogin,
   onBack,
+  onHome,
 }: MyChallengesViewProps) {
   const [step, setStep] = useState<HubStep>('list');
   const [tab, setTab] = useState<MyChallengesTab>('active');
@@ -300,17 +303,29 @@ export function MyChallengesView({
         className="mx-auto w-full max-w-2xl space-y-4 overflow-x-hidden px-3 py-3 pb-10 sm:px-5 sm:py-5"
         data-testid="challenges-hub-create-step"
       >
-        {/* Same Hub Top Bar with Back Arrow to List */}
+        {/* Same Hub Top Bar with Back Arrow + Home */}
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={() => setStep('list')}
-            className="btn btn-ghost btn-sm"
-            data-testid="hub-create-back-btn"
-          >
-            <ArrowLeft className="h-4 w-4" />
-            Back to Challenges
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setStep('list')}
+              className="btn btn-ghost btn-sm"
+              data-testid="hub-create-back-btn"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              Back to Challenges
+            </button>
+            <button
+              type="button"
+              onClick={onHome ?? onBack}
+              className="btn btn-ghost btn-sm px-2 text-xs"
+              aria-label="Home"
+              data-testid="nav-home-btn"
+            >
+              <Home className="h-3.5 w-3.5" />
+              Home
+            </button>
+          </div>
 
           {onToggleMusic && onToggleSound && (
             <TopAudioControls
@@ -358,15 +373,27 @@ export function MyChallengesView({
     >
       {/* Top Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <button
-          type="button"
-          onClick={onBack}
-          className="btn btn-ghost btn-sm"
-          data-testid="my-challenges-back-btn"
-        >
-          <ArrowLeft className="h-4 w-4" />
-          Back
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={onBack}
+            className="btn btn-ghost btn-sm"
+            data-testid="my-challenges-back-btn"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            Back
+          </button>
+          <button
+            type="button"
+            onClick={onHome ?? onBack}
+            className="btn btn-ghost btn-sm px-2 text-xs"
+            aria-label="Home"
+            data-testid="nav-home-btn"
+          >
+            <Home className="h-3.5 w-3.5" />
+            Home
+          </button>
+        </div>
 
         <div className="flex items-center gap-1.5">
           {onToggleMusic && onToggleSound && (
