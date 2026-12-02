@@ -508,6 +508,7 @@ export type CupFinishMatchRequest = {
     falseStarted: boolean;
     timedOut: boolean;
   }>;
+  practiceGuideUsed?: boolean | undefined;
 };
 
 export type CupFinishMatchResponse = {

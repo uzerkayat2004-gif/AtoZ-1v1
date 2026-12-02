@@ -1,5 +1,5 @@
 import { redis } from '@devvit/web/server';
-import { getYesterdayDayKey } from '../../shared/calendar';
+import { getUtcDayKey, getYesterdayDayKey } from '../../shared/calendar';
 import { ALPHABET } from '../../shared/sequences';
 import { extractOffsetsFromKeyLog } from '../../shared/ghosts';
 import { validateKeyLog } from '../../shared/validation';
@@ -38,9 +38,12 @@ import { BOARD_CONFIG } from '../../shared/config';
 import { awardCupChampionFlair } from './redditHelpers';
 import {
   REDIS_KEYS,
+  createRandomId,
   incrementCupChampionWin,
   incrementCupPodium,
   markPlayerRacedToday,
+  recordFlaggedRun,
+  tryAcquireAtomicLock,
 } from './redisStore';
 
 type StoredCupDay = {
@@ -95,13 +98,10 @@ async function writeStoredCupDay(state: StoredCupDay): Promise<void> {
 
 async function acquireCupLock(dayKey: string): Promise<boolean> {
   const lockKey = REDIS_KEYS.cupLock(dayKey);
-  for (let i = 0; i < 6; i++) {
-    const existing = await redis.get(lockKey);
-    if (!existing) {
-      await redis.set(lockKey, '1', { expiration: new Date(Date.now() + 3000) });
-      return true;
-    }
-    await new Promise((r) => setTimeout(r, 40));
+  for (let i = 0; i < 12; i++) {
+    const acquired = await tryAcquireAtomicLock(lockKey, 12);
+    if (acquired) return true;
+    await new Promise((r) => setTimeout(r, 60));
   }
   return false;
 }
@@ -192,55 +192,70 @@ async function applyCupProgression(
     next.champion = playoffRes.champion;
   }
 
+  let pendingChampFlair: { userId: string; username: string } | null = null;
+
   if (next.champion && !next.championRewardApplied) {
+    const wonRewardLock = await tryAcquireAtomicLock(
+      `cup:rewardLock:${next.dayKey}`,
+      BOARD_CONFIG.dailyKeyTtlSec * 4
+    );
     next.championRewardApplied = true;
-    const champRecord: YesterdayChampRecord = {
-      dayKey: next.dayKey,
-      username: next.champion.username,
-      isBot: next.champion.isBot,
-    };
-    await redis.set(REDIS_KEYS.cupYesterdayChamp(next.dayKey), JSON.stringify(champRecord), {
-      expiration: new Date(Date.now() + BOARD_CONFIG.dailyKeyTtlSec * 4 * 1000),
-    });
-
-    if (canReceiveCupChampionRewards(next.champion)) {
-      await incrementCupChampionWin(next.champion.userId, nowMs);
-      await incrementCupPodium(next.champion.userId);
-      await awardCupChampionFlair({
-        userId: next.champion.userId,
+    if (wonRewardLock) {
+      const champRecord: YesterdayChampRecord = {
+        dayKey: next.dayKey,
         username: next.champion.username,
-        isBot: false,
+        isBot: next.champion.isBot,
+      };
+      await redis.set(REDIS_KEYS.cupYesterdayChamp(next.dayKey), JSON.stringify(champRecord), {
+        expiration: new Date(Date.now() + BOARD_CONFIG.dailyKeyTtlSec * 4 * 1000),
       });
-      console.info(`[cup] Champion crowned for ${next.dayKey}: u/${next.champion.username}`);
-    } else {
-      console.info(
-        `[cup] Bots took the Cup for ${next.dayKey} (${next.champion.username}); no Champion flair/win awarded`
-      );
-    }
 
-    // Credit Top-3 podium finishes for runner-up and semifinalists
-    const finalMatch = next.playoffMatches.find((m) => m.roundKind === 'final');
-    const semiMatches = next.playoffMatches.filter((m) => m.roundKind === 'semis');
-    const podiumIds = new Set<string>();
-    if (finalMatch?.p1 && finalMatch.p2 && finalMatch.winnerUserId) {
-      const runnerUp =
-        finalMatch.p1.userId === finalMatch.winnerUserId ? finalMatch.p2 : finalMatch.p1;
-      if (!runnerUp.isBot) podiumIds.add(runnerUp.userId);
-    }
-    for (const sm of semiMatches) {
-      if (sm.p1 && sm.p2 && sm.winnerUserId) {
-        const loser = sm.p1.userId === sm.winnerUserId ? sm.p2 : sm.p1;
-        if (!loser.isBot) podiumIds.add(loser.userId);
+      if (canReceiveCupChampionRewards(next.champion)) {
+        await incrementCupChampionWin(next.champion.userId, nowMs);
+        await incrementCupPodium(next.champion.userId);
+        pendingChampFlair = {
+          userId: next.champion.userId,
+          username: next.champion.username,
+        };
+        console.info(`[cup] Champion crowned for ${next.dayKey}: u/${next.champion.username}`);
+      } else {
+        console.info(
+          `[cup] Bots took the Cup for ${next.dayKey} (${next.champion.username}); no Champion flair/win awarded`
+        );
       }
-    }
-    for (const uid of podiumIds) {
-      await incrementCupPodium(uid);
+
+      // Credit Top-3 podium finishes for runner-up and semifinalists
+      const finalMatch = next.playoffMatches.find((m) => m.roundKind === 'final');
+      const semiMatches = next.playoffMatches.filter((m) => m.roundKind === 'semis');
+      const podiumIds = new Set<string>();
+      if (finalMatch?.p1 && finalMatch.p2 && finalMatch.winnerUserId) {
+        const runnerUp =
+          finalMatch.p1.userId === finalMatch.winnerUserId ? finalMatch.p2 : finalMatch.p1;
+        if (!runnerUp.isBot) podiumIds.add(runnerUp.userId);
+      }
+      for (const sm of semiMatches) {
+        if (sm.p1 && sm.p2 && sm.winnerUserId) {
+          const loser = sm.p1.userId === sm.winnerUserId ? sm.p2 : sm.p1;
+          if (!loser.isBot) podiumIds.add(loser.userId);
+        }
+      }
+      for (const uid of podiumIds) {
+        await incrementCupPodium(uid);
+      }
     }
   }
 
   const windowPhase = getCupPhaseAtTime(next.dayKey, nowMs, next.bracketSize);
   next.phase = next.champion ? 'finished' : windowPhase.phase;
   next.updatedAt = nowMs;
+  if (pendingChampFlair) {
+    // External Reddit flair call runs non-blocking so lock release isn't delayed
+    void awardCupChampionFlair({
+      userId: pendingChampFlair.userId,
+      username: pendingChampFlair.username,
+      isBot: false,
+    }).catch(() => undefined);
+  }
   return next;
 }
 
@@ -249,7 +264,10 @@ async function mutateCupAtomic(
   nowMs: number,
   mutator: (state: StoredCupDay) => StoredCupDay | Promise<StoredCupDay>
 ): Promise<StoredCupDay> {
-  await acquireCupLock(dayKey);
+  const locked = await acquireCupLock(dayKey);
+  if (!locked) {
+    throw new Error('Daily Cup is busy updating — please retry in a moment.');
+  }
   try {
     const existing = (await readStoredCupDay(dayKey)) ?? makeInitialStoredCup(dayKey, nowMs);
     const updated = await mutator(existing);
@@ -266,8 +284,16 @@ export async function syncCupStateForDay(
   nowMs: number = Date.now()
 ): Promise<StoredCupDay> {
   const existing = await readStoredCupDay(dayKey);
+  const todayKey = getUtcDayKey(nowMs);
   if (!existing) {
+    // Do NOT create/write fake past or future bot Cups on GET requests for non-today dates
+    if (dayKey !== todayKey) {
+      return makeInitialStoredCup(dayKey, nowMs);
+    }
     return mutateCupAtomic(dayKey, nowMs, (s) => s);
+  }
+  if (dayKey !== todayKey) {
+    return existing;
   }
   const expectedWindow = getCupPhaseAtTime(dayKey, nowMs, existing.bracketSize);
   const preLockSchedule = getCupWindowSchedule(dayKey, existing.bracketSize);
@@ -491,6 +517,12 @@ export async function joinTodaysCup(
   profile: PlayerProfile,
   nowMs: number = Date.now()
 ): Promise<{ ok: true; view: CupTournamentView } | { ok: false; error: string }> {
+  if (dayKey !== getUtcDayKey(nowMs)) {
+    return {
+      ok: false,
+      error: "You can only join today's Daily Cup.",
+    };
+  }
   const state = await syncCupStateForDay(dayKey, nowMs);
   if (state.groupsLocked || state.phase !== 'joining') {
     return {
@@ -530,6 +562,9 @@ export async function startCupMatchSession(
   profile: PlayerProfile,
   nowMs: number = Date.now()
 ): Promise<{ ok: true; session: CupStartMatchResponse } | { ok: false; error: string }> {
+  if (dayKey !== getUtcDayKey(nowMs)) {
+    return { ok: false, error: 'You can only play matches in today\'s Daily Cup.' };
+  }
   const state = await syncCupStateForDay(dayKey, nowMs);
   const match = findMatchInState(state, matchId);
   if (!match) {
@@ -616,6 +651,23 @@ export async function startCupMatchSession(
     });
   }
 
+  // Record a server-issued session start timestamp so /cup/match/finish cannot skip /start or forge elapsed time
+  const sessionKey = REDIS_KEYS.cupSession(dayKey, match.matchId, profile.userId);
+  const existingSessionRaw = await redis.get(sessionKey);
+  if (!existingSessionRaw) {
+    const ttlMs = match.limitMs * match.seriesFormat + 180_000;
+    await redis.set(
+      sessionKey,
+      JSON.stringify({
+        issuedAtMs: nowMs,
+        matchId: match.matchId,
+        userId: profile.userId,
+        used: false,
+      }),
+      { expiration: new Date(nowMs + ttlMs) }
+    );
+  }
+
   return {
     ok: true,
     session: {
@@ -636,6 +688,12 @@ export async function submitCupMatchFinish(
   profile: PlayerProfile,
   nowMs: number = Date.now()
 ): Promise<{ ok: true; response: CupFinishMatchResponse } | { ok: false; error: string }> {
+  if (req.practiceGuideUsed) {
+    return { ok: false, error: 'Keyboard guide is disabled in Daily Cup matches.' };
+  }
+  if (req.dayKey !== getUtcDayKey(nowMs)) {
+    return { ok: false, error: 'You can only submit results for today\'s Daily Cup.' };
+  }
   if (!Array.isArray(req.rounds) || req.rounds.length === 0) {
     return { ok: false, error: 'Missing Cup match rounds.' };
   }
@@ -654,31 +712,90 @@ export async function submitCupMatchFinish(
   if (preMatch.playedBy.includes(profile.userId)) {
     return { ok: false, error: 'Sitting already recorded for this match.' };
   }
+  if (nowMs < preMatch.windowStartAt) {
+    return { ok: false, error: 'This Cup round window is not open yet.' };
+  }
+  if (nowMs >= preMatch.windowEndAt) {
+    return { ok: false, error: 'This Cup round window has already closed.' };
+  }
 
+  // Require and atomically consume the server-issued Cup session token from /cup/match/start
+  const sessionKey = REDIS_KEYS.cupSession(req.dayKey, preMatch.matchId, profile.userId);
+  const sessionRaw = await redis.get(sessionKey);
+  if (!sessionRaw) {
+    return { ok: false, error: 'Cup match session not started or expired.' };
+  }
+  let sessionData: { issuedAtMs: number; userId: string; used: boolean };
+  try {
+    sessionData = JSON.parse(sessionRaw) as { issuedAtMs: number; userId: string; used: boolean };
+  } catch {
+    return { ok: false, error: 'Invalid Cup match session.' };
+  }
+  if (sessionData.used || sessionData.userId !== profile.userId) {
+    return { ok: false, error: 'Cup match session already used.' };
+  }
+
+  const minRoundsRequired = Math.ceil(preMatch.seriesFormat / 2);
+  if (req.rounds.length < minRoundsRequired || req.rounds.length > preMatch.seriesFormat) {
+    return {
+      ok: false,
+      error: `Expected at least ${minRoundsRequired} rounds for this Bo${preMatch.seriesFormat} Cup match.`,
+    };
+  }
+
+  const seenRoundNumbers = new Set<number>();
   // Validate every round's key log cleanly before mutating tournament state
   const validatedRounds: CupSittingRecord['rounds'] = [];
+  let cumulativeRoundTimeMs = 0;
   for (const r of req.rounds) {
     if (
       typeof r.roundNumber !== 'number' ||
+      !Number.isInteger(r.roundNumber) ||
       r.roundNumber < 1 ||
       r.roundNumber > preMatch.seriesFormat ||
+      seenRoundNumbers.has(r.roundNumber) ||
       !Array.isArray(r.keyLog)
     ) {
       return { ok: false, error: 'Invalid round payload.' };
     }
+    seenRoundNumbers.add(r.roundNumber);
     const validation = validateKeyLog({
       keyLog: r.keyLog,
       expectedLength: ALPHABET.length,
-      startedAtMs: nowMs - preMatch.limitMs * preMatch.seriesFormat,
+      startedAtMs: sessionData.issuedAtMs,
       serverNowMs: nowMs,
       falseStarted: Boolean(r.falseStarted),
       allowIncomplete: Boolean(r.timedOut),
-      wallClockToleranceMs: preMatch.limitMs * (preMatch.seriesFormat + 2),
+      wallClockToleranceMs: 1_500,
+      maxKeyTimestampMs: preMatch.limitMs + 2_000,
     });
     if (!validation.valid) {
       return { ok: false, error: `Rejected keyLog in R${r.roundNumber}: ${validation.reason}` };
     }
+    if (validation.timeMs !== null) {
+      cumulativeRoundTimeMs += validation.timeMs;
+    }
+    if (validation.flaggedUnverified && validation.timeMs !== null) {
+      await recordFlaggedRun({
+        id: createRandomId('flag'),
+        userId: profile.userId,
+        username: profile.username,
+        dayKey: req.dayKey,
+        mode: 'solo-daily',
+        timeMs: validation.timeMs,
+        equivalent26Ms: validation.equivalent26Ms ?? validation.timeMs,
+        letterCount: ALPHABET.length,
+        scoreValue: validation.timeMs,
+        boardKey: REDIS_KEYS.lbCupWins,
+        matchId: preMatch.matchId,
+        createdAt: nowMs,
+        status: 'pending',
+      }).catch(() => undefined);
+    }
+
+    // Flagged (< 2.6s equivalent) runs cannot count as valid Cup round wins
     const withinLimit =
+      !validation.flaggedUnverified &&
       validation.completed &&
       validation.timeMs !== null &&
       validation.timeMs <= preMatch.limitMs;
@@ -694,6 +811,22 @@ export async function submitCupMatchFinish(
       keyLog: r.keyLog,
     });
   }
+
+  // Real wall clock since /cup/match/start must cover the total time of all submitted rounds
+  const realSeriesElapsedMs = nowMs - sessionData.issuedAtMs;
+  if (cumulativeRoundTimeMs > 0 && realSeriesElapsedMs < cumulativeRoundTimeMs - 1_500) {
+    return { ok: false, error: 'Rejected Cup sitting: wall-clock-mismatch.' };
+  }
+
+  const wonSessionConsume = await tryAcquireAtomicLock(`${sessionKey}:used`, 300);
+  if (!wonSessionConsume) {
+    return { ok: false, error: 'Cup match session already used.' };
+  }
+  await redis.set(
+    sessionKey,
+    JSON.stringify({ ...sessionData, used: true }),
+    { expiration: new Date(nowMs + 60_000) }
+  );
 
   await markPlayerRacedToday(req.dayKey, profile.userId);
 

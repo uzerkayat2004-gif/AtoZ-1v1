@@ -405,6 +405,7 @@ export function validateTrollKeyLog(params: {
   serverNowMs: number;
   fakeGoPenaltyMs?: number | undefined;
   allowIncomplete?: boolean | undefined;
+  maxWallClockLagMs?: number | undefined;
 }): {
   valid: boolean;
   reason?: string | undefined;
@@ -414,8 +415,10 @@ export function validateTrollKeyLog(params: {
   totalTimeMs: number | null;
   reachedIndex: number;
   accuracyPct: number;
+  flaggedUnverified: boolean;
 } {
-  const { pranks, keyLog, startedAtMs, serverNowMs, allowIncomplete = false } = params;
+  const { pranks, keyLog, startedAtMs, serverNowMs, allowIncomplete = false, maxWallClockLagMs } =
+    params;
   const { expectedSequenceLength, expectedCorrectHits } = computeExpectedTrollHitCount(pranks);
   const hasFakeGo = pranks.some((p) => p.kind === 'fake-go');
   const penaltyMs =
@@ -423,7 +426,33 @@ export function validateTrollKeyLog(params: {
       ? TROLL_FAKE_GO_PENALTY_MS
       : 0;
 
-  let lastTime = 0;
+  const fail = (reason: string, reachedIndex = 0, accuracyPct = 100) => ({
+    valid: false,
+    reason,
+    completed: false,
+    rawTypingMs: null,
+    penaltyMs,
+    totalTimeMs: null,
+    reachedIndex,
+    accuracyPct,
+    flaggedUnverified: false,
+  });
+
+  const maxLogEntries = Math.max(expectedSequenceLength * 10, 512);
+  if (!Array.isArray(keyLog) || keyLog.length > maxLogEntries) {
+    return fail('malformed-keylog');
+  }
+
+  const rewindTriggers = pranks.filter((p) => p.kind === 'rewind').map((p) => p.triggerIndex);
+  const doubleTapIndices = new Set(
+    pranks.filter((p) => p.kind === 'double-tap').map((p) => p.triggerIndex)
+  );
+  const usedRewinds = new Set<number>();
+  const usedDoubleTaps = new Set<number>();
+  const hasDetour = pranks.some((p) => p.kind === 'detour');
+
+  let prevEventMs = -1;
+  let prevCorrectMs: number | null = null;
   let lastIndex = -1;
   let correctHits = 0;
   let mistakes = 0;
@@ -431,52 +460,56 @@ export function validateTrollKeyLog(params: {
 
   for (const entry of keyLog) {
     if (!Array.isArray(entry) || entry.length < 3) {
-      return {
-        valid: false,
-        reason: 'malformed-keylog',
-        completed: false,
-        rawTypingMs: null,
-        penaltyMs,
-        totalTimeMs: null,
-        reachedIndex: 0,
-        accuracyPct: 100,
-      };
+      return fail('malformed-keylog');
     }
     const [idx, ms, correct] = entry;
     if (
-      !Number.isFinite(idx) ||
+      typeof idx !== 'number' ||
+      !Number.isInteger(idx) ||
+      typeof ms !== 'number' ||
       !Number.isFinite(ms) ||
       typeof correct !== 'boolean' ||
       idx < 0 ||
       idx >= expectedSequenceLength ||
       ms < 0
     ) {
-      return {
-        valid: false,
-        reason: 'out-of-range-entry',
-        completed: false,
-        rawTypingMs: null,
-        penaltyMs,
-        totalTimeMs: null,
-        reachedIndex: 0,
-        accuracyPct: 100,
-      };
+      return fail('out-of-range-entry');
     }
-    if (ms < lastTime) {
-      return {
-        valid: false,
-        reason: 'non-monotonic-timestamp',
-        completed: false,
-        rawTypingMs: null,
-        penaltyMs,
-        totalTimeMs: null,
-        reachedIndex: 0,
-        accuracyPct: 100,
-      };
+    if (ms <= prevEventMs) {
+      return fail('non-monotonic-timestamp');
     }
-    lastTime = ms;
+    prevEventMs = ms;
 
     if (correct) {
+      if (prevCorrectMs !== null && ms - prevCorrectMs < 25) {
+        return fail('impossible-key-gap');
+      }
+      if (lastIndex === -1) {
+        if (idx !== 0) {
+          return fail('wrong-letter-order');
+        }
+      } else if (idx === lastIndex + 1) {
+        // Normal forward step
+      } else if (
+        idx === lastIndex &&
+        (doubleTapIndices.has(idx) || (hasDetour && doubleTapIndices.has(idx - 1))) &&
+        !usedDoubleTaps.has(idx)
+      ) {
+        usedDoubleTaps.add(idx);
+      } else if (idx < lastIndex && lastIndex - idx <= 3 && rewindTriggers.length > 0) {
+        // Allow rewind rollback once per rewind prank trigger (accounting for detour index shift)
+        const matchingRewind = rewindTriggers.find(
+          (trig) => !usedRewinds.has(trig) && (lastIndex === trig || (hasDetour && lastIndex === trig + 1))
+        );
+        if (matchingRewind === undefined) {
+          return fail('wrong-letter-order');
+        }
+        usedRewinds.add(matchingRewind);
+      } else {
+        return fail('wrong-letter-order');
+      }
+
+      prevCorrectMs = ms;
       correctHits++;
       lastIndex = idx;
       if (idx > maxIndex) maxIndex = idx;
@@ -493,16 +526,7 @@ export function validateTrollKeyLog(params: {
       : 100;
 
   if (!completed && !allowIncomplete) {
-    return {
-      valid: false,
-      reason: 'incomplete-troll-run',
-      completed: false,
-      rawTypingMs: null,
-      penaltyMs,
-      totalTimeMs: null,
-      reachedIndex: Math.max(0, maxIndex + 1),
-      accuracyPct,
-    };
+    return fail('incomplete-troll-run', Math.max(0, maxIndex + 1), accuracyPct);
   }
 
   if (!completed) {
@@ -514,23 +538,26 @@ export function validateTrollKeyLog(params: {
       totalTimeMs: null,
       reachedIndex: Math.max(0, maxIndex + 1),
       accuracyPct,
+      flaggedUnverified: false,
     };
   }
 
-  const rawTypingMs = Math.max(1_500, Math.round(lastTime));
-  const totalElapsedWindowMs = serverNowMs - startedAtMs + 5_000;
-  if (rawTypingMs > totalElapsedWindowMs || rawTypingMs < 1_500) {
-    return {
-      valid: false,
-      reason: 'clock-mismatch',
-      completed: false,
-      rawTypingMs: null,
-      penaltyMs,
-      totalTimeMs: null,
-      reachedIndex: expectedSequenceLength,
-      accuracyPct,
-    };
+  const rawTypingMs = Math.round(prevCorrectMs ?? prevEventMs);
+  const minFloorMs = Math.max(1_500, Math.round((expectedSequenceLength / 26) * 1_500));
+  if (rawTypingMs < minFloorMs) {
+    return fail('too-fast', expectedSequenceLength, accuracyPct);
   }
+
+  const serverElapsedMs = serverNowMs - startedAtMs;
+  if (serverElapsedMs < rawTypingMs - 300) {
+    return fail('clock-mismatch', expectedSequenceLength, accuracyPct);
+  }
+  if (maxWallClockLagMs !== undefined && serverElapsedMs > rawTypingMs + maxWallClockLagMs) {
+    return fail('clock-mismatch', expectedSequenceLength, accuracyPct);
+  }
+
+  const equivalent26Ms = (rawTypingMs * 26) / expectedSequenceLength;
+  const flaggedUnverified = equivalent26Ms < 2_600;
 
   void expectedCorrectHits;
   const totalTimeMs = rawTypingMs + penaltyMs;
@@ -542,6 +569,7 @@ export function validateTrollKeyLog(params: {
     totalTimeMs,
     reachedIndex: expectedSequenceLength,
     accuracyPct,
+    flaggedUnverified,
   };
 }
 

@@ -1,4 +1,9 @@
 import { formatLocalAndUtcTime, formatLocalTimeWithZone } from './calendar';
+import {
+  containsUnsafeLinkOrMarkup,
+  isRedditSafeChallengeText,
+  sanitizeUserVisibleText,
+} from './communityChallenge';
 import { CUSTOM_RULES, type RuleDefinition } from './rules';
 import { ALPHABET } from './sequences';
 import { evaluateTwistKeyLog } from './twists';
@@ -190,7 +195,10 @@ export function evaluateCustomChallengeKeyLog(params: {
 export function validateCustomChallengeTitle(
   raw: string | null | undefined
 ): ValidationResult<string | null> {
-  const trimmed = (raw ?? '').trim().replace(/\s+/g, ' ');
+  if (raw !== null && raw !== undefined && typeof raw !== 'string') {
+    return { ok: false, error: 'Challenge name must be text.' };
+  }
+  const trimmed = sanitizeUserVisibleText(raw);
   if (!trimmed) return { ok: true, value: null };
   if (trimmed.length > CUSTOM_CHALLENGE_MAX_TITLE_LEN) {
     return {
@@ -198,8 +206,11 @@ export function validateCustomChallengeTitle(
       error: `Challenge name must be ${CUSTOM_CHALLENGE_MAX_TITLE_LEN} characters or fewer.`,
     };
   }
-  if (/https?:\/\/|www\./i.test(trimmed)) {
-    return { ok: false, error: 'Links are not allowed in challenge names.' };
+  if (containsUnsafeLinkOrMarkup(trimmed)) {
+    return { ok: false, error: 'Links and markup are not allowed in challenge names.' };
+  }
+  if (!isRedditSafeChallengeText(trimmed)) {
+    return { ok: false, error: 'Please keep challenge names friendly and Reddit-safe.' };
   }
   return { ok: true, value: trimmed };
 }
@@ -207,7 +218,10 @@ export function validateCustomChallengeTitle(
 export function validateCustomChallengeDescription(
   raw: string | null | undefined
 ): ValidationResult<string | null> {
-  const trimmed = (raw ?? '').trim().replace(/\s+/g, ' ');
+  if (raw !== null && raw !== undefined && typeof raw !== 'string') {
+    return { ok: false, error: 'Description must be text.' };
+  }
+  const trimmed = sanitizeUserVisibleText(raw);
   if (!trimmed) return { ok: true, value: null };
   if (trimmed.length > CUSTOM_CHALLENGE_MAX_DESC_LEN) {
     return {
@@ -215,8 +229,11 @@ export function validateCustomChallengeDescription(
       error: `Description must be ${CUSTOM_CHALLENGE_MAX_DESC_LEN} characters or fewer.`,
     };
   }
-  if (/https?:\/\/|www\./i.test(trimmed)) {
-    return { ok: false, error: 'Links are not allowed in challenge descriptions.' };
+  if (containsUnsafeLinkOrMarkup(trimmed)) {
+    return { ok: false, error: 'Links and markup are not allowed in challenge descriptions.' };
+  }
+  if (!isRedditSafeChallengeText(trimmed)) {
+    return { ok: false, error: 'Please keep challenge descriptions friendly and Reddit-safe.' };
   }
   return { ok: true, value: trimmed };
 }
@@ -303,7 +320,7 @@ export function evaluateCustomChallengeEditImpact(params: {
   const requiresBoardReset = gameplayChanged && playedCount > 0;
   const needsHostSetupRun =
     next.mode === 'ghost' &&
-    (ruleOrSequenceChanged || (modeChanged && !existing.hostGhost));
+    (ruleOrSequenceChanged || requiresBoardReset || (modeChanged && !existing.hostGhost));
 
   return {
     gameplayChanged,
@@ -353,9 +370,14 @@ export function buildCustomChallengeView(params: {
   const participant = viewerUserId ? challenge.participants[viewerUserId] : undefined;
   const viewerJoinStatus: CustomChallengeJoinStatus = participant ? participant.status : 'none';
 
-  const pendingParticipants: CustomChallengeParticipant[] = Object.values(challenge.participants)
+  const allPendingParticipants: CustomChallengeParticipant[] = Object.values(challenge.participants)
     .filter((p) => p.status === 'pending')
     .sort((a, b) => a.requestedAt - b.requestedAt);
+  const pendingParticipants: CustomChallengeParticipant[] = viewerIsHost
+    ? allPendingParticipants
+    : viewerUserId
+      ? allPendingParticipants.filter((p) => p.userId === viewerUserId)
+      : [];
 
   const approvedParticipants: CustomChallengeParticipant[] = Object.values(challenge.participants)
     .filter((p) => p.status === 'approved')
@@ -380,6 +402,10 @@ export function buildCustomChallengeView(params: {
 
   const rest = { ...challenge };
   delete (rest as { entries?: unknown }).entries;
+  if (!viewerIsHost) {
+    // Strip private live invite room codes so third parties cannot hijack another player's room
+    delete (rest as { liveInviteRoomByUser?: unknown }).liveInviteRoomByUser;
+  }
 
   return {
     challenge: rest,

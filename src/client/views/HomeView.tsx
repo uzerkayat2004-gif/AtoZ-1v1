@@ -525,23 +525,30 @@ export function HomeView({
 
             {/* a) Today's Top 3 Podium FIRST — directly under compact header */}
             {(() => {
-              const soloRows = init.boards['today-solo']?.rows.slice(0, 3) ?? [];
-              const duelRows = init.boards['today-1v1']?.rows.slice(0, 3) ?? [];
-              const twistRows = init.boards['today-twist']?.rows.slice(0, 3) ?? [];
-              const trollRows = init.boards['today-troll']?.rows.slice(0, 3) ?? [];
-              const cupRows: LeaderboardRow[] = (cupSummary.topPodium ?? []).slice(0, 3).map((p, idx) => ({
-                rank: idx + 1,
-                userId: p.userId,
-                username: p.username,
-                snoovatarUrl: p.snoovatarUrl,
-                countryCode: 'US',
-                score: idx + 1,
-                displayValue: p.placeLabel,
-                rating: 1000,
-                rankedWins: 0,
-                rankedLosses: 0,
-                isCurrentUser: Boolean(profile && p.userId === profile.userId),
-              }));
+              type PodiumDisplayRow = LeaderboardRow & { isBot?: boolean | undefined };
+              const soloRows: PodiumDisplayRow[] = init.boards['today-solo']?.rows.slice(0, 3) ?? [];
+              const duelRows: PodiumDisplayRow[] = init.boards['today-1v1']?.rows.slice(0, 3) ?? [];
+              const twistRows: PodiumDisplayRow[] = init.boards['today-twist']?.rows.slice(0, 3) ?? [];
+              const trollRows: PodiumDisplayRow[] = init.boards['today-troll']?.rows.slice(0, 3) ?? [];
+              const hasCupChampion = Boolean(
+                cupSummary.topPodium?.some((p) => p.placeLabel === '#1')
+              );
+              const cupRows: PodiumDisplayRow[] = hasCupChampion
+                ? (cupSummary.topPodium ?? []).slice(0, 3).map((p, idx) => ({
+                    rank: idx + 1,
+                    userId: p.userId,
+                    username: p.username,
+                    snoovatarUrl: p.snoovatarUrl,
+                    countryCode: 'US',
+                    score: idx + 1,
+                    displayValue: p.displayValue || p.placeLabel,
+                    rating: 1000,
+                    rankedWins: 0,
+                    rankedLosses: 0,
+                    isBot: p.isBot,
+                    isCurrentUser: Boolean(profile && p.userId === profile.userId),
+                  }))
+                : [];
 
               const mainColumns = [
                 {
@@ -642,6 +649,7 @@ export function HomeView({
                               <AvatarCircle
                                 username={first.username}
                                 snoovatarUrl={first.snoovatarUrl}
+                                isBot={Boolean(first.isBot)}
                                 size="md"
                               />
                               <span
@@ -656,10 +664,15 @@ export function HomeView({
                                 <span className="font-mono text-[10px] font-extrabold text-amber-600 dark:text-amber-300">
                                   #1
                                 </span>
-                                <CountryFlag code={first.countryCode} size="inline" />
+                                {!first.isBot && <CountryFlag code={first.countryCode} size="inline" />}
                                 <span className="break-all text-xs font-extrabold text-ink">
-                                  u/{first.username}
+                                  {first.isBot ? first.username : `u/${first.username}`}
                                 </span>
+                                {first.isBot && (
+                                  <span className="rounded bg-black/10 px-1 py-0.5 font-mono text-[9px] font-extrabold uppercase text-ink-2 dark:bg-white/15">
+                                    BOT
+                                  </span>
+                                )}
                               </div>
                               <div className="mt-0.5 font-mono text-sm font-extrabold text-ink">
                                 {first.displayValue}
@@ -685,12 +698,18 @@ export function HomeView({
                                     <AvatarCircle
                                       username={row.username}
                                       snoovatarUrl={row.snoovatarUrl}
+                                      isBot={Boolean(row.isBot)}
                                       size="xs"
                                     />
-                                    <CountryFlag code={row.countryCode} size="inline" />
+                                    {!row.isBot && <CountryFlag code={row.countryCode} size="inline" />}
                                     <span className="break-all text-[11px] font-bold text-ink">
-                                      u/{row.username}
+                                      {row.isBot ? row.username : `u/${row.username}`}
                                     </span>
+                                    {row.isBot && (
+                                      <span className="rounded bg-black/10 px-1 py-0.5 font-mono text-[9px] font-extrabold uppercase text-ink-2 dark:bg-white/15">
+                                        BOT
+                                      </span>
+                                    )}
                                   </div>
                                   <span className="shrink-0 font-mono text-[11px] font-extrabold text-ink-2">
                                     {row.displayValue}
@@ -771,7 +790,7 @@ export function HomeView({
                           <span className="text-accent">{col.title}:</span>
                           <span>
                             {col.rows[0]
-                              ? `👑 u/${col.rows[0].username} (${col.rows[0].displayValue})`
+                              ? `👑 ${col.rows[0].isBot ? `${col.rows[0].username} [BOT]` : `u/${col.rows[0].username}`} (${col.rows[0].displayValue})`
                               : 'No #1 yet'}
                           </span>
                         </button>

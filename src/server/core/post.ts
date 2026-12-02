@@ -22,11 +22,12 @@ import {
   submitUserOnlyCustomChallengePost,
   updatePinnedResultsComment,
 } from './redditHelpers';
-import { saveCustomChallenge } from './customChallengeStore';
+import { getCustomChallenge, saveCustomChallenge } from './customChallengeStore';
 import {
   REDIS_KEYS,
   getOrLockDailySchedule,
   recordCommunityChallengeWinner,
+  tryAcquireAtomicLock,
 } from './redisStore';
 
 export type DailyPostResult = {
@@ -224,7 +225,7 @@ export async function ensureCustomChallengePost(params: {
     };
   }
 
-  if (!subredditName) {
+  if (!subredditName || challenge.status === 'awaiting-host' || !challenge.quotaCounted) {
     return {
       postedAs: 'LINK_FALLBACK',
       postId: null,
@@ -233,33 +234,67 @@ export async function ensureCustomChallengePost(params: {
     };
   }
 
-  const hostTimeDisplay =
-    challenge.hostTimeMs !== null ? formatMs(challenge.hostTimeMs) : 'Live lobby race';
-
-  // 1. Prefer user-authored post when runAs USER is allowed
-  if (params.allowRunAsUser) {
-    const userRes = await submitUserOnlyCustomChallengePost({
-      challengeId: challenge.id,
-      hostUsername: challenge.hostUsername,
-      ruleLabel: challenge.ruleLabel,
-      ruleDescription: challenge.ruleDescription,
-      hostTimeDisplay,
-      allowRunAsUser: true,
-      subredditNameOverride: subredditName,
-    });
-    if (userRes.postId && userRes.postUrl) {
-      challenge.postId = userRes.postId;
-      challenge.postUrl = userRes.postUrl;
-      await saveCustomChallenge(challenge);
-      return userRes;
+  // Deduplicate concurrent post creation requests for the same challenge
+  const postLockKey = REDIS_KEYS.customPostLock(challenge.id);
+  const wonPostLock = await tryAcquireAtomicLock(postLockKey, 30).catch(() => true);
+  if (!wonPostLock) {
+    const latest = await getCustomChallenge(challenge.id).catch(() => null);
+    if (latest?.postId) {
+      return {
+        postedAs: 'APP',
+        postId: latest.postId,
+        postUrl: latest.postUrl ?? buildRedditPostPermalink(subredditName, latest.postId),
+        authorName: null,
+      };
     }
+    return {
+      postedAs: 'LINK_FALLBACK',
+      postId: null,
+      postUrl: null,
+      authorName: null,
+    };
   }
 
-  // 2. Guarantee every challenge still gets its own dedicated Reddit post (never the daily post)
-  const title = formatCustomChallengeDisplayTitle(challenge);
-  const fallbackBody = `${title} (${challenge.customDescription ?? challenge.ruleDescription}) — Target: ${hostTimeDisplay}. Open in the Reddit app to play!`;
-
   try {
+    // Re-check persisted challenge after acquiring lock in case a sibling call just finished
+    const fresh = await getCustomChallenge(challenge.id).catch(() => null);
+    if (fresh?.postId) {
+      challenge.postId = fresh.postId;
+      challenge.postUrl = fresh.postUrl ?? buildRedditPostPermalink(subredditName, fresh.postId);
+      return {
+        postedAs: 'APP',
+        postId: challenge.postId,
+        postUrl: challenge.postUrl,
+        authorName: null,
+      };
+    }
+
+    const hostTimeDisplay =
+      challenge.hostTimeMs !== null ? formatMs(challenge.hostTimeMs) : 'Live lobby race';
+
+    // 1. Prefer user-authored post when runAs USER is allowed
+    if (params.allowRunAsUser) {
+      const userRes = await submitUserOnlyCustomChallengePost({
+        challengeId: challenge.id,
+        hostUsername: challenge.hostUsername,
+        ruleLabel: challenge.ruleLabel,
+        ruleDescription: challenge.ruleDescription,
+        hostTimeDisplay,
+        allowRunAsUser: true,
+        subredditNameOverride: subredditName,
+      });
+      if (userRes.postId && userRes.postUrl) {
+        challenge.postId = userRes.postId;
+        challenge.postUrl = userRes.postUrl;
+        await saveCustomChallenge(challenge);
+        return userRes;
+      }
+    }
+
+    // 2. Guarantee every challenge still gets its own dedicated Reddit post (never the daily post)
+    const title = formatCustomChallengeDisplayTitle(challenge);
+    const fallbackBody = `${title} (${challenge.customDescription ?? challenge.ruleDescription}) — Target: ${hostTimeDisplay}. Open in the Reddit app to play!`;
+
     const post = await reddit.submitCustomPost({
       subredditName,
       title,
@@ -288,6 +323,8 @@ export async function ensureCustomChallengePost(params: {
       postUrl: null,
       authorName: null,
     };
+  } finally {
+    await redis.del(postLockKey).catch(() => undefined);
   }
 }
 

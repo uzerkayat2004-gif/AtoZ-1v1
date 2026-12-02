@@ -783,7 +783,7 @@ export function App() {
   const launchTwistRace = useCallback(async () => {
     try {
       await syncServerClock();
-      const twistSession = await apiClient.startTwist(init?.postDayKey);
+      const twistSession = await apiClient.startTwist(init?.todayKey);
       setScreen({
         kind: 'arena',
         session: { kind: 'twist', twistSession, viewer: init?.profile ?? null },
@@ -818,7 +818,7 @@ export function App() {
   const launchTrollRace = useCallback(async () => {
     try {
       await syncServerClock();
-      const trollSession = await apiClient.startTroll(init?.postDayKey);
+      const trollSession = await apiClient.startTroll(init?.todayKey);
       setScreen({
         kind: 'arena',
         session: { kind: 'troll', trollSession, viewer: init?.profile ?? null },
@@ -1172,7 +1172,7 @@ export function App() {
     }
     setCupJoining(true);
     try {
-      const view = await apiClient.joinCup(init.postDayKey);
+      const view = await apiClient.joinCup(init.todayKey);
       setCup(view);
       showToast({ appearance: 'success', text: "Joined today's Daily Cup!" });
       void refreshInit();
@@ -1192,7 +1192,7 @@ export function App() {
       setCupStartingMatch(true);
       try {
         await syncServerClock();
-        const cupSession = await apiClient.startCupMatch(match.matchId, init.postDayKey);
+        const cupSession = await apiClient.startCupMatch(match.matchId, init.todayKey);
         setScreen({
           kind: 'arena',
           session: { kind: 'cup-match', cupSession, viewer: init.profile },

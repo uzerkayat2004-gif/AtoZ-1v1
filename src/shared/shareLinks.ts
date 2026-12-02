@@ -74,6 +74,15 @@ export function generateChallengeJoinCode(seed?: string): string {
     return out;
   }
 
+  const bytes = new Uint8Array(CHALLENGE_JOIN_CODE_LENGTH);
+  if (typeof globalThis.crypto?.getRandomValues === 'function') {
+    globalThis.crypto.getRandomValues(bytes);
+    for (let i = 0; i < CHALLENGE_JOIN_CODE_LENGTH; i++) {
+      out += chars[bytes[i]! % chars.length]!;
+    }
+    return out;
+  }
+
   for (let i = 0; i < CHALLENGE_JOIN_CODE_LENGTH; i++) {
     out += chars[Math.floor(Math.random() * chars.length)]!;
   }

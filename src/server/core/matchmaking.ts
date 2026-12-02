@@ -23,6 +23,7 @@ import { PAR_MS } from '../../shared/par';
 import { createInitialReadyState } from '../../shared/readyStateMachine';
 import { getRuleById } from '../../shared/rules';
 import { generateSequence, getDailyDuelRoundSequence } from '../../shared/sequences';
+import { validateKeyLog } from '../../shared/validation';
 import type {
   BotRoundSchedule,
   DuelChallengeSpec,
@@ -41,8 +42,8 @@ import {
   createRandomId,
   getOrCreateProfile,
   getOrLockDailySchedule,
+  getProfile,
   getUserRulePbGhost,
-  saveUserRulePbGhostIfFaster,
 } from './redisStore';
 
 type QueueMeta = QueueParticipant & {
@@ -627,20 +628,35 @@ export async function createFriendRoom(
   return room;
 }
 
+const ROOM_CODE_RE = /^[A-Z0-9]{5}$/;
+const USER_ID_RE = /^t2_[a-z0-9_-]{2,40}$/i;
+
 export async function getFriendRoomStatus(
   code: string
 ): Promise<{ room: FriendRoom | null; match: MatchState | null }> {
-  const raw = await redis.get(REDIS_KEYS.room(code));
+  const cleaned = code.trim().toUpperCase();
+  if (!ROOM_CODE_RE.test(cleaned)) return { room: null, match: null };
+  const raw = await redis.get(REDIS_KEYS.room(cleaned));
   if (!raw) return { room: null, match: null };
-  const room = JSON.parse(raw) as FriendRoom;
+  let room: FriendRoom;
+  try {
+    room = JSON.parse(raw) as FriendRoom;
+  } catch {
+    return { room: null, match: null };
+  }
   if (!room.matchId) {
     return { room, match: null };
   }
   const matchRaw = await redis.get(REDIS_KEYS.match(room.matchId));
-  return {
-    room,
-    match: matchRaw ? (JSON.parse(matchRaw) as MatchState) : null,
-  };
+  let match: MatchState | null = null;
+  if (matchRaw) {
+    try {
+      match = JSON.parse(matchRaw) as MatchState;
+    } catch {
+      match = null;
+    }
+  }
+  return { room, match };
 }
 
 export async function joinFriendRoom(
@@ -648,7 +664,7 @@ export async function joinFriendRoom(
   rawCode: string
 ): Promise<{ ok: true; match: MatchState } | { ok: false; error: string }> {
   const code = rawCode.trim().toUpperCase();
-  if (code.length !== FRIEND_ROOM_CONFIG.codeLength) {
+  if (!ROOM_CODE_RE.test(code)) {
     return { ok: false, error: `Enter a valid ${FRIEND_ROOM_CONFIG.codeLength}-character room code.` };
   }
 
@@ -720,28 +736,65 @@ export async function saveFriendRoomGhost(params: {
   userId: string;
   username: string;
   snoovatarUrl: string | null;
-  timeMs: number;
+  timeMs?: number | undefined;
   keyLog: KeyLogEntry[];
   letterCount?: number | undefined;
+  practiceGuideUsed?: boolean | undefined;
 }): Promise<{ ok: true; room: FriendRoom; ghost: GhostRun } | { ok: false; error: string }> {
+  if (params.practiceGuideUsed) {
+    return { ok: false, error: 'Turn off the keyboard guide to record a ghost run.' };
+  }
   const cleaned = params.code.trim().toUpperCase();
+  if (!ROOM_CODE_RE.test(cleaned)) {
+    return { ok: false, error: 'Invalid friend room code.' };
+  }
   const roomKey = REDIS_KEYS.room(cleaned);
   const raw = await redis.get(roomKey);
   if (!raw) {
     return { ok: false, error: 'Friend room expired or not found.' };
   }
-  const room = JSON.parse(raw) as FriendRoom;
-  const letterCount = params.letterCount ?? GAME_CONFIG.alphabetLength;
+  let room: FriendRoom;
+  try {
+    room = JSON.parse(raw) as FriendRoom;
+  } catch {
+    return { ok: false, error: 'Friend room data unavailable.' };
+  }
+
+  // Only the room host or the room's guest (if unclaimed or already this user) may save a ghost
+  if (
+    params.userId !== room.host.userId &&
+    room.guestGhost &&
+    room.guestGhost.userId !== params.userId
+  ) {
+    return { ok: false, error: 'Only room participants can record a ghost for this room.' };
+  }
+
+  const nowMs = Date.now();
+  const expectedLength = GAME_CONFIG.alphabetLength;
+  const validation = validateKeyLog({
+    keyLog: params.keyLog,
+    expectedLength,
+    startedAtMs: room.createdAt,
+    serverNowMs: nowMs,
+    falseStarted: false,
+  });
+  if (!validation.valid || !validation.completed || validation.timeMs === null) {
+    return { ok: false, error: 'Invalid or incomplete ghost keystroke log.' };
+  }
+  if (validation.flaggedUnverified) {
+    return { ok: false, error: 'Run speed could not be verified for ghost recording.' };
+  }
+
   const offsetsMs = extractOffsetsFromKeyLog(params.keyLog);
+  if (offsetsMs.length !== expectedLength) {
+    return { ok: false, error: 'Invalid ghost timing offsets.' };
+  }
   const ghost: GhostRun = {
     userId: params.userId,
     username: params.username,
     snoovatarUrl: params.snoovatarUrl,
-    totalMs: Math.round(params.timeMs),
-    offsetsMs:
-      offsetsMs.length === letterCount
-        ? offsetsMs
-        : buildBotGhostOffsets(Math.max(PAR_MS.classic, params.timeMs), letterCount),
+    totalMs: validation.timeMs,
+    offsetsMs,
     isBot: false,
   };
 
@@ -751,22 +804,7 @@ export async function saveFriendRoomGhost(params: {
     room.guestGhost = ghost;
   }
 
-  const ruleId =
-    room.sequenceMode === 'reverse'
-      ? 'custom:reverse'
-      : room.sequenceMode === 'shuffled'
-        ? 'duel:random-letters'
-        : 'custom:classic';
-  await saveUserRulePbGhostIfFaster({
-    userId: params.userId,
-    username: params.username,
-    snoovatarUrl: params.snoovatarUrl,
-    ruleId,
-    timeMs: ghost.totalMs,
-    offsetsMs: ghost.offsetsMs,
-  }).catch(() => undefined);
-
-  const nowMs = Date.now();
+  // NOTE: Do NOT write untokenized friend-room ghosts into permanent official `pbghost` records.
   const expMs = Math.max(nowMs + 3600_000, room.expiresAt ?? room.createdAt + FRIEND_ROOM_CONFIG.ttlSec * 1000);
   await redis.set(roomKey, JSON.stringify(room), { expiration: new Date(expMs) });
   return { ok: true, room, ghost };
@@ -782,32 +820,36 @@ export async function getOrBuildFriendOfflineGhost(params: {
 }): Promise<{ ghost: GhostRun; hasRealGhost: boolean; taunts?: FriendTauntConfig | undefined }> {
   let roomTaunts: FriendTauntConfig | undefined;
   const cleaned = params.code?.trim().toUpperCase();
-  if (cleaned) {
+  if (cleaned && ROOM_CODE_RE.test(cleaned)) {
     const raw = await redis.get(REDIS_KEYS.room(cleaned));
     if (raw) {
-      const room = JSON.parse(raw) as FriendRoom;
-      roomTaunts = room.taunts;
-      const roomGhost =
-        params.viewerUserId === room.host.userId ? room.guestGhost : room.hostGhost;
-      if (roomGhost) {
-        return { ghost: roomGhost, hasRealGhost: true, taunts: roomTaunts };
-      }
-      if (!params.opponentUserId && params.viewerUserId !== room.host.userId) {
-        params.opponentUserId = room.host.userId;
-        params.opponentUsername = room.host.username;
-        params.opponentSnoovatarUrl = room.host.snoovatarUrl;
+      try {
+        const room = JSON.parse(raw) as FriendRoom;
+        roomTaunts = room.taunts;
+        const roomGhost =
+          params.viewerUserId === room.host.userId ? room.guestGhost : room.hostGhost;
+        if (roomGhost) {
+          return { ghost: roomGhost, hasRealGhost: true, taunts: roomTaunts };
+        }
+        if (!params.opponentUserId && params.viewerUserId !== room.host.userId) {
+          params.opponentUserId = room.host.userId;
+          params.opponentUsername = room.host.username;
+          params.opponentSnoovatarUrl = room.host.snoovatarUrl;
+        }
+      } catch {
+        // Ignore malformed room payload
       }
     }
   }
 
-  const oppId = params.opponentUserId;
+  const oppId = params.opponentUserId?.trim();
   const pbRuleId =
     params.sequenceMode === 'reverse'
       ? 'custom:reverse'
       : params.sequenceMode === 'shuffled'
         ? 'duel:random-letters'
         : 'custom:classic';
-  if (oppId) {
+  if (oppId && USER_ID_RE.test(oppId)) {
     const rulePb = await getUserRulePbGhost(oppId, pbRuleId).catch(() => null);
     if (rulePb) {
       return {
@@ -824,11 +866,8 @@ export async function getOrBuildFriendOfflineGhost(params: {
       };
     }
 
-    const oppProf = await getOrCreateProfile({
-      userId: oppId,
-      username: params.opponentUsername ?? 'Friend',
-      snoovatarUrl: params.opponentSnoovatarUrl ?? null,
-    }).catch(() => null);
+    // Read-only lookup: NEVER call getOrCreateProfile with client-supplied opponent fields!
+    const oppProf = await getProfile(oppId).catch(() => null);
     if (oppProf?.sprintPbMs && oppProf.pbOffsetsMs && oppProf.pbOffsetsMs.length > 0) {
       return {
         hasRealGhost: true,

@@ -168,9 +168,44 @@ const BLOCKED_WORDS = [
   'https://',
 ] as const;
 
+const BIDI_AND_ZERO_WIDTH_RE = /[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g;
+const MARKDOWN_LINK_RE = /\[[^\]]*\]\s*\([^)]*\)/;
+const LINK_OR_DOMAIN_RE =
+  /(?:https?:\/\/|www\.|\/\/[a-z0-9-]+|\b[a-z0-9-]+\.(?:com|net|org|io|co|gg|me|tv|xyz|info|biz|ru|cn|tk|ml|ga|cf|ly|to|cc|app|dev|site|online|link|click|club|top|shop|pro|ai)\b)/i;
+const HTML_TAG_RE = /<\/?[a-z][^>]*>/i;
+
+/**
+ * Strips invisible control, zero-width, and BiDi override characters so obfuscation
+ * cannot bypass link/profanity checks or corrupt Reddit post/comment rendering.
+ */
+export function sanitizeUserVisibleText(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  let stripped = '';
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code >= 0x20 && code !== 0x7f) {
+      stripped += raw[i];
+    } else if (code === 0x09 || code === 0x0a || code === 0x0d) {
+      stripped += ' ';
+    }
+  }
+  return stripped.replace(BIDI_AND_ZERO_WIDTH_RE, '').replace(/\s+/g, ' ').trim();
+}
+
+export function containsUnsafeLinkOrMarkup(text: string): boolean {
+  const cleaned = sanitizeUserVisibleText(text);
+  if (!cleaned) return false;
+  return (
+    MARKDOWN_LINK_RE.test(cleaned) ||
+    LINK_OR_DOMAIN_RE.test(cleaned) ||
+    HTML_TAG_RE.test(cleaned)
+  );
+}
+
 export function isRedditSafeChallengeText(text: string): boolean {
-  const normalized = text.toLowerCase().trim();
+  const normalized = sanitizeUserVisibleText(text).toLowerCase();
   if (!normalized) return false;
+  if (containsUnsafeLinkOrMarkup(normalized)) return false;
   for (const word of BLOCKED_WORDS) {
     const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const re = word.includes('://') || word.includes(' ')

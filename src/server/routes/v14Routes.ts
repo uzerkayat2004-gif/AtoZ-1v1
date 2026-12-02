@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { context, media, realtime, redis } from '@devvit/web/server';
-import { getUtcDayKey, getYesterdayDayKey, isValidDayKey } from '../../shared/calendar';
+import { getUtcDayKey, getYesterdayDayKey } from '../../shared/calendar';
 import { ELO_CONFIG, getUserRealtimeChannel } from '../../shared/config';
 import {
   buildCustomChallengeView,
@@ -71,6 +71,7 @@ import { resolveCurrentRedditPlayer } from '../core/redditHelpers';
 import {
   REDIS_KEYS,
   appendProfileRecentMatch,
+  checkRateLimit,
   consumeTrollRaceToken,
   getOrCreateProfile,
   getProfile,
@@ -185,14 +186,23 @@ v14Routes.post('/room/ghost', async (c) => {
   const player = await resolveCurrentRedditPlayer();
   if (!player) return c.json({ error: 'Log in required.' }, 401);
 
+  const allowed = await checkRateLimit({
+    scope: 'room-ghost',
+    subject: player.userId,
+    maxCount: 20,
+    windowSec: 60,
+  });
+  if (!allowed) return c.json({ error: 'Too many requests. Please wait a minute.' }, 429);
+
   const body = await c.req.json<{
     code?: string;
     timeMs?: number;
     keyLog?: KeyLogEntry[];
     letterCount?: number;
+    practiceGuideUsed?: boolean;
   }>();
-  const code = body.code?.trim().toUpperCase();
-  if (!code || !Array.isArray(body.keyLog) || typeof body.timeMs !== 'number') {
+  const code = typeof body.code === 'string' ? body.code.trim().toUpperCase() : '';
+  if (!code || !Array.isArray(body.keyLog)) {
     return c.json({ error: 'Invalid friend ghost payload.' }, 400);
   }
 
@@ -201,12 +211,13 @@ v14Routes.post('/room/ghost', async (c) => {
     userId: player.userId,
     username: player.username,
     snoovatarUrl: player.snoovatarUrl,
-    timeMs: Math.max(1500, body.timeMs),
+    timeMs: body.timeMs,
     keyLog: body.keyLog,
     letterCount: body.letterCount,
+    practiceGuideUsed: Boolean(body.practiceGuideUsed),
   });
 
-  if (!res.ok) return c.json({ error: res.error }, 404);
+  if (!res.ok) return c.json({ error: res.error }, 400);
   return c.json(res, 200);
 });
 
@@ -246,17 +257,18 @@ v14Routes.post('/troll/start', async (c) => {
   if (!player) {
     return c.json({ error: 'Log in to Reddit to play Daily Troll.' }, 401);
   }
-
-  let requestedDayKey: string | undefined;
-  try {
-    const body = await c.req.json<{ dayKey?: string }>();
-    requestedDayKey = body.dayKey;
-  } catch {
-    requestedDayKey = undefined;
+  const rateOk = await checkRateLimit({
+    scope: 'troll-start',
+    subject: player.userId,
+    maxCount: 30,
+    windowSec: 600,
+  });
+  if (!rateOk) {
+    return c.json({ error: 'Too many starts. Please wait a few minutes.' }, 429);
   }
 
-  const dayKey =
-    requestedDayKey && isValidDayKey(requestedDayKey) ? requestedDayKey : getUtcDayKey();
+  // Always derive dayKey server-side so past-day FINAL boards are immutable and streaks can't be farmed
+  const dayKey = getUtcDayKey();
   const postNumber = await getOrAssignPostNumber(dayKey, false);
   const pranks = getDailyTrollPranks(dayKey);
   const isKeyboardDay = isTrollKeyboardDay(dayKey);
@@ -336,7 +348,12 @@ v14Routes.post('/troll/finish', async (c) => {
 
   const completed = validation.completed;
   const totalTimeMs = validation.totalTimeMs;
-  const passed = Boolean(completed && totalTimeMs !== null && totalTimeMs <= token.limitMs);
+  const passed = Boolean(
+    completed &&
+      totalTimeMs !== null &&
+      totalTimeMs <= token.limitMs &&
+      !validation.flaggedUnverified
+  );
   const beatGremlin = Boolean(
     passed && totalTimeMs !== null && totalTimeMs <= token.gremlinTargetMs
   );
@@ -459,7 +476,9 @@ v14Routes.get('/custom/quota', async (c) => {
 
 v14Routes.get('/custom/get', async (c) => {
   const id = c.req.query('id');
-  if (!id) return c.json({ error: 'Missing challenge id.' }, 400);
+  if (!id || !/^cc_[a-z0-9_]{6,48}$/i.test(id)) {
+    return c.json({ error: 'Invalid challenge id.' }, 400);
+  }
   const player = await resolveCurrentRedditPlayer();
   const view = await getCustomChallengeView({
     id,
@@ -471,13 +490,22 @@ v14Routes.get('/custom/get', async (c) => {
 });
 
 v14Routes.get('/custom/by-code', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  const allowed = await checkRateLimit({
+    scope: 'custom-code',
+    subject: player?.userId ?? 'anon',
+    maxCount: 15,
+    windowSec: 60,
+  });
+  if (!allowed) {
+    return c.json({ error: 'Too many code lookups. Please wait a minute and try again.' }, 429);
+  }
   const code = c.req.query('code');
   if (!code) return c.json({ error: 'Enter a 6-character challenge code.' }, 400);
   const challenge = await getCustomChallengeByJoinCode(code);
   if (!challenge) {
     return c.json({ error: 'No challenge found for that code.' }, 404);
   }
-  const player = await resolveCurrentRedditPlayer();
   const view = await getCustomChallengeView({
     id: challenge.id,
     viewerUserId: player?.userId ?? null,
@@ -770,7 +798,11 @@ v14Routes.post('/custom/start', async (c) => {
 
   const nowMs = Date.now();
   const isHostSetup = Boolean(body.isHostSetup && challenge.hostUserId === player.userId);
-  if (!isHostSetup) {
+  if (isHostSetup) {
+    if (challenge.status !== 'awaiting-host') {
+      return c.json({ error: 'Host setup run is only allowed while awaiting host setup.' }, 400);
+    }
+  } else {
     if (challenge.status === 'awaiting-host') {
       return c.json({ error: 'Host must finish first to set the target time.' }, 400);
     }
@@ -780,7 +812,12 @@ v14Routes.post('/custom/start', async (c) => {
     ) {
       return c.json({ error: 'This challenge is closed or expired.' }, 400);
     }
-    const p = challenge.participants[player.userId];
+    if (challenge.mode === 'live' && challenge.status !== 'live-racing') {
+      return c.json({ error: 'Waiting for the host to start the Live race.' }, 400);
+    }
+    const p = Object.prototype.hasOwnProperty.call(challenge.participants, player.userId)
+      ? challenge.participants[player.userId]
+      : undefined;
     if (!p || p.status !== 'approved') {
       return c.json({ error: 'Join or wait for host approval before racing.' }, 403);
     }
@@ -829,9 +866,15 @@ v14Routes.post('/custom/finish', async (c) => {
     mistakes?: number;
     falseStarted?: boolean;
     timedOut?: boolean;
+    practiceGuideUsed?: boolean;
   }>();
 
-  if (!body.raceId) return c.json({ error: 'Missing raceId.' }, 400);
+  if (body.practiceGuideUsed) {
+    return c.json({ error: 'Turn off the keyboard guide to record a challenge run.' }, 400);
+  }
+  if (!body.raceId || typeof body.raceId !== 'string') {
+    return c.json({ error: 'Missing raceId.' }, 400);
+  }
   const token = await consumeCustomChallengeRaceToken(body.raceId, player.userId);
   if (!token) return c.json({ error: 'Invalid or used custom challenge raceId.' }, 409);
 
@@ -839,6 +882,23 @@ v14Routes.post('/custom/finish', async (c) => {
   if (!challenge) return c.json({ error: 'Challenge not found.' }, 404);
 
   const nowMs = Date.now();
+  if (
+    !token.isHostSetup &&
+    (challenge.status === 'closed' ||
+      challenge.status === 'awaiting-host' ||
+      (challenge.expiresAt !== null && nowMs >= challenge.expiresAt))
+  ) {
+    return c.json({ error: 'This challenge is closed or awaiting updated host setup.' }, 400);
+  }
+  // Reject stale race tokens issued before a rules-change board reset or rule/sequence edit
+  if (
+    (challenge.rulesChangedResetAt && token.issuedAtMs < challenge.rulesChangedResetAt) ||
+    token.ruleId !== challenge.ruleId ||
+    token.sequence.join('') !== challenge.sequence.join('')
+  ) {
+    return c.json({ error: 'Challenge rules changed — please start a fresh run.' }, 409);
+  }
+
   const rule = getCustomChallengeRule(token.ruleId);
   const keyLog = Array.isArray(body.keyLog) ? body.keyLog : [];
   const sdEval = evaluateCustomChallengeKeyLog({
@@ -855,6 +915,7 @@ v14Routes.post('/custom/finish', async (c) => {
     serverNowMs: nowMs,
     falseStarted: Boolean(body.falseStarted),
     allowIncomplete,
+    maxKeyTimestampMs: token.limitMs + 2_000,
   });
   if (!validation.valid) {
     return c.json({ error: `Validation rejected: ${validation.reason}` }, 400);
@@ -946,6 +1007,9 @@ v14Routes.post('/custom/publish-post', async (c) => {
   if (!challenge) return c.json({ error: 'Challenge not found.' }, 404);
   if (challenge.hostUserId !== player.userId) {
     return c.json({ error: 'Only the creator can publish this challenge post.' }, 403);
+  }
+  if (challenge.status === 'awaiting-host' || !challenge.quotaCounted) {
+    return c.json({ error: 'Finish setting up this challenge before publishing its Reddit post.' }, 400);
   }
   if (challenge.hostTimeMs === null && challenge.mode !== 'live') {
     return c.json({ error: 'Finish your first run to set a target time first.' }, 400);
@@ -1062,6 +1126,28 @@ v14Routes.post('/custom/request-live', async (c) => {
   }
 
   const nowMs = Date.now();
+  if (
+    challenge.status === 'closed' ||
+    challenge.status === 'awaiting-host' ||
+    (challenge.expiresAt !== null && nowMs >= challenge.expiresAt)
+  ) {
+    return c.json({ error: 'This challenge is not open for live requests.' }, 400);
+  }
+  const callerPart = Object.prototype.hasOwnProperty.call(challenge.participants, player.userId)
+    ? challenge.participants[player.userId]
+    : undefined;
+  if (callerPart?.status === 'declined' || (challenge.approveJoiners && callerPart?.status !== 'approved')) {
+    return c.json({ error: 'You must be approved in this challenge to request a live duel.' }, 403);
+  }
+  const cdOk = await checkRateLimit({
+    scope: `live-req:${challenge.id}`,
+    subject: player.userId,
+    maxCount: 1,
+    windowSec: 60,
+  });
+  if (!cdOk) {
+    return c.json({ error: 'Please wait a minute before sending another live invite.' }, 429);
+  }
   const prof = await getOrCreateProfile({
     userId: player.userId,
     username: player.username,
@@ -1127,9 +1213,9 @@ v14Routes.post('/voice/explainer-seen', async (c) => {
       ruleId: undefined,
       mode: undefined,
     }));
-  const dayKey = body.dayKey && isValidDayKey(body.dayKey) ? body.dayKey : getUtcDayKey();
+  const dayKey = getUtcDayKey();
   const key = (body.ruleId || body.mode || '').trim();
-  if (!key || key.length > 80) {
+  if (!key || !/^[a-z0-9:_-]{2,64}$/i.test(key)) {
     return c.json({ error: 'Invalid explainer ruleId.' }, 400);
   }
   await markVoiceExplainerSeen(player.userId, dayKey, key);

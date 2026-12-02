@@ -1,3 +1,4 @@
+import { containsUnsafeLinkOrMarkup, sanitizeUserVisibleText } from './communityChallenge';
 import rawTaunts from './friendTaunts.json';
 import type { FriendTauntConfig, FriendTauntOption } from './types';
 
@@ -54,8 +55,11 @@ export type SanitizeCustomNoteResult =
 export function sanitizeCustomTauntMessage(
   raw: string | null | undefined
 ): SanitizeCustomNoteResult {
-  if (!raw) return { ok: true, value: null };
-  const cleaned = raw.replace(/\s+/g, ' ').trim();
+  if (raw === null || raw === undefined) return { ok: true, value: null };
+  if (typeof raw !== 'string') {
+    return { ok: false, error: 'Custom note must be text.' };
+  }
+  const cleaned = sanitizeUserVisibleText(raw);
   if (!cleaned) return { ok: true, value: null };
 
   if (cleaned.length > CUSTOM_TAUNT_NOTE_MAX_CHARS) {
@@ -64,7 +68,7 @@ export function sanitizeCustomTauntMessage(
       error: `Keep custom note under ${CUSTOM_TAUNT_NOTE_MAX_CHARS} characters.`,
     };
   }
-  if (BLOCKED_LINK_RE.test(cleaned)) {
+  if (BLOCKED_LINK_RE.test(cleaned) || containsUnsafeLinkOrMarkup(cleaned)) {
     return { ok: false, error: 'Links and URLs are not allowed in trash talk notes.' };
   }
   if (BLOCKED_MENTION_RE.test(cleaned)) {
