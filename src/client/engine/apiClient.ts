@@ -133,7 +133,7 @@ async function fetchJson<T>(
 }
 
 export const apiClient = {
-  getInit(): Promise<InitPayload> {
+  getInit(postDataChallengeId?: string | null): Promise<InitPayload> {
     const qs = new URLSearchParams();
     try {
       if (typeof window !== 'undefined' && window.location?.search) {
@@ -145,6 +145,9 @@ export const apiClient = {
       }
     } catch {
       // ignore query errors
+    }
+    if (!qs.has('challenge') && postDataChallengeId?.trim()) {
+      qs.set('challenge', postDataChallengeId.trim());
     }
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return fetchJson<InitPayload>(`/api/init${suffix}`, { cache: 'no-store' }, 2);
@@ -489,6 +492,7 @@ export const apiClient = {
     approveJoiners: boolean;
     usePbGhost?: boolean | undefined;
     skipGhost?: boolean | undefined;
+    allowRunAsUser?: boolean | undefined;
     taunts?: FriendTauntConfig | undefined;
   }): Promise<{ view: CustomChallengeView; challengeId: string }> {
     return fetchJson<{ view: CustomChallengeView; challengeId: string }>('/api/custom/create', {
@@ -574,7 +578,7 @@ export const apiClient = {
     challengeId: string;
     allowRunAsUser?: boolean | undefined;
   }): Promise<{
-    postedAs: 'USER' | 'LINK_FALLBACK';
+    postedAs: 'USER' | 'APP' | 'LINK_FALLBACK';
     postId: string | null;
     postUrl: string | null;
     authorName?: string | null | undefined;

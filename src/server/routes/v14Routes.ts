@@ -21,7 +21,6 @@ import {
   isTrollKeyboardDay,
   validateTrollKeyLog,
 } from '../../shared/troll';
-import { formatMs } from '../../shared/typingEngine';
 import { validateKeyLog } from '../../shared/validation';
 import type {
   CustomChallengeDurationUnit,
@@ -57,11 +56,8 @@ import {
   getOrBuildFriendOfflineGhost,
   saveFriendRoomGhost,
 } from '../core/matchmaking';
-import { getOrAssignPostNumber } from '../core/post';
-import {
-  resolveCurrentRedditPlayer,
-  submitUserOnlyCustomChallengePost,
-} from '../core/redditHelpers';
+import { ensureCustomChallengePost, getOrAssignPostNumber } from '../core/post';
+import { resolveCurrentRedditPlayer } from '../core/redditHelpers';
 import {
   REDIS_KEYS,
   appendProfileRecentMatch,
@@ -507,6 +503,7 @@ v14Routes.post('/custom/create', async (c) => {
     approveJoiners?: boolean;
     usePbGhost?: boolean;
     skipGhost?: boolean;
+    allowRunAsUser?: boolean;
     taunts?: FriendTauntConfig;
   }>();
 
@@ -559,6 +556,15 @@ v14Routes.post('/custom/create', async (c) => {
 
   if (!created.ok) {
     return c.json({ error: created.error }, 429);
+  }
+
+  // Every challenge that opens right away immediately gets its own dedicated Reddit post
+  // so Copy Link and Share always point to reddit.com/r/<subName>/comments/<challengePostId>/
+  if (created.challenge.status === 'open') {
+    await ensureCustomChallengePost({
+      challenge: created.challenge,
+      allowRunAsUser: Boolean(body.allowRunAsUser),
+    });
   }
 
   const view = buildCustomChallengeView({
@@ -725,7 +731,7 @@ v14Routes.post('/custom/finish', async (c) => {
 
   if (token.isHostSetup) {
     if (passed && timeMs !== null) {
-      await recordHostCustomFinish({
+      const updated = await recordHostCustomFinish({
         challengeId: challenge.id,
         hostProfile: prof,
         timeMs,
@@ -734,6 +740,12 @@ v14Routes.post('/custom/finish', async (c) => {
         dayKey: getUtcDayKey(nowMs),
         nowMs,
       });
+      if (updated && updated.status === 'open') {
+        await ensureCustomChallengePost({
+          challenge: updated,
+          allowRunAsUser: false,
+        });
+      }
     }
   } else {
     await recordCustomChallengerFinish({
@@ -814,42 +826,10 @@ v14Routes.post('/custom/publish-post', async (c) => {
     );
   }
 
-  const published = await submitUserOnlyCustomChallengePost({
-    challengeId: challenge.id,
-    hostUsername: challenge.hostUsername,
-    ruleLabel: challenge.ruleLabel,
-    ruleDescription: challenge.ruleDescription,
-    hostTimeDisplay:
-      challenge.hostTimeMs !== null ? formatMs(challenge.hostTimeMs) : 'Live lobby race',
+  const published = await ensureCustomChallengePost({
+    challenge,
     allowRunAsUser: body.allowRunAsUser !== false,
   });
-
-  if (published.postId) {
-    challenge.postId = published.postId;
-    challenge.postUrl = published.postUrl;
-    const shortPostId = published.postId.replace(/^t3_/, '');
-    const expMs =
-      challenge.expiresAt !== null
-        ? challenge.expiresAt + 30 * 86400 * 1000
-        : Date.now() + 31 * 86400 * 1000;
-    const ops: Promise<unknown>[] = [
-      saveCustomChallenge(challenge),
-      redis.set(REDIS_KEYS.postCustomChallenge(published.postId), challenge.id, {
-        expiration: new Date(expMs),
-      }),
-      redis.set(REDIS_KEYS.challengePost(challenge.id), published.postId, {
-        expiration: new Date(expMs),
-      }),
-    ];
-    if (shortPostId && shortPostId !== published.postId) {
-      ops.push(
-        redis.set(REDIS_KEYS.postCustomChallenge(shortPostId), challenge.id, {
-          expiration: new Date(expMs),
-        })
-      );
-    }
-    await Promise.all(ops);
-  }
 
   const view = await getCustomChallengeView({
     id: challenge.id,

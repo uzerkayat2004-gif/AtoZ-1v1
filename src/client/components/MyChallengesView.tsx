@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
-import { showToast } from '@devvit/web/client';
+import { useCallback, useEffect, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import { canRunAsUser, showToast } from '@devvit/web/client';
 import {
   ArrowLeft,
   Check,
@@ -197,19 +197,76 @@ export function MyChallengesView({
     }
   };
 
-  const handleCopyChallengeLink = async (item: MyChallengeSummary) => {
-    const payload = buildItemSharePayload(item, subredditName, todayPostUrl);
+  const ensureItemHasPost = async (
+    item: MyChallengeSummary,
+    nativeEvent?: globalThis.MouseEvent
+  ): Promise<MyChallengeSummary> => {
+    if (item.postId && item.postUrl) return item;
+    if (!item.viewerIsHost) return item;
+    try {
+      let allowRunAsUser = true;
+      if (nativeEvent) {
+        try {
+          allowRunAsUser = await canRunAsUser(nativeEvent);
+        } catch {
+          allowRunAsUser = false;
+        }
+      } else {
+        allowRunAsUser = false;
+      }
+      const res = await apiClient.publishCustomChallengePost({
+        challengeId: item.challengeId,
+        allowRunAsUser,
+      });
+      if (res.postId && res.postUrl) {
+        const updated: MyChallengeSummary = {
+          ...item,
+          postId: res.postId,
+          postUrl: res.postUrl,
+        };
+        setData((prev) => {
+          if (!prev) return prev;
+          const patch = (list: MyChallengeSummary[]) =>
+            list.map((c) => (c.challengeId === item.challengeId ? updated : c));
+          return {
+            active: patch(prev.active),
+            joined: patch(prev.joined),
+            finished: patch(prev.finished),
+          };
+        });
+        return updated;
+      }
+    } catch {
+      // Fallback to existing item payload
+    }
+    return item;
+  };
+
+  const handleCopyChallengeLink = async (
+    item: MyChallengeSummary,
+    e: ReactMouseEvent<HTMLButtonElement>
+  ) => {
+    const resolvedItem = await ensureItemHasPost(item, e.nativeEvent);
+    const payload = buildItemSharePayload(resolvedItem, subredditName, todayPostUrl);
     await copyTextToClipboard(payload.copyLink);
     setCopiedId(item.challengeId);
     showToast({
       appearance: 'success',
       text: payload.isPostPermalink
         ? 'Challenge Reddit link copied!'
-        : `Copied invite + join code ${item.joinCode}!`,
+        : `Copied invite + join code ${resolvedItem.joinCode}!`,
     });
     window.setTimeout(() => {
       setCopiedId((prev) => (prev === item.challengeId ? null : prev));
     }, 1800);
+  };
+
+  const handleShareChallenge = async (
+    item: MyChallengeSummary,
+    e: ReactMouseEvent<HTMLButtonElement>
+  ) => {
+    const resolvedItem = await ensureItemHasPost(item, e.nativeEvent);
+    await shareChallengeSummary(resolvedItem, subredditName, todayPostUrl);
   };
 
   const handleCloseChallenge = async (challengeId: string) => {
@@ -687,7 +744,7 @@ export function MyChallengesView({
                     <>
                       <button
                         type="button"
-                        onClick={() => void handleCopyChallengeLink(item)}
+                        onClick={(e) => void handleCopyChallengeLink(item, e)}
                         className="btn btn-secondary btn-sm"
                         data-testid={`my-challenge-copy-link-${item.challengeId}`}
                       >
@@ -701,7 +758,7 @@ export function MyChallengesView({
 
                       <button
                         type="button"
-                        onClick={() => void shareChallengeSummary(item, subredditName, todayPostUrl)}
+                        onClick={(e) => void handleShareChallenge(item, e)}
                         className="btn btn-secondary btn-sm"
                         data-testid={`my-challenge-share-${item.challengeId}`}
                       >

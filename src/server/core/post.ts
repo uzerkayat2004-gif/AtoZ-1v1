@@ -10,13 +10,17 @@ import {
   type CommunityChallengeSpec,
 } from '../../shared/communityChallenge';
 import { BOARD_CONFIG } from '../../shared/config';
-import type { DailyMetadata } from '../../shared/types';
+import { buildRedditPostPermalink } from '../../shared/shareLinks';
+import { formatMs } from '../../shared/typingEngine';
+import type { CustomChallenge, DailyMetadata } from '../../shared/types';
 import {
   clearChampionsFlairForDay,
   ensurePinnedDailyResultsComment,
   pickTopChallengeSuggestionFromPost,
+  submitUserOnlyCustomChallengePost,
   updatePinnedResultsComment,
 } from './redditHelpers';
+import { saveCustomChallenge } from './customChallengeStore';
 import {
   REDIS_KEYS,
   getOrLockDailySchedule,
@@ -179,4 +183,106 @@ export async function ensureTodaysDailyPost(options?: {
     postTitle: daily.postTitle,
     created: true,
   };
+}
+
+export type EnsureCustomChallengePostResult = {
+  postedAs: 'USER' | 'APP' | 'LINK_FALLBACK';
+  postId: string | null;
+  postUrl: string | null;
+  authorName: string | null;
+};
+
+/**
+ * Ensures a custom challenge has its OWN dedicated Reddit custom post
+ * (`https://www.reddit.com/r/<subreddit>/comments/<challengePostId>/`)
+ * with `postData: { customChallengeId }` AND Redis `post:{postId}:customChallengeId`.
+ *
+ * Tries `runAs: 'USER'` first when `allowRunAsUser` is true; if user-post permission is
+ * unavailable in the runtime, creates the dedicated custom challenge post via
+ * `reddit.submitCustomPost` so every shared challenge link opens this exact challenge
+ * directly instead of falling back to the daily post.
+ */
+export async function ensureCustomChallengePost(params: {
+  challenge: CustomChallenge;
+  allowRunAsUser?: boolean | undefined;
+  subredditNameOverride?: string | undefined;
+}): Promise<EnsureCustomChallengePostResult> {
+  const { challenge } = params;
+  const subredditName = params.subredditNameOverride ?? context.subredditName;
+
+  if (challenge.postId && challenge.postUrl) {
+    await saveCustomChallenge(challenge);
+    return {
+      postedAs: 'USER',
+      postId: challenge.postId,
+      postUrl: challenge.postUrl,
+      authorName: challenge.hostUsername,
+    };
+  }
+
+  if (!subredditName) {
+    return {
+      postedAs: 'LINK_FALLBACK',
+      postId: null,
+      postUrl: null,
+      authorName: null,
+    };
+  }
+
+  const hostTimeDisplay =
+    challenge.hostTimeMs !== null ? formatMs(challenge.hostTimeMs) : 'Live lobby race';
+
+  // 1. Prefer user-authored post when runAs USER is allowed
+  if (params.allowRunAsUser) {
+    const userRes = await submitUserOnlyCustomChallengePost({
+      challengeId: challenge.id,
+      hostUsername: challenge.hostUsername,
+      ruleLabel: challenge.ruleLabel,
+      ruleDescription: challenge.ruleDescription,
+      hostTimeDisplay,
+      allowRunAsUser: true,
+      subredditNameOverride: subredditName,
+    });
+    if (userRes.postId && userRes.postUrl) {
+      challenge.postId = userRes.postId;
+      challenge.postUrl = userRes.postUrl;
+      await saveCustomChallenge(challenge);
+      return userRes;
+    }
+  }
+
+  // 2. Guarantee every challenge still gets its own dedicated Reddit post (never the daily post)
+  const title = `u/${challenge.hostUsername} challenges you: ${challenge.ruleLabel}`;
+  const fallbackBody = `${title} (${challenge.ruleDescription}) — Target: ${hostTimeDisplay}. Open in the Reddit app to play!`;
+
+  try {
+    const post = await reddit.submitCustomPost({
+      subredditName,
+      title,
+      postData: {
+        customChallengeId: challenge.id,
+      },
+      textFallback: {
+        text: fallbackBody,
+      },
+    });
+    const postUrl = buildRedditPostPermalink(subredditName, post.id);
+    challenge.postId = post.id;
+    challenge.postUrl = postUrl;
+    await saveCustomChallenge(challenge);
+    return {
+      postedAs: 'APP',
+      postId: post.id,
+      postUrl,
+      authorName: post.authorName?.trim() || null,
+    };
+  } catch (err) {
+    console.warn(`[customChallenge] Dedicated post creation failed for ${challenge.id}:`, err);
+    return {
+      postedAs: 'LINK_FALLBACK',
+      postId: null,
+      postUrl: null,
+      authorName: null,
+    };
+  }
 }

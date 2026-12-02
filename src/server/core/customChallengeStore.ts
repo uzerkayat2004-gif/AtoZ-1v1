@@ -385,11 +385,22 @@ export async function saveCustomChallenge(
     }),
   ];
   if (challenge.postId) {
+    const barePostId = challenge.postId.replace(/^t3_/, '');
+    const postKeyIds = Array.from(
+      new Set([challenge.postId, barePostId, barePostId ? `t3_${barePostId}` : ''].filter(Boolean))
+    );
     ops.push(
       redis.set(REDIS_KEYS.challengePost(challenge.id), challenge.postId, {
         expiration,
       })
     );
+    for (const pid of postKeyIds) {
+      ops.push(
+        redis.set(REDIS_KEYS.postCustomChallenge(pid), challenge.id, {
+          expiration,
+        })
+      );
+    }
   }
   await Promise.all(ops);
   await indexChallengeForParticipants(challenge).catch(() => undefined);

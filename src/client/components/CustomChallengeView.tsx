@@ -38,6 +38,7 @@ type CustomChallengeViewPanelProps = {
   view: CustomChallengeView;
   profile: PlayerProfile | null;
   loggedIn: boolean;
+  initialFocusResults?: boolean | undefined;
   todayPostUrl?: string | null | undefined;
   subredditName?: string | null | undefined;
   musicEnabled: boolean;
@@ -55,6 +56,7 @@ export function CustomChallengeViewPanel({
   view,
   profile,
   loggedIn,
+  initialFocusResults = false,
   todayPostUrl,
   subredditName,
   musicEnabled,
@@ -71,8 +73,10 @@ export function CustomChallengeViewPanel({
   const [busy, setBusy] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [resultsHighlighted, setResultsHighlighted] = useState(initialFocusResults);
   const [trashMuted, setTrashMuted] = useState(() => soundEngine.getTrashTalkMuted());
   const introPlayedForRef = useRef<string | null>(null);
+  const standingsRef = useRef<HTMLDivElement | null>(null);
 
   const joinCode = challenge.joinCode ?? generateChallengeJoinCode(challenge.id);
   const sharePayload = buildCustomChallengeSharePayload({
@@ -88,13 +92,84 @@ export function CustomChallengeViewPanel({
     subredditName,
   });
 
-  const handleNativeShare = async () => {
+  useEffect(() => {
+    if (!initialFocusResults) return;
+    const raf = requestAnimationFrame(() => {
+      standingsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [initialFocusResults]);
+
+  const scrollToResults = () => {
+    setResultsHighlighted(true);
+    standingsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const ensurePublishedSharePayload = async (nativeEvent?: globalThis.MouseEvent) => {
+    if (challenge.postId && challenge.postUrl) {
+      return sharePayload;
+    }
+    if (!view.viewerIsHost || challenge.status === 'awaiting-host') {
+      return sharePayload;
+    }
+    setPublishing(true);
+    try {
+      let allowRunAsUser = true;
+      if (nativeEvent) {
+        try {
+          allowRunAsUser = await canRunAsUser(nativeEvent);
+        } catch {
+          allowRunAsUser = false;
+        }
+      } else {
+        allowRunAsUser = false;
+      }
+      const res = await apiClient.publishCustomChallengePost({
+        challengeId: challenge.id,
+        allowRunAsUser,
+      });
+      if (res.view) {
+        onUpdateView(res.view);
+      }
+      return buildCustomChallengeSharePayload({
+        title: res.view?.title ?? view.title,
+        ruleLabel: res.view?.challenge.ruleLabel ?? challenge.ruleLabel,
+        hostUsername: res.view?.challenge.hostUsername ?? challenge.hostUsername,
+        hostTimeMs: res.view?.challenge.hostTimeMs ?? challenge.hostTimeMs,
+        timeLeftLabel: res.view?.timeLeftLabel ?? view.timeLeftLabel,
+        postUrl: res.postUrl ?? res.view?.challenge.postUrl ?? challenge.postUrl,
+        postId: res.postId ?? res.view?.challenge.postId ?? challenge.postId,
+        joinCode: res.view?.challenge.joinCode ?? joinCode,
+        mainPostUrl: todayPostUrl,
+        subredditName,
+      });
+    } catch {
+      return sharePayload;
+    } finally {
+      setPublishing(false);
+    }
+  };
+
+  const handleCopyChallengeLink = async (e: MouseEvent<HTMLButtonElement>) => {
+    const resolvedPayload = await ensurePublishedSharePayload(e.nativeEvent);
+    await copyTextToClipboard(resolvedPayload.copyLink);
+    setCopied(true);
+    showToast(
+      resolvedPayload.isPostPermalink
+        ? 'Reddit challenge link copied!'
+        : `Join code ${joinCode} copied!`
+    );
+    setTimeout(() => setCopied(false), 1800);
+  };
+
+  const handleNativeShare = async (e: MouseEvent<HTMLButtonElement>) => {
+    const resolvedPayload = await ensurePublishedSharePayload(e.nativeEvent);
     if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
       try {
         await navigator.share({
-          title: sharePayload.title,
-          text: sharePayload.text,
-          url: sharePayload.url,
+          title: resolvedPayload.title,
+          text: resolvedPayload.text,
+          url: resolvedPayload.url,
         });
         showToast('Opened share');
         return;
@@ -102,10 +177,10 @@ export function CustomChallengeViewPanel({
         if (err instanceof DOMException && err.name === 'AbortError') return;
       }
     }
-    await copyTextToClipboard(sharePayload.fullShareText);
+    await copyTextToClipboard(resolvedPayload.fullShareText);
     setCopied(true);
     showToast(
-      sharePayload.isPostPermalink
+      resolvedPayload.isPostPermalink
         ? 'Challenge link & details copied!'
         : `Challenge code ${joinCode} copied!`
     );
@@ -143,6 +218,38 @@ export function CustomChallengeViewPanel({
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleStartGhostOrJoin = async () => {
+    if (!loggedIn) {
+      onRequireLogin();
+      return;
+    }
+    if (challenge.approveJoiners && view.viewerJoinStatus === 'none') {
+      await handleJoinOrRequest();
+      return;
+    }
+    if (view.viewerJoinStatus === 'none') {
+      setBusy(true);
+      try {
+        const res = await apiClient.joinCustomChallenge(challenge.id);
+        onUpdateView(res.view);
+        if (res.joinStatus === 'pending') {
+          showToast({ appearance: 'success', text: 'Join request sent to host!' });
+          return;
+        }
+        if (challenge.mode === 'live') {
+          showToast({ appearance: 'success', text: 'Joined Live Lobby! Ready for host to start.' });
+          return;
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Unable to join challenge.');
+        return;
+      } finally {
+        setBusy(false);
+      }
+    }
+    onPlayRun(challenge.id, false);
   };
 
   const handleJoinOrRequest = async () => {
@@ -198,7 +305,7 @@ export function CustomChallengeViewPanel({
         allowRunAsUser,
       });
       onUpdateView(res.view);
-      if (res.postedAs === 'USER' && res.postUrl) {
+      if ((res.postedAs === 'USER' || res.postedAs === 'APP') && res.postUrl) {
         await copyTextToClipboard(res.postUrl);
         showToast({ appearance: 'success', text: 'Posted to subreddit! Link copied.' });
       } else {
@@ -269,11 +376,24 @@ export function CustomChallengeViewPanel({
   };
 
   const isLiveMode = challenge.mode === 'live';
+  const isClosedOrExpired = view.isExpired || challenge.status === 'closed';
+  const isUnavailableForNonHost =
+    isClosedOrExpired || (view.isFull && view.viewerJoinStatus !== 'approved');
+  const closedBannerMessage = view.isExpired
+    ? 'This challenge has expired.'
+    : view.isFull && !view.viewerIsHost && view.viewerJoinStatus !== 'approved'
+      ? 'This challenge is full.'
+      : 'This challenge is closed.';
 
   return (
-    <div className="mx-auto flex w-full max-w-2xl flex-col gap-4 p-3 sm:p-5">
+    <div className="mx-auto flex w-full max-w-2xl flex-col gap-4 p-3 sm:p-5" data-testid="custom-challenge-screen">
       <div className="flex items-center justify-between gap-2">
-        <button type="button" onClick={onBack} className="btn btn-ghost btn-sm px-2 text-xs">
+        <button
+          type="button"
+          onClick={onBack}
+          className="btn btn-ghost btn-sm px-2 text-xs"
+          data-testid="custom-challenge-back-btn"
+        >
           <ArrowLeft className="h-4 w-4" />
           Back
         </button>
@@ -447,10 +567,56 @@ export function CustomChallengeViewPanel({
             </div>
           )}
 
+          {/* Ghost Ready Banner for Non-Host */}
+          {!isLiveMode && !view.viewerIsHost && !isUnavailableForNonHost && challenge.status !== 'awaiting-host' && (
+            <div
+              className="subtile flex flex-wrap items-center justify-between gap-2 rounded-xl border border-accent/25 px-3 py-2.5"
+              data-testid="custom-ghost-ready-panel"
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <AvatarCircle
+                  username={challenge.hostUsername}
+                  snoovatarUrl={challenge.hostSnoovatarUrl}
+                  size="xs"
+                />
+                <div className="min-w-0">
+                  <div className="truncate text-xs font-extrabold text-ink">
+                    Ready vs u/{challenge.hostUsername}&apos;s Ghost
+                  </div>
+                  <div className="text-[11px] font-semibold text-ink-2">
+                    {challenge.hostTimeMs !== null
+                      ? `Beat ${formatMs(challenge.hostTimeMs)} on ${challenge.ruleLabel}`
+                      : `Race ${challenge.ruleLabel} anytime while open`}
+                  </div>
+                </div>
+              </div>
+              <span className="shrink-0 rounded-full bg-accent/15 px-2 py-0.5 font-mono text-[10px] font-extrabold text-accent">
+                GHOST READY
+              </span>
+            </div>
+          )}
+
           {/* Action Row */}
           <div className="flex flex-wrap gap-2 pt-1">
             {view.viewerIsHost ? (
               <>
+                {isClosedOrExpired && (
+                  <div
+                    className="flex w-full flex-wrap items-center justify-between gap-2 rounded-xl bg-rose-500/12 px-3 py-2 text-xs font-extrabold text-danger"
+                    data-testid="challenge-closed-banner"
+                  >
+                    <span>{closedBannerMessage}</span>
+                    <button
+                      type="button"
+                      onClick={scrollToResults}
+                      className="btn btn-primary btn-sm"
+                      data-testid="challenge-see-results-btn"
+                    >
+                      <Trophy className="h-3.5 w-3.5" />
+                      See results
+                    </button>
+                  </div>
+                )}
                 {challenge.status === 'awaiting-host' && (
                   <button
                     type="button"
@@ -461,7 +627,7 @@ export function CustomChallengeViewPanel({
                     Set Your Time First
                   </button>
                 )}
-                {isLiveMode && challenge.status === 'open' && (
+                {isLiveMode && challenge.status === 'open' && !isClosedOrExpired && (
                   <button
                     type="button"
                     disabled={busy}
@@ -486,36 +652,29 @@ export function CustomChallengeViewPanel({
                 )}
                 <button
                   type="button"
-                  onClick={() => {
-                    void copyTextToClipboard(sharePayload.copyLink);
-                    setCopied(true);
-                    showToast(
-                      sharePayload.isPostPermalink
-                        ? 'Reddit challenge link copied!'
-                        : `Join code ${joinCode} copied!`
-                    );
-                    setTimeout(() => setCopied(false), 1800);
-                  }}
+                  disabled={publishing}
+                  onClick={(e) => void handleCopyChallengeLink(e)}
                   className="btn btn-secondary"
                   data-testid="custom-copy-link-btn"
                 >
                   {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
-                  {copied
-                    ? 'Copied'
-                    : sharePayload.isPostPermalink
-                      ? 'Copy Link'
-                      : `Copy Code (${joinCode})`}
+                  {publishing
+                    ? 'Creating link...'
+                    : copied
+                      ? 'Copied'
+                      : 'Copy Link'}
                 </button>
                 <button
                   type="button"
-                  onClick={() => void handleNativeShare()}
+                  disabled={publishing}
+                  onClick={(e) => void handleNativeShare(e)}
                   className="btn btn-secondary"
                   data-testid="custom-share-btn"
                 >
                   <Share2 className="h-4 w-4" />
                   Share
                 </button>
-                {challenge.status !== 'closed' && (
+                {challenge.status !== 'closed' && !view.isExpired && (
                   <button
                     type="button"
                     disabled={busy}
@@ -524,27 +683,50 @@ export function CustomChallengeViewPanel({
                     data-testid="close-challenge-btn"
                   >
                     <Lock className="h-3.5 w-3.5" />
-                    Close challenge
+                    Close
                   </button>
                 )}
               </>
-            ) : view.isClosed && view.viewerJoinStatus !== 'approved' ? (
-              <div className="w-full rounded-xl bg-black/5 px-3 py-2 text-center text-xs font-bold text-ink-2 dark:bg-white/8">
-                {view.isFull
-                  ? 'Challenge is full.'
-                  : view.isExpired
-                    ? 'This challenge has expired.'
-                    : 'This challenge is closed.'}
+            ) : isUnavailableForNonHost ? (
+              <div
+                className="flex w-full flex-col gap-2 rounded-xl bg-rose-500/12 p-3 text-center"
+                data-testid="challenge-closed-banner"
+              >
+                <div className="text-xs font-extrabold text-danger">{closedBannerMessage}</div>
+                <button
+                  type="button"
+                  onClick={scrollToResults}
+                  className="btn btn-primary btn-lg w-full"
+                  data-testid="challenge-see-results-btn"
+                >
+                  <Trophy className="h-4 w-4" />
+                  See results
+                </button>
               </div>
             ) : view.viewerJoinStatus === 'none' ? (
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => void handleJoinOrRequest()}
+                onClick={() => void handleStartGhostOrJoin()}
                 className="btn btn-primary btn-lg w-full"
+                data-testid="custom-start-challenge-btn"
               >
-                <Users className="h-4 w-4" />
-                {challenge.approveJoiners ? 'Request to join' : 'Join challenge'}
+                {challenge.approveJoiners ? (
+                  <>
+                    <Users className="h-4 w-4" />
+                    Request to join
+                  </>
+                ) : isLiveMode ? (
+                  <>
+                    <Radio className="h-4 w-4" />
+                    Start challenge (Join Live Lobby)
+                  </>
+                ) : (
+                  <>
+                    <Play className="h-4 w-4 fill-current" />
+                    Start challenge
+                  </>
+                )}
               </button>
             ) : view.viewerJoinStatus === 'pending' ? (
               <div className="flex w-full items-center justify-center gap-2 rounded-xl bg-amber-500/15 px-3 py-2.5 text-xs font-extrabold text-amber-700 dark:text-amber-300">
@@ -561,16 +743,17 @@ export function CustomChallengeViewPanel({
                   type="button"
                   disabled={view.isExpired || challenge.status === 'closed'}
                   onClick={() => onPlayRun(challenge.id, false)}
-                  className="btn btn-primary flex-1"
+                  className="btn btn-primary btn-lg flex-1"
+                  data-testid="custom-start-challenge-btn"
                 >
                   <Play className="h-4 w-4 fill-current" />
                   {view.viewerBestTimeMs !== null
                     ? `Race Again (PB ${formatMs(view.viewerBestTimeMs)})`
                     : isLiveMode && challenge.status === 'open'
-                      ? 'Wait in Lobby / Warm Up'
-                      : challenge.hostTimeMs !== null
-                        ? `Race u/${challenge.hostUsername}'s best: ${formatMs(challenge.hostTimeMs)}`
-                        : `Race u/${challenge.hostUsername}'s Challenge`}
+                      ? 'Warm Up While Waiting in Lobby'
+                      : isLiveMode && challenge.status === 'live-racing'
+                        ? 'Start Live Race'
+                        : 'Start challenge'}
                 </button>
 
                 {view.hostOnline && !view.isExpired && challenge.status !== 'closed' && (
@@ -669,7 +852,13 @@ export function CustomChallengeViewPanel({
       </div>
 
       {/* Live Standings & Accepted Players */}
-      <div className="card space-y-2.5 rounded-2xl p-4" data-testid="custom-standings">
+      <div
+        ref={standingsRef}
+        className={`card space-y-2.5 rounded-2xl p-4 transition ${
+          resultsHighlighted ? 'ring-2 ring-accent/60' : ''
+        }`}
+        data-testid="custom-standings"
+      >
         <div className="flex items-center justify-between gap-2">
           <span className="inline-flex items-center gap-1.5 font-mono text-xs font-extrabold uppercase tracking-wider text-accent">
             <Trophy className="h-3.5 w-3.5" />

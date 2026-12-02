@@ -12,6 +12,7 @@ import {
   isValidDayKey,
 } from '../../shared/calendar';
 import { BOARD_CONFIG, ELO_CONFIG } from '../../shared/config';
+import { resolveCustomChallengeIdForPost } from '../../shared/challengeRouting';
 import {
   analyzeKeyLogHeatmap,
   countBeatenGhosts,
@@ -135,14 +136,6 @@ function readDayKeyFromPostData(postData: unknown): string | null {
   return null;
 }
 
-function readCustomChallengeIdFromPostData(postData: unknown): string | null {
-  if (!postData || typeof postData !== 'object') return null;
-  if ('customChallengeId' in postData && typeof postData.customChallengeId === 'string') {
-    return postData.customChallengeId;
-  }
-  return null;
-}
-
 function readRoomCodeFromPostData(postData: unknown): string | null {
   if (!postData || typeof postData !== 'object') return null;
   if ('roomCode' in postData && typeof postData.roomCode === 'string') {
@@ -191,24 +184,18 @@ api.get('/init', async (c) => {
 
   const resolvedPlayer = await resolveCurrentRedditPlayer();
   const profile = resolvedPlayer ? await getProfile(resolvedPlayer.userId) : null;
-  const viewerId = profile?.userId ?? null;
-
-  const isPastDayPost = activePostDayKey !== todayKey;
-  const boardMonthKey = getUtcMonthKey(activePostDayKey);
+  const viewerId = profile?.userId ?? resolvedPlayer?.userId ?? null;
 
   const queryChallengeId = c.req.query('challenge')?.trim() || null;
   const queryRoomCode = c.req.query('room')?.trim().toUpperCase() || null;
-  let customChallengeId =
-    queryChallengeId ?? readCustomChallengeIdFromPostData(context.postData);
-  if (!customChallengeId && postId) {
-    const barePostId = postId.replace(/^t3_/, '');
-    customChallengeId =
-      (await redis.get(REDIS_KEYS.postCustomChallenge(postId))) ??
-      (barePostId !== postId
-        ? await redis.get(REDIS_KEYS.postCustomChallenge(barePostId))
-        : null) ??
-      null;
-  }
+  const customChallengeId = await resolveCustomChallengeIdForPost({
+    queryChallengeId,
+    postData: context.postData,
+    postId,
+    readPostMapping: (keyId) => redis.get(REDIS_KEYS.postCustomChallenge(keyId)),
+  });
+  const isPastDayPost = customChallengeId ? false : activePostDayKey !== todayKey;
+  const boardMonthKey = getUtcMonthKey(activePostDayKey);
   const inviteRoomCode = queryRoomCode ?? readRoomCodeFromPostData(context.postData);
 
   const [
@@ -299,6 +286,7 @@ api.get('/init', async (c) => {
     trollStatus,
     cupSummary,
     inviteRoomCode,
+    postCustomChallengeId: customChallengeId,
     customChallenge,
     postedResultToday: Boolean(postedCommentLock),
     voiceState,

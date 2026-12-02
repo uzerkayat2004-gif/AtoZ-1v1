@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import { canRunAsUser } from '@devvit/web/client';
 import {
   Check,
   Clock,
@@ -43,6 +44,7 @@ export type CreateCustomChallengeSubmitParams = {
   approveJoiners: boolean;
   usePbGhost: boolean;
   skipGhost: boolean;
+  allowRunAsUser?: boolean | undefined;
   taunts?: FriendTauntConfig | undefined;
 };
 
@@ -119,8 +121,20 @@ export function CreateChallengeForm({
 
   const hasValidationError = !limitCheck.ok || !timeCheck.ok || !tauntCheck.ok;
 
-  const submitWithStrategy = (usePbGhost: boolean, skipGhost: boolean) => {
+  const submitWithStrategy = async (
+    usePbGhost: boolean,
+    skipGhost: boolean,
+    e?: ReactMouseEvent<HTMLButtonElement>
+  ) => {
     if (hasValidationError || quotaExhausted || creating) return;
+    let allowRunAsUser = false;
+    if (e && (usePbGhost || skipGhost)) {
+      try {
+        allowRunAsUser = await canRunAsUser(e.nativeEvent);
+      } catch {
+        allowRunAsUser = false;
+      }
+    }
     onCreateAndPlay({
       mode,
       ruleId,
@@ -132,6 +146,7 @@ export function CreateChallengeForm({
       approveJoiners,
       usePbGhost,
       skipGhost,
+      allowRunAsUser,
       taunts: tauntCheck.ok ? tauntCheck.value : undefined,
     });
   };
@@ -417,7 +432,7 @@ export function CreateChallengeForm({
               <button
                 type="button"
                 disabled={creating || quotaExhausted || hasValidationError || pbLoading}
-                onClick={() => submitWithStrategy(true, false)}
+                onClick={(e) => void submitWithStrategy(true, false, e)}
                 className="btn btn-primary btn-lg w-full"
                 data-testid="create-custom-challenge-submit"
               >
@@ -435,7 +450,7 @@ export function CreateChallengeForm({
                 <button
                   type="button"
                   disabled={creating || quotaExhausted || hasValidationError}
-                  onClick={() => submitWithStrategy(false, false)}
+                  onClick={(e) => void submitWithStrategy(false, false, e)}
                   className="btn btn-ghost btn-sm text-[11px] font-bold text-ink-2 hover:text-ink"
                   data-testid="create-custom-record-new-ghost"
                 >
@@ -445,7 +460,7 @@ export function CreateChallengeForm({
                   <button
                     type="button"
                     disabled={creating || quotaExhausted || hasValidationError}
-                    onClick={() => submitWithStrategy(false, true)}
+                    onClick={(e) => void submitWithStrategy(false, true, e)}
                     className="btn btn-ghost btn-sm text-[11px] font-bold text-ink-2 hover:text-ink"
                     data-testid="create-custom-skip-ghost"
                   >
@@ -459,7 +474,7 @@ export function CreateChallengeForm({
               <button
                 type="button"
                 disabled={creating || quotaExhausted || hasValidationError}
-                onClick={() => submitWithStrategy(false, false)}
+                onClick={(e) => void submitWithStrategy(false, false, e)}
                 className="btn btn-primary btn-lg w-full"
                 data-testid="create-custom-challenge-submit"
               >
@@ -476,7 +491,7 @@ export function CreateChallengeForm({
                   <button
                     type="button"
                     disabled={creating || quotaExhausted || hasValidationError}
-                    onClick={() => submitWithStrategy(false, true)}
+                    onClick={(e) => void submitWithStrategy(false, true, e)}
                     className="btn btn-ghost btn-sm text-[11px] font-bold text-ink-2 hover:text-ink"
                     data-testid="create-custom-skip-ghost"
                   >

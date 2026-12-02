@@ -3,6 +3,7 @@ import './index.css';
 import { StrictMode, useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
+  context,
   getShareData,
   navigateTo,
   navigateToPost,
@@ -11,6 +12,10 @@ import {
 } from '@devvit/web/client';
 import { isT3 } from '@devvit/shared-types/tid.js';
 import { Loader2, MessageSquareQuote, Play, RefreshCw, SkipForward, Swords } from 'lucide-react';
+import {
+  readCustomChallengeIdFromPostData,
+  resolveInitialScreenForInit,
+} from '../shared/challengeRouting';
 import { generateSequence } from '../shared/sequences';
 import { getViewerCupCeremonyOutcome, type CupCeremonyOutcome } from '../shared/cup';
 import { RULE_REGISTRY } from '../shared/rules';
@@ -65,7 +70,8 @@ type ScreenState =
   | { kind: 'home' }
   | { kind: 'arena'; session: ArenaSession }
   | { kind: 'result'; payload: AnyResultPayload }
-  | { kind: 'custom-challenge'; view: CustomChallengeView }
+  | { kind: 'custom-challenge'; view: CustomChallengeView; focusResults?: boolean | undefined }
+  | { kind: 'custom-challenge-missing'; challengeId: string }
   | { kind: 'my-challenges' };
 
 type LaunchIntent = {
@@ -75,6 +81,10 @@ type LaunchIntent = {
   cupAction?: 'join' | 'watch-final';
   inviteRoomCode?: string;
   customChallengeId?: string;
+  autoStartChallenge?: boolean;
+  autoJoinChallenge?: boolean;
+  focusResults?: boolean;
+  openChallengesHub?: boolean;
 };
 
 type OfflineFriendOffer = {
@@ -210,7 +220,13 @@ export function App() {
   const [customCreating, setCustomCreating] = useState(false);
   const [customCreateError, setCustomCreateError] = useState<string | null>(null);
   const [joiningCodeLoading, setJoiningCodeLoading] = useState(false);
-  const [challengeBackTarget, setChallengeBackTarget] = useState<'home' | 'my-challenges'>('home');
+  const [postDataChallengeId] = useState<string | null>(() => {
+    try {
+      return readCustomChallengeIdFromPostData(context?.postData);
+    } catch {
+      return null;
+    }
+  });
   const [hubRefreshSeq, setHubRefreshSeq] = useState(0);
   const [offlineFriendOffer, setOfflineFriendOffer] = useState<OfflineFriendOffer | null>(null);
   const [ghostLoading, setGhostLoading] = useState(false);
@@ -350,7 +366,7 @@ export function App() {
   const refreshInit = useCallback(async () => {
     try {
       await syncServerClock();
-      const data = await apiClient.getInit();
+      const data = await apiClient.getInit(postDataChallengeId);
       setLoadError(null);
       setInit(data);
       void refreshCup(data.postDayKey);
@@ -361,7 +377,7 @@ export function App() {
     } finally {
       setLoading(false);
     }
-  }, [refreshCup]);
+  }, [postDataChallengeId, refreshCup]);
 
   const handleRequireLogin = useCallback(() => {
     try {
@@ -387,9 +403,10 @@ export function App() {
 
   useEffect(() => {
     let active = true;
-    void syncServerClock()
-      .then(() => apiClient.getInit())
-      .then((data) => {
+    void (async () => {
+      try {
+        await syncServerClock();
+        const data = await apiClient.getInit(postDataChallengeId);
         if (!active) return;
         setLoadError(null);
         setInit(data);
@@ -403,33 +420,123 @@ export function App() {
             !autoLaunchRanRef.current
           ) {
             autoLaunchRanRef.current = true;
-            void apiClient.joinCup(data.postDayKey).then((joinedView) => {
-              if (active) {
-                setCup(joinedView);
-                showToast({ appearance: 'success', text: "Joined today's Daily Cup!" });
-              }
-            }).catch(() => undefined);
+            void apiClient
+              .joinCup(data.postDayKey)
+              .then((joinedView) => {
+                if (active) {
+                  setCup(joinedView);
+                  showToast({ appearance: 'success', text: "Joined today's Daily Cup!" });
+                }
+              })
+              .catch(() => undefined);
           }
         });
 
-        // 1. Direct Custom Challenge link / post landing
-        const targetChallengeId =
-          data.customChallenge?.challenge.id ??
-          initialLaunchIntent?.customChallengeId ??
-          initialUrlTokens.challengeId;
-        if (targetChallengeId && !autoLaunchRanRef.current) {
+        // 0. Open Challenges Hub directly if requested from expired challenge splash
+        if (initialLaunchIntent?.openChallengesHub && !autoLaunchRanRef.current) {
           autoLaunchRanRef.current = true;
-          if (data.customChallenge) {
-            setScreen({ kind: 'custom-challenge', view: data.customChallenge });
-          } else {
-            void apiClient
-              .getCustomChallenge(targetChallengeId)
-              .then((res) => {
-                if (active) setScreen({ kind: 'custom-challenge', view: res.view });
-              })
-              .catch(() => {
-                showToast('Custom challenge not found or expired.');
+          setScreen({ kind: 'my-challenges' });
+          return;
+        }
+
+        // 1. Direct Custom Challenge link / post landing (MUST skip Home on first load)
+        const challengeRoute = resolveInitialScreenForInit({
+          init: data,
+          launchChallengeId: initialLaunchIntent?.customChallengeId ?? postDataChallengeId,
+          urlChallengeId: initialUrlTokens.challengeId,
+          autoStartChallenge: initialLaunchIntent?.autoStartChallenge,
+          autoJoinChallenge: initialLaunchIntent?.autoJoinChallenge,
+          focusResults: initialLaunchIntent?.focusResults,
+        });
+
+        if (challengeRoute.screen === 'custom-challenge' && !autoLaunchRanRef.current) {
+          autoLaunchRanRef.current = true;
+          if (challengeRoute.missingChallenge) {
+            setScreen({ kind: 'custom-challenge-missing', challengeId: challengeRoute.challengeId });
+            return;
+          }
+
+          let resolvedView = challengeRoute.view;
+          if (!resolvedView) {
+            try {
+              const res = await apiClient.getCustomChallenge(challengeRoute.challengeId);
+              if (!active) return;
+              resolvedView = res.view;
+            } catch {
+              if (!active) return;
+              setScreen({
+                kind: 'custom-challenge-missing',
+                challengeId: challengeRoute.challengeId,
               });
+              return;
+            }
+          }
+
+          if (!active) return;
+          setCustomQuota(resolvedView.remainingDailyQuota);
+          setScreen({
+            kind: 'custom-challenge',
+            view: resolvedView,
+            focusResults: challengeRoute.focusResults,
+          });
+
+          // From Splash "Start challenge" button:
+          // - Ghost mode: auto-join (if open) and jump straight into countdown vs host's ghost
+          // - Live mode: auto-join the Live lobby
+          if (
+            (challengeRoute.autoStartGhost || challengeRoute.autoJoinLive) &&
+            !resolvedView.viewerIsHost &&
+            !resolvedView.isClosed &&
+            !resolvedView.isExpired &&
+            !(resolvedView.isFull && resolvedView.viewerJoinStatus !== 'approved') &&
+            resolvedView.challenge.status !== 'awaiting-host'
+          ) {
+            if (!data.profile) {
+              handleRequireLogin();
+              return;
+            }
+            let viewAfterJoin = resolvedView;
+            if (
+              viewAfterJoin.viewerJoinStatus === 'none' &&
+              !viewAfterJoin.challenge.approveJoiners
+            ) {
+              try {
+                const joined = await apiClient.joinCustomChallenge(viewAfterJoin.challenge.id);
+                if (!active) return;
+                viewAfterJoin = joined.view;
+                setScreen({
+                  kind: 'custom-challenge',
+                  view: viewAfterJoin,
+                  focusResults: false,
+                });
+              } catch {
+                return;
+              }
+            }
+
+            if (
+              challengeRoute.autoStartGhost &&
+              viewAfterJoin.viewerJoinStatus === 'approved' &&
+              viewAfterJoin.challenge.mode === 'ghost'
+            ) {
+              try {
+                const customSession = await apiClient.startCustomChallenge(
+                  viewAfterJoin.challenge.id,
+                  false
+                );
+                if (!active) return;
+                setScreen({
+                  kind: 'arena',
+                  session: {
+                    kind: 'custom-challenge',
+                    customSession,
+                    viewer: data.profile,
+                  },
+                });
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : 'Unable to start challenge');
+              }
+            }
           }
           return;
         }
@@ -480,7 +587,11 @@ export function App() {
                   // Fall through to ghost offer if join raced or host closed
                 }
               }
-              if (statusRes.room && statusRes.room.host.userId === viewerProf.userId && !statusRes.room.matchId) {
+              if (
+                statusRes.room &&
+                statusRes.room.host.userId === viewerProf.userId &&
+                !statusRes.room.matchId
+              ) {
                 setSharedRoomCode(inviteCode);
                 setFriendOpen(true);
                 return;
@@ -550,26 +661,30 @@ export function App() {
             handleRequireLogin();
           }
         }
-      })
-      .catch((err) => {
+      } catch (err) {
         if (!active) return;
         setLoadError(err instanceof Error ? err.message : 'Unable to connect to game server.');
-      })
-      .finally(() => {
+      } finally {
         if (active) setLoading(false);
-      });
+      }
+    })();
     return () => {
       active = false;
     };
   }, [
     handleRequireLogin,
+    initialLaunchIntent?.autoJoinChallenge,
+    initialLaunchIntent?.autoStartChallenge,
     initialLaunchIntent?.autoStartSolo,
     initialLaunchIntent?.cupAction,
     initialLaunchIntent?.customChallengeId,
+    initialLaunchIntent?.focusResults,
     initialLaunchIntent?.inviteRoomCode,
+    initialLaunchIntent?.openChallengesHub,
     initialLaunchIntent?.startTwist,
     initialUrlTokens.challengeId,
     initialUrlTokens.roomCode,
+    postDataChallengeId,
     refreshCup,
   ]);
 
@@ -739,7 +854,6 @@ export function App() {
     setJoiningCodeLoading(true);
     try {
       const res = await apiClient.getCustomChallengeByCode(code);
-      setChallengeBackTarget('my-challenges');
       setScreen({ kind: 'custom-challenge', view: res.view });
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'No challenge found for that code.');
@@ -751,7 +865,6 @@ export function App() {
   const handleOpenChallengeFromMyList = useCallback(async (challengeId: string) => {
     try {
       const res = await apiClient.getCustomChallenge(challengeId);
-      setChallengeBackTarget('my-challenges');
       setScreen({ kind: 'custom-challenge', view: res.view });
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unable to open challenge.');
@@ -1132,7 +1245,13 @@ export function App() {
 
   if (!init) return null;
 
-  if (init.isPastDayPost) {
+  if (
+    init.isPastDayPost &&
+    !init.customChallenge &&
+    !init.postCustomChallengeId &&
+    screen.kind !== 'custom-challenge' &&
+    screen.kind !== 'custom-challenge-missing'
+  ) {
     return (
       <div className="dot-matrix min-h-dvh overflow-x-hidden bg-[var(--color-bg)] text-ink">
         <AmbientAlphabetBg theme={theme} hidden={!settings.showAmbientBg} />
@@ -1309,13 +1428,16 @@ export function App() {
             view={screen.view}
             profile={init.profile}
             loggedIn={Boolean(init.profile)}
+            initialFocusResults={screen.focusResults}
             subredditName={init.subredditName}
             todayPostUrl={init.todayPostUrl}
             musicEnabled={settings.musicEnabled}
             onToggleMusic={toggleMusic}
             soundMuted={settings.masterMuted}
             onToggleSound={toggleSound}
-            onUpdateView={(nextView) => setScreen({ kind: 'custom-challenge', view: nextView })}
+            onUpdateView={(nextView) =>
+              setScreen({ kind: 'custom-challenge', view: nextView, focusResults: false })
+            }
             onPlayRun={(challengeId, isHostSetup) =>
               void launchCustomChallengeRun(challengeId, isHostSetup)
             }
@@ -1323,14 +1445,35 @@ export function App() {
               setSharedRoomCode(roomCode);
               setFriendOpen(true);
             }}
-            onBack={() => {
-              setScreen({ kind: challengeBackTarget });
-              if (challengeBackTarget === 'home') {
-                void refreshInit();
-              }
-            }}
+            onBack={openChallengesHub}
             onRequireLogin={handleRequireLogin}
           />
+        )}
+
+        {screen.kind === 'custom-challenge-missing' && (
+          <div
+            className="mx-auto flex min-h-dvh w-full max-w-lg flex-col items-center justify-center gap-4 p-5 text-center"
+            data-testid="custom-challenge-missing-screen"
+          >
+            <div className="card w-full space-y-3 rounded-2xl p-6">
+              <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl bg-rose-500/15 text-danger">
+                <Swords className="h-5 w-5" />
+              </div>
+              <h1 className="text-lg font-extrabold text-ink">Challenge unavailable</h1>
+              <p className="text-xs font-medium text-ink-2">
+                This challenge has expired, been removed, or is no longer active.
+              </p>
+              <button
+                type="button"
+                onClick={openChallengesHub}
+                className="btn btn-primary btn-lg w-full"
+                data-testid="missing-challenge-open-hub-btn"
+              >
+                <Swords className="h-4 w-4" />
+                Open Challenges Hub
+              </button>
+            </div>
+          </div>
         )}
 
         {screen.kind === 'arena' && (
@@ -1372,6 +1515,14 @@ export function App() {
             onCustomComplete={handleCustomComplete}
             onFriendGhostComplete={handleFriendGhostComplete}
             onExitArena={() => {
+              if (screen.session.kind === 'custom-challenge') {
+                const cid = screen.session.customSession.challengeId;
+                void apiClient
+                  .getCustomChallenge(cid)
+                  .then((res) => setScreen({ kind: 'custom-challenge', view: res.view }))
+                  .catch(() => openChallengesHub());
+                return;
+              }
               setScreen({ kind: 'home' });
               void refreshInit();
             }}

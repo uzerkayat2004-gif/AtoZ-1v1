@@ -957,6 +957,7 @@ export type InitPayload = {
   trollStatus?: TrollStatus | undefined;
   cupSummary: CupSummary;
   inviteRoomCode?: string | null | undefined;
+  postCustomChallengeId?: string | null | undefined;
   customChallenge?: CustomChallengeView | null | undefined;
   postedResultToday?: boolean | undefined;
   voiceState?: VoiceSessionState | undefined;
