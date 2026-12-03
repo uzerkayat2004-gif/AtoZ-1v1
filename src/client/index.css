@@ -489,12 +489,6 @@ html.dark {
     font-size: 15px;
     border-radius: 15px;
   }
-  .splash-cta-btn {
-    height: clamp(34px, 7.2dvh, 42px);
-    padding: 0 12px;
-    font-size: clamp(12px, 2.5dvh, 13.5px);
-    border-radius: 12px;
-  }
 
   .btn-primary {
     background: linear-gradient(180deg, #7668FF 0%, #5B4CFF 100%);
@@ -885,59 +879,57 @@ html.dark {
   animation: round-result-pop 0.32s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
-@keyframes splash-strip-lit {
-  0%, 100% {
-    background-color: rgba(91, 76, 255, 0.08);
-    border-color: rgba(91, 76, 255, 0.14);
-    color: var(--color-ink-2);
-    transform: translateY(0) scale(1);
-  }
-  8%, 16% {
-    background-color: #5B4CFF;
-    border-color: #8F84FF;
-    color: #FFFFFF;
-    transform: translateY(-2px) scale(1.08);
-    box-shadow: 0 4px 10px -2px rgba(91, 76, 255, 0.45);
-  }
-  24% {
-    background-color: rgba(16, 185, 129, 0.16);
-    border-color: rgba(16, 185, 129, 0.34);
-    color: #059669;
-    transform: translateY(0) scale(1);
-    box-shadow: none;
-  }
+/* GPU-only (transform + opacity) fixed-size letter strip — zero layout shift, never blank */
+.splash-letter-tile {
+  position: relative;
+  box-sizing: border-box;
+  background-color: rgba(91, 76, 255, 0.08);
+  border-color: rgba(91, 76, 255, 0.16);
+  color: var(--color-ink-2);
 }
 
 html.dark .splash-letter-tile {
-  animation-name: splash-strip-lit-dark;
+  background-color: rgba(255, 246, 235, 0.06);
+  border-color: rgba(255, 246, 235, 0.12);
+  color: var(--color-ink-2);
 }
 
-@keyframes splash-strip-lit-dark {
-  0%, 100% {
-    background-color: rgba(255, 246, 235, 0.05);
-    border-color: rgba(255, 246, 235, 0.1);
-    color: var(--color-ink-2);
-    transform: translateY(0) scale(1);
-  }
-  8%, 16% {
-    background-color: #EBA87B;
-    border-color: #FFF3E6;
-    color: #1C120B;
-    transform: translateY(-2px) scale(1.08);
-    box-shadow: 0 4px 10px -2px rgba(235, 168, 123, 0.45);
-  }
-  24% {
-    background-color: rgba(52, 211, 153, 0.18);
-    border-color: rgba(52, 211, 153, 0.38);
-    color: #6EE7B7;
-    transform: translateY(0) scale(1);
-    box-shadow: none;
-  }
-}
-
-.splash-letter-tile {
-  animation: splash-strip-lit var(--strip-dur, 4.8s) ease-in-out infinite;
+.splash-letter-lit {
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: #5B4CFF;
+  border: 1px solid #8F84FF;
+  color: #FFFFFF;
+  opacity: 0;
+  transform: translate3d(0, 0, 0);
+  will-change: transform, opacity;
+  animation: splash-strip-pulse var(--strip-dur, 4.8s) ease-in-out infinite;
   animation-delay: var(--strip-delay, 0s);
+}
+
+html.dark .splash-letter-lit {
+  background-color: #EBA87B;
+  border-color: #FFF3E6;
+  color: #1C120B;
+}
+
+@keyframes splash-strip-pulse {
+  0%, 100% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0);
+  }
+  6%, 16% {
+    opacity: 1;
+    transform: translate3d(0, -1.5px, 0);
+  }
+  26% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0);
+  }
 }
 
 @keyframes splash-bg-drift {
@@ -960,6 +952,7 @@ html.dark .splash-letter-tile {
   .animate-crown-pop,
   .animate-round-pop,
   .splash-letter-tile,
+  .splash-letter-lit,
   .splash-bg-letter {
     animation: none !important;
   }
