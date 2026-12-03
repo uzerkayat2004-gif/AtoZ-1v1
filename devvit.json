@@ -34,6 +34,10 @@
         "endpoint": "/internal/daily-post",
         "cron": "0 0 * * *"
       },
+      "daily-post-backup": {
+        "endpoint": "/internal/daily-post",
+        "cron": "15 0 * * *"
+      },
       "cup-lock-groups": {
         "endpoint": "/internal/cup-advance",
         "cron": "0 6 * * *"
@@ -63,7 +67,7 @@
         "description": "Create today's AtoZ Daily custom post (if missing) and open it",
         "location": "subreddit",
         "forUserType": "moderator",
-        "endpoint": "/internal/daily-post"
+        "endpoint": "/internal/menu/create-today"
       },
       {
         "label": "AtoZ: pin today's post",

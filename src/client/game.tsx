@@ -16,7 +16,15 @@ import { readCustomChallengeIdFromPostData } from '../shared/challengeRouting';
 import { resolveInitialAppLanding } from '../shared/navigation';
 import { generateSequence } from '../shared/sequences';
 import { getViewerCupCeremonyOutcome, type CupCeremonyOutcome } from '../shared/cup';
+import {
+  persistFeatureExplainerSeenLocal,
+  readSeenFeatureExplainers,
+  resolveFeatureExplainerInteraction,
+  type FeatureExplainerDefinition,
+  type FeatureExplainerId,
+} from '../shared/featureExplainers';
 import { RULE_REGISTRY } from '../shared/rules';
+import { getDailyAnnouncerForDay } from '../shared/voices';
 import { isMobileBrowserOutsideRedditApp } from '../shared/shareLinks';
 import type {
   BotDojoSession,
@@ -48,6 +56,7 @@ import { CountryPickerModal } from './components/CountryPickerModal';
 import { type CreateCustomChallengeSubmitParams } from './components/CreateCustomChallengeModal';
 import { CupCeremonyModal } from './components/CupCeremonyModal';
 import { CustomChallengeViewPanel } from './components/CustomChallengeView';
+import { FeatureExplainerCard } from './components/FeatureExplainerCard';
 import { MyChallengesView } from './components/MyChallengesView';
 import { OpenInRedditAppCard } from './components/OpenInRedditAppCard';
 import { FriendDuelModal, QueueOverlay } from './components/QueueAndFriendModal';
@@ -57,6 +66,7 @@ import { TopAudioControls } from './components/TopAudioControls';
 import { apiClient, syncServerClock } from './engine/apiClient';
 import { soundEngine, type ActiveVoiceCaption } from './engine/soundEngine';
 import { useUiPrefs } from './hooks/useUiPrefs';
+import { resolveRuntimeSubredditName } from './utils/subreddit';
 import {
   ArenaView,
   type ArenaSession,
@@ -239,6 +249,13 @@ export function App() {
     dayKey: string;
     outcome: CupCeremonyOutcome;
   } | null>(null);
+  const [localSeenFeatureExplainers, setLocalSeenFeatureExplainers] = useState<
+    Partial<Record<string, boolean>>
+  >({});
+  const [activeFeatureExplainer, setActiveFeatureExplainer] = useState<{
+    feature: FeatureExplainerDefinition;
+    onContinue?: (() => void) | undefined;
+  } | null>(null);
 
   const navigateScreen = useCallback((next: ScreenState, pushCurrent = true) => {
     setScreen((prev) => {
@@ -258,6 +275,7 @@ export function App() {
     setFriendOpen(false);
     setOfflineFriendOffer(null);
     setCupCeremony(null);
+    setActiveFeatureExplainer(null);
     setHomeTab('today');
     setScreen({ kind: 'home' });
   }, []);
@@ -323,6 +341,96 @@ export function App() {
     },
     [init?.postDayKey]
   );
+
+  const handleMarkFeatureExplainerSeen = useCallback(
+    (featureId: FeatureExplainerId) => {
+      const userId = init?.profile?.userId ?? null;
+      setLocalSeenFeatureExplainers((prev) => ({ ...prev, [featureId]: true }));
+      persistFeatureExplainerSeenLocal(
+        featureId,
+        typeof window !== 'undefined' ? window.localStorage : null,
+        userId
+      );
+      if (userId) {
+        void apiClient.markVoiceFeatureExplainerSeen(featureId).catch(() => undefined);
+      }
+      setInit((prev) =>
+        prev?.voiceState
+          ? {
+              ...prev,
+              voiceState: {
+                ...prev.voiceState,
+                seenFeatureExplainers: {
+                  ...prev.voiceState.seenFeatureExplainers,
+                  [featureId]: true,
+                },
+              },
+            }
+          : prev
+      );
+    },
+    [init?.profile?.userId]
+  );
+
+  const handleTriggerFeature = useCallback(
+    (featureId: FeatureExplainerId, onContinue: () => void) => {
+      const seenMap = readSeenFeatureExplainers({
+        serverSeen: init?.voiceState?.seenFeatureExplainers,
+        localSeen: localSeenFeatureExplainers,
+        storage: typeof window !== 'undefined' ? window.localStorage : null,
+        userId: init?.profile?.userId ?? null,
+      });
+      const decision = resolveFeatureExplainerInteraction({
+        featureId,
+        seenMap,
+        soundMuted: settings.masterMuted,
+        isReplay: false,
+      });
+      if (!decision.showCard) {
+        onContinue();
+        return;
+      }
+      if (decision.markSeen) {
+        handleMarkFeatureExplainerSeen(featureId);
+      }
+      setActiveFeatureExplainer({ feature: decision.feature, onContinue });
+      if (decision.playAudio) {
+        soundEngine.unlockFromGesture();
+        void soundEngine.playFeatureExplainer(featureId, { suppressCaption: true });
+      }
+    },
+    [
+      handleMarkFeatureExplainerSeen,
+      init?.profile?.userId,
+      init?.voiceState?.seenFeatureExplainers,
+      localSeenFeatureExplainers,
+      settings.masterMuted,
+    ]
+  );
+
+  const handleReplayFeatureExplainer = useCallback(
+    (featureId: FeatureExplainerId) => {
+      const decision = resolveFeatureExplainerInteraction({
+        featureId,
+        seenMap: {},
+        soundMuted: settings.masterMuted,
+        isReplay: true,
+      });
+      setActiveFeatureExplainer({ feature: decision.feature });
+      if (decision.playAudio) {
+        soundEngine.unlockFromGesture();
+        void soundEngine.playFeatureExplainer(featureId, { suppressCaption: true });
+      }
+    },
+    [settings.masterMuted]
+  );
+
+  const handleDismissFeatureExplainer = useCallback(() => {
+    soundEngine.stopActiveVoice();
+    const nextAction = activeFeatureExplainer?.onContinue;
+    setActiveFeatureExplainer(null);
+    nextAction?.();
+  }, [activeFeatureExplainer]);
 
   // Preload & decode ALL audio upfront on first mount so races never lazy-load
   useEffect(() => {
@@ -1354,12 +1462,14 @@ export function App() {
 
   if (loadError && !init) {
     const mobileBrowserOutsideApp = isMobileBrowserOutsideRedditApp();
+    const resolvedSubreddit = resolveRuntimeSubredditName();
     return (
       <div className="dot-matrix flex min-h-dvh flex-col items-center justify-center gap-3 bg-[var(--color-bg)] p-4 text-center text-ink">
         {mobileBrowserOutsideApp ? (
           <div className="w-full max-w-md space-y-3">
             <OpenInRedditAppCard
-              postUrl="https://www.reddit.com/r/atoz_1v1_dev/"
+              postUrl={`https://www.reddit.com/r/${resolvedSubreddit}/`}
+              subredditName={resolvedSubreddit}
               subtitle={loadError}
             />
             <button type="button" onClick={() => void refreshInit()} className="btn btn-secondary btn-sm">
@@ -1487,6 +1597,8 @@ export function App() {
             }
             onPlayTodayPost={init.isPastDayPost ? handlePlayTodayNavigation : undefined}
             onRequireLogin={handleRequireLogin}
+            onTriggerFeature={handleTriggerFeature}
+            onReplayFeatureExplainer={handleReplayFeatureExplainer}
           />
         )}
 
@@ -1907,6 +2019,15 @@ export function App() {
           />
         </>
       )}
+
+      <FeatureExplainerCard
+        feature={activeFeatureExplainer?.feature ?? null}
+        announcerName={
+          init.voiceState?.announcerName ?? getDailyAnnouncerForDay(init.postDayKey).name
+        }
+        soundMuted={settings.masterMuted}
+        onDismiss={handleDismissFeatureExplainer}
+      />
 
       <CupCeremonyModal
         open={Boolean(cupCeremony)}

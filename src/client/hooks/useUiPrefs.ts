@@ -6,6 +6,9 @@ import type {
   ThemeMode,
 } from '../../shared/types';
 import { soundEngine } from '../engine/soundEngine';
+import { applyThemeClass } from '../utils/theme';
+
+export { applyThemeClass };
 
 const KEYS = {
   theme: 'atoz:ui:theme',
@@ -93,16 +96,6 @@ function detectDefaultSettings(): GameSettings {
     return merged;
   } catch {
     return DEFAULT_SETTINGS;
-  }
-}
-
-export function applyThemeClass(theme: ThemeMode): void {
-  if (typeof document === 'undefined') return;
-  const root = document.documentElement;
-  if (theme === 'dark') {
-    root.classList.add('dark');
-  } else {
-    root.classList.remove('dark');
   }
 }
 

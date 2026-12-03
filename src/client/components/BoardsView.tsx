@@ -32,6 +32,7 @@ type BoardsViewProps = {
   onHome?: (() => void) | undefined;
   archiveDateLabel?: string | undefined;
   onPlayToday?: (() => void) | undefined;
+  onExplain?: (() => void) | undefined;
 };
 
 function rowAccent(rank: number, isCurrentUser: boolean): string {
@@ -226,6 +227,7 @@ export function BoardsView({
   onHome,
   archiveDateLabel,
   onPlayToday,
+  onExplain,
 }: BoardsViewProps) {
   const [topTab, setTopTab] = useState<TopTab>(initialTab);
   const [dailySub, setDailySub] = useState<'today-solo' | 'today-1v1' | 'today-twist' | 'today-troll'>('today-solo');
@@ -354,6 +356,18 @@ export function BoardsView({
             <h1 className="text-lg font-extrabold tracking-tight text-ink sm:text-xl">
               {archiveDateLabel ? `Final Boards · ${archiveDateLabel}` : 'Rankings'}
             </h1>
+            {onExplain && !archiveDateLabel && (
+              <button
+                type="button"
+                onClick={onExplain}
+                className="subtile inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-full text-xs font-extrabold text-ink-2 transition hover:border-accent hover:text-accent"
+                aria-label="What is Rankings?"
+                title="What is Rankings?"
+                data-testid="rankings-view-help-btn"
+              >
+                ?
+              </button>
+            )}
           </div>
         </div>
 

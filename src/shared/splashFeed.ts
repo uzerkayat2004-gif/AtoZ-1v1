@@ -1,4 +1,3 @@
-import { BOT_PRESETS } from './bots';
 import type { BoardTabId, LeaderboardResponse, LeaderboardRow } from './types';
 
 export const SPLASH_1V1_EMPTY_TEXT = 'No 1v1 winners yet. Be the first.';
@@ -30,8 +29,20 @@ const KNOWN_BOT_NAMES = new Set<string>([
   'smartbot',
   'the gremlin',
   'cup pacer',
-  ...BOT_PRESETS.map((b) => b.name.toLowerCase()),
-  ...BOT_PRESETS.map((b) => b.id.toLowerCase()),
+  'rook_brz',
+  'pulse_slv',
+  'vanguard_gld',
+  'volt_plt',
+  'kaze_dmd',
+  'viper_mst',
+  'apex_zero',
+  'bot-bronze',
+  'bot-silver',
+  'bot-gold',
+  'bot-platinum',
+  'bot-diamond',
+  'bot-master',
+  'bot-gm',
 ]);
 
 export function isBotOrFakeLeaderboardRow(

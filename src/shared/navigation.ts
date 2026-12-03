@@ -1,4 +1,4 @@
-import { formatShortUtcDate } from './calendar';
+import { formatShortUtcDate } from './timeFormat';
 import { resolveInitialScreenForInit } from './challengeRouting';
 import type { CustomChallengeView, InitPayload } from './types';
 

@@ -259,13 +259,17 @@ export async function ensureTodaysDailyPost(options?: {
   if (existingPostId) {
     const postNumber = await getOrAssignPostNumber(dayKey, false);
     const daily = await getEffectiveDailyMetadata(dayKey, postNumber);
-    await ensurePinnedDailyResultsComment({
-      postId: existingPostId,
-      dayKey,
-      postNumber,
-      soloName: daily.solo.name,
-      formattedDate: daily.formattedDate,
-    }).catch(() => null);
+    try {
+      await ensurePinnedDailyResultsComment({
+        postId: existingPostId,
+        dayKey,
+        postNumber,
+        soloName: daily.solo.name,
+        formattedDate: daily.formattedDate,
+      });
+    } catch (err) {
+      console.warn(`[daily-post] Results comment refresh failed for ${existingPostId}:`, err);
+    }
     return {
       postId: existingPostId,
       dayKey,
@@ -281,31 +285,14 @@ export async function ensureTodaysDailyPost(options?: {
   }
 
   const yesterdayKey = getYesterdayDayKey(dayKey);
-  const yesterdayPostId = await redis.get(REDIS_KEYS.dailyPost(yesterdayKey));
-  if (yesterdayPostId) {
-    const yesterdayNum = await getOrAssignPostNumber(yesterdayKey, false);
-    await updatePinnedResultsComment({
-      postId: yesterdayPostId,
-      dayKey: yesterdayKey,
-      postNumber: yesterdayNum,
-      isFinal: true,
-    }).catch((err) => {
-      console.warn('[pinned] Failed finalizing yesterday results comment:', err);
-    });
-    const winnerSpec = await pickTopChallengeSuggestionFromPost(yesterdayPostId);
-    if (winnerSpec) {
-      await Promise.all([
-        redis.set(REDIS_KEYS.dailyChallengeOverride(dayKey), JSON.stringify(winnerSpec), {
-          expiration: new Date(Date.now() + BOARD_CONFIG.dailyKeyTtlSec * 1000),
-        }),
-        recordCommunityChallengeWinner(winnerSpec.authorUsername, winnerSpec.authorUserId),
-      ]);
-      console.info(
-        `[challenge] Selected community pick for ${dayKey} by u/${winnerSpec.authorUsername}: ${winnerSpec.name}`
-      );
-    }
+  let yesterdayPostId: string | undefined;
+  try {
+    yesterdayPostId = await redis.get(REDIS_KEYS.dailyPost(yesterdayKey));
+  } catch (err) {
+    console.warn(`[daily-post] Failed reading yesterday post ID (${yesterdayKey}):`, err);
   }
 
+  // 1. CREATE TODAY'S POST FIRST — pinning, results comments, community pick & flair cleanup run AFTER.
   const postNumber = await getOrAssignPostNumber(dayKey, true);
   const daily = await getEffectiveDailyMetadata(dayKey, postNumber);
 
@@ -326,23 +313,80 @@ export async function ensureTodaysDailyPost(options?: {
       expiration: new Date(Date.now() + BOARD_CONFIG.dailyKeyTtlSec * 1000),
     }),
   ]);
+  console.info(`[daily-post] Submitted daily post ${post.id} for ${dayKey} ("${daily.postTitle}")`);
 
-  const pinRes = await pinDailyPost({
-    post,
-    postId: post.id,
-    dayKey,
-    retryDelayMs: options?.pinRetryDelayMs,
-  });
+  // 2. Auto-pin today's post in slot 1 (isolated try/catch)
+  let pinned = false;
+  try {
+    const pinRes = await pinDailyPost({
+      post,
+      postId: post.id,
+      dayKey,
+      retryDelayMs: options?.pinRetryDelayMs,
+    });
+    pinned = pinRes.pinned;
+  } catch (err) {
+    console.error(`[daily-post] Pinning threw unexpectedly for ${post.id} (${dayKey}):`, err);
+  }
 
-  await ensurePinnedDailyResultsComment({
-    postId: post.id,
-    dayKey,
-    postNumber,
-    soloName: daily.solo.name,
-    formattedDate: daily.formattedDate,
-  }).catch(() => null);
+  // 3. Create today's pinned live results comment (isolated try/catch)
+  try {
+    await ensurePinnedDailyResultsComment({
+      postId: post.id,
+      dayKey,
+      postNumber,
+      soloName: daily.solo.name,
+      formattedDate: daily.formattedDate,
+    });
+  } catch (err) {
+    console.warn(`[daily-post] Today results comment failed for ${post.id} (${dayKey}):`, err);
+  }
 
-  await clearChampionsFlairForDay(yesterdayKey);
+  // 4. Finalize yesterday's results comment (isolated try/catch)
+  if (yesterdayPostId) {
+    try {
+      const yesterdayNum = await getOrAssignPostNumber(yesterdayKey, false);
+      await updatePinnedResultsComment({
+        postId: yesterdayPostId,
+        dayKey: yesterdayKey,
+        postNumber: yesterdayNum,
+        isFinal: true,
+      });
+    } catch (err) {
+      console.warn(
+        `[daily-post] Finalizing yesterday results comment failed (${yesterdayPostId}):`,
+        err
+      );
+    }
+
+    // 5. Evaluate yesterday's top-voted !challenge suggestion (isolated try/catch)
+    try {
+      const winnerSpec = await pickTopChallengeSuggestionFromPost(yesterdayPostId);
+      if (winnerSpec) {
+        await Promise.all([
+          redis.set(REDIS_KEYS.dailyChallengeOverride(dayKey), JSON.stringify(winnerSpec), {
+            expiration: new Date(Date.now() + BOARD_CONFIG.dailyKeyTtlSec * 1000),
+          }),
+          recordCommunityChallengeWinner(winnerSpec.authorUsername, winnerSpec.authorUserId),
+        ]);
+        console.info(
+          `[challenge] Selected community pick for ${dayKey} by u/${winnerSpec.authorUsername}: ${winnerSpec.name}`
+        );
+      }
+    } catch (err) {
+      console.warn(
+        `[daily-post] Picking yesterday community challenge failed (${yesterdayPostId}):`,
+        err
+      );
+    }
+  }
+
+  // 6. Clear yesterday's "Today's #1" champion flairs (isolated try/catch)
+  try {
+    await clearChampionsFlairForDay(yesterdayKey);
+  } catch (err) {
+    console.warn(`[daily-post] Champion flair cleanup failed for ${yesterdayKey}:`, err);
+  }
 
   return {
     postId: post.id,
@@ -350,7 +394,7 @@ export async function ensureTodaysDailyPost(options?: {
     postNumber,
     postTitle: daily.postTitle,
     created: true,
-    pinned: pinRes.pinned,
+    pinned,
   };
 }
 

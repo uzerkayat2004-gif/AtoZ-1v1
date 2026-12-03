@@ -11,6 +11,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const RULE_DEFINITIONS = JSON.parse(
   fs.readFileSync(path.resolve(__dirname, '../src/shared/ruleDefinitions.json'), 'utf8')
 );
+const FEATURE_EXPLAINERS = JSON.parse(
+  fs.readFileSync(path.resolve(__dirname, '../src/shared/featureExplainers.json'), 'utf8')
+);
 const FRIEND_TAUNTS = JSON.parse(
   fs.readFileSync(path.resolve(__dirname, '../src/shared/friendTaunts.json'), 'utf8')
 );
@@ -1060,6 +1063,12 @@ export function getAllCharacterScriptLines() {
       for (const rule of RULE_DEFINITIONS) {
         if (rule.voiceCharacter === 'gremlin') continue;
         bank[rule.explainerClipId] = [rule.explainerScript];
+      }
+      // Single source of truth: EVERY home/modes feature explainer comes verbatim from featureExplainers.json
+      // (Daily Cup reuses explain_cup_daily from ruleDefinitions.json)
+      for (const feature of FEATURE_EXPLAINERS) {
+        if (feature.reusesRuleClip) continue;
+        bank[feature.explainerClipId] = [feature.explainerScript];
       }
     }
 

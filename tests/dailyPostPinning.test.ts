@@ -45,6 +45,11 @@ const getPostByIdMock = vi.fn(async (id: string) => {
   return found;
 });
 
+const submitCommentMock = vi.fn(async () => ({
+  id: 't1_pinned_results',
+  distinguish: vi.fn(async () => {}),
+}));
+
 const submitCustomPostMock = vi.fn(async () => {
   if (nextSubmitPost) {
     const p = nextSubmitPost;
@@ -71,10 +76,7 @@ vi.mock('@devvit/web/server', () => ({
     getComments: vi.fn(() => ({
       all: vi.fn(async () => []),
     })),
-    submitComment: vi.fn(async () => ({
-      id: 't1_pinned_results',
-      distinguish: vi.fn(async () => {}),
-    })),
+    submitComment: submitCommentMock,
     getCurrentUser: vi.fn(async () => {
       if (!currentMockUser) return null;
       return {
@@ -326,5 +328,76 @@ describe('Auto-pin daily post (sticky slot 1, app-only unpin, retry, mod menu)',
     expect(oldPinned.unsticky).toHaveBeenCalledTimes(1);
     expect(todayPost.sticky).toHaveBeenCalledWith(1);
     expect(await getAppPinnedDailyPostIds()).toEqual(['t3_todaymanual']);
+  });
+
+  it('still creates the daily post when pinning, cup sync, results comment, and flair cleanup all throw', async () => {
+    const { runDailyPostJob } = await import('../src/server/core/dailyPostJob');
+    const redditHelpers = await import('../src/server/core/redditHelpers');
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    // 1. Pin throws on every attempt
+    const doomedPinPost = createMockPost('t3_resilient1', {
+      stickyImpl: async () => {
+        throw new Error('pin explosion');
+      },
+    });
+    nextSubmitPost = doomedPinPost;
+
+    // 2. Results comment throws
+    submitCommentMock.mockRejectedValueOnce(new Error('results comment explosion'));
+
+    // 3. Flair cleanup throws
+    vi.spyOn(redditHelpers, 'clearChampionsFlairForDay').mockRejectedValueOnce(
+      new Error('flair cleanup explosion')
+    );
+
+    // 4. Cup sync & decay both throw
+    const failingCupSync = vi.fn(async () => {
+      throw new Error('cup sync explosion');
+    });
+    const failingDecay = vi.fn(async () => {
+      throw new Error('decay explosion');
+    });
+
+    const jobResult = await runDailyPostJob({
+      dayKey: '2026-12-07',
+      subredditName: 'atoz_1v1_dev',
+      pinRetryDelayMs: 0,
+      deps: {
+        syncCup: failingCupSync,
+        applyDecay: failingDecay,
+      },
+    });
+
+    // Post MUST still be created and returned cleanly despite every secondary step throwing!
+    expect(jobResult.post.created).toBe(true);
+    expect(jobResult.post.postId).toBe('t3_resilient1');
+    expect(jobResult.post.pinned).toBe(false);
+    expect(jobResult.yesterdayCupOk).toBe(false);
+    expect(jobResult.todayCupOk).toBe(false);
+    expect(jobResult.decayOk).toBe(false);
+    expect(failingCupSync).toHaveBeenCalledTimes(2);
+    expect(failingDecay).toHaveBeenCalledTimes(1);
+    expect(warnSpy).toHaveBeenCalled();
+    expect(errSpy).toHaveBeenCalled();
+
+    // Backup scheduler task at 00:15 UTC exists and does not collide with the moderator menu route
+    const devvitJson = JSON.parse(
+      readFileSync(resolve(__dirname, '..', 'devvit.json'), 'utf8')
+    ) as {
+      scheduler: { tasks: Record<string, { endpoint: string; cron: string }> };
+      menu: { items: Array<{ label: string; endpoint: string }> };
+    };
+    expect(devvitJson.scheduler.tasks['daily-post']).toEqual({
+      endpoint: '/internal/daily-post',
+      cron: '0 0 * * *',
+    });
+    expect(devvitJson.scheduler.tasks['daily-post-backup']).toEqual({
+      endpoint: '/internal/daily-post',
+      cron: '15 0 * * *',
+    });
+    const createMenu = devvitJson.menu.items.find((i) => i.label === "AtoZ: create today's post");
+    expect(createMenu?.endpoint).toBe('/internal/menu/create-today');
   });
 });

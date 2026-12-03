@@ -8,6 +8,7 @@ import {
   VOICE_DUCK_GAIN_MULTIPLIER,
   type CountdownSchedule,
 } from '../../shared/audioScheduler';
+import { getFeatureExplainerById } from '../../shared/featureExplainers';
 import { getRuleById } from '../../shared/rules';
 import { getFriendTauntById } from '../../shared/taunts';
 import type { AudioProfile, GameSettings, TierName } from '../../shared/types';
@@ -1252,6 +1253,59 @@ export class SoundEngine {
       characterIdOverride: targetChar,
       captionOverride: rule.explainerScript,
       skippable: opts?.skippable ?? true,
+    });
+  }
+
+  /**
+   * v0.0.30: Plays the voice explainer clip for a Home/Modes feature using today's daily announcer.
+   * Respects masterMuted (returns muted outcome with zero audio playback so card shows text only).
+   * Daily Cup reuses `explain_cup_daily`.
+   */
+  async playFeatureExplainer(
+    featureId: string,
+    opts?: { suppressCaption?: boolean | undefined }
+  ): Promise<VoicePlayOutcome> {
+    const feature = getFeatureExplainerById(featureId);
+    if (!feature) {
+      return {
+        ok: false,
+        category: 'explain_feature_ranked',
+        file: 'none',
+        error: 'unknown_feature_id',
+      };
+    }
+
+    const clipCategory = feature.explainerClipId;
+    if (this.mix.masterMuted) {
+      return {
+        ok: false,
+        category: clipCategory,
+        file: 'none',
+        caption: feature.explainerScript,
+        error: 'muted',
+      };
+    }
+
+    const targetChar: VoiceCharacterId = this.activeAnnouncerId;
+    const entries = await this.ensureVoiceManifestLoaded();
+    const exactMatch = entries.find(
+      (e) => e.category === clipCategory && e.characterId === targetChar && e.available
+    );
+    if (!exactMatch) {
+      return {
+        ok: false,
+        category: clipCategory,
+        file: 'none',
+        caption: feature.explainerScript,
+        error: 'missing_feature_explainer_clip',
+      };
+    }
+
+    return this.playVoiceLine(clipCategory, {
+      characterIdOverride: targetChar,
+      captionOverride: feature.explainerScript,
+      suppressCaption: opts?.suppressCaption ?? true,
+      skippable: true,
     });
   }
 

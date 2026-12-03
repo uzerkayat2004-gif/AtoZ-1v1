@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { context, reddit } from '@devvit/web/server';
 import type { UiResponse } from '@devvit/web/shared';
 import { formatMs } from '../../shared/typingEngine';
+import { runDailyPostJob } from '../core/dailyPostJob';
 import { pinTodaysDailyPost } from '../core/post';
 import { listPendingFlaggedRuns } from '../core/redisStore';
 
@@ -75,6 +76,30 @@ menu.post('/flagged-runs', async (c) => {
   } catch (error) {
     console.error('Error listing flagged runs:', error);
     return c.json<UiResponse>({ showToast: 'Failed to load flagged runs.' }, 400);
+  }
+});
+
+menu.post('/create-today', async (c) => {
+  try {
+    if (!(await isCurrentUserModerator())) {
+      return c.json<UiResponse>({ showToast: 'Moderator permissions required.' }, 403);
+    }
+    const { post: result } = await runDailyPostJob();
+    const postSlug = result.postId.replace(/^t3_/, '');
+    const sub = context.subredditName?.trim();
+    const response: UiResponse = {
+      showToast: {
+        appearance: 'success',
+        text: result.created
+          ? `Created ${result.postTitle}`
+          : `Today's post already exists (${result.dayKey})`,
+      },
+      ...(sub ? { navigateTo: `https://reddit.com/r/${sub}/comments/${postSlug}` } : {}),
+    };
+    return c.json<UiResponse>(response, 200);
+  } catch (error) {
+    console.error('[daily-post] Error in /internal/menu/create-today:', error);
+    return c.json<UiResponse>({ showToast: "Failed to create today's daily post." }, 400);
   }
 });
 

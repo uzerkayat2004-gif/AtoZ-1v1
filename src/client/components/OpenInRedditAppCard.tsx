@@ -1,6 +1,7 @@
 import { navigateTo } from '@devvit/web/client';
 import { ExternalLink, Smartphone } from 'lucide-react';
 import { REDDIT_APP_STORE_LINKS, sanitizeRedditPermalink } from '../../shared/shareLinks';
+import { resolveRuntimeSubredditName } from '../utils/subreddit';
 
 type OpenInRedditAppCardProps = {
   postUrl?: string | null | undefined;
@@ -17,9 +18,10 @@ export function OpenInRedditAppCard({
   title = 'Open this in the Reddit app to play',
   subtitle = 'Mobile browsers can block interactive Reddit posts. Open this link in the Reddit app for full-speed typing.',
 }: OpenInRedditAppCardProps) {
+  const resolvedSubreddit = resolveRuntimeSubredditName(subredditName);
   const targetUrl =
-    sanitizeRedditPermalink(postUrl, subredditName ?? 'atoz_1v1_dev') ??
-    `https://www.reddit.com/r/${subredditName ?? 'atoz_1v1_dev'}/`;
+    sanitizeRedditPermalink(postUrl, resolvedSubreddit) ??
+    `https://www.reddit.com/r/${resolvedSubreddit}/`;
 
   const openUrl = (url: string) => {
     try {

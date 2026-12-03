@@ -40,6 +40,7 @@ import {
   getYesterdayDayKey,
 } from '../../shared/calendar';
 import type { LockedDailySchedule } from '../../shared/rules';
+import { FEATURE_EXPLAINER_IDS } from '../../shared/featureExplainers';
 import { getDailyAnnouncerForDay } from '../../shared/voices';
 import type {
   BoardTabId,
@@ -144,6 +145,8 @@ export const REDIS_KEYS = {
   voiceWelcomeSeen: (userId: string) => `voice:welcome:${userId}`,
   voiceExplainerSeen: (dayKey: string, userId: string, ruleId: string) =>
     `voice:explainer:${dayKey}:${userId}:${ruleId}`,
+  voiceFeatureExplainerSeen: (userId: string, featureId: string) =>
+    `voice:feature-explainer:${userId}:${featureId}`,
   rateLimitBucket: (scope: string, subject: string, bucket: number) =>
     `ratelimit:${scope}:${subject}:${bucket}`,
   suggestDailyCount: (dayKey: string, userId: string) => `suggest:daily:${dayKey}:${userId}`,
@@ -2703,23 +2706,38 @@ export async function getVoiceSessionState(
   if (!userId) {
     const seenExplainersToday: Record<string, boolean> = {};
     for (const rid of uniqueRuleIds) seenExplainersToday[rid] = false;
+    const seenFeatureExplainers: Record<string, boolean> = {};
+    for (const fid of FEATURE_EXPLAINER_IDS) seenFeatureExplainers[fid] = false;
     return {
       announcerId,
       announcerName: announcer.name,
       announcerArchetype: announcer.archetype,
       welcomeSeen: false,
       seenExplainersToday,
+      seenFeatureExplainers,
     };
   }
 
-  const [welcomeRaw, ...seenRaws] = await Promise.all([
+  const [welcomeRaw, seenRaws, featureRaws] = await Promise.all([
     redis.get(REDIS_KEYS.voiceWelcomeSeen(userId)),
-    ...uniqueRuleIds.map((rid) => redis.get(REDIS_KEYS.voiceExplainerSeen(dayKey, userId, rid))),
+    Promise.all(
+      uniqueRuleIds.map((rid) => redis.get(REDIS_KEYS.voiceExplainerSeen(dayKey, userId, rid)))
+    ),
+    Promise.all(
+      FEATURE_EXPLAINER_IDS.map((fid) =>
+        redis.get(REDIS_KEYS.voiceFeatureExplainerSeen(userId, fid))
+      )
+    ),
   ]);
 
   const seenExplainersToday: Record<string, boolean> = {};
   uniqueRuleIds.forEach((rid, idx) => {
     seenExplainersToday[rid] = Boolean(seenRaws[idx]);
+  });
+
+  const seenFeatureExplainers: Record<string, boolean> = {};
+  FEATURE_EXPLAINER_IDS.forEach((fid, idx) => {
+    seenFeatureExplainers[fid] = Boolean(featureRaws[idx]);
   });
 
   return {
@@ -2728,6 +2746,7 @@ export async function getVoiceSessionState(
     announcerArchetype: announcer.archetype,
     welcomeSeen: Boolean(welcomeRaw),
     seenExplainersToday,
+    seenFeatureExplainers,
   };
 }
 
@@ -2743,4 +2762,11 @@ export async function markVoiceExplainerSeen(
   await redis.set(REDIS_KEYS.voiceExplainerSeen(dayKey, userId, ruleId), '1', {
     expiration: new Date(Date.now() + BOARD_CONFIG.dailyKeyTtlSec * 1000),
   });
+}
+
+export async function markVoiceFeatureExplainerSeen(
+  userId: string,
+  featureId: string
+): Promise<void> {
+  await redis.set(REDIS_KEYS.voiceFeatureExplainerSeen(userId, featureId), '1');
 }

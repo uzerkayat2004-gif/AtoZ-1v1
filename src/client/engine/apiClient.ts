@@ -817,4 +817,13 @@ export const apiClient = {
       body: JSON.stringify({ dayKey, ruleId }),
     });
   },
+  markVoiceFeatureExplainerSeen(
+    featureId: string
+  ): Promise<{ ok: boolean; persisted: boolean }> {
+    return fetchJson('/api/voice/feature-explainer-seen', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ featureId }),
+    });
+  },
 };

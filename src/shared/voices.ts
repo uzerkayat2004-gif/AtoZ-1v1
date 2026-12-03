@@ -234,7 +234,14 @@ export type VoiceCategory =
   | 'explain_custom_vowel_free'
   | 'explain_custom_blackout'
   | 'explain_custom_mirror'
-  | 'explain_custom_sudden_death';
+  | 'explain_custom_sudden_death'
+  | 'explain_feature_ranked'
+  | 'explain_feature_invite'
+  | 'explain_feature_challenges'
+  | 'explain_feature_dojo'
+  | 'explain_feature_sprint'
+  | 'explain_feature_rankings'
+  | 'explain_feature_career';
 
 /**
  * Single source of truth: resolves the explainer clip ID strictly by canonical ruleId.

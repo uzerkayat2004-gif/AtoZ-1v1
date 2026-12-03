@@ -1004,6 +1004,7 @@ export type VoiceSessionState = {
   announcerArchetype: string;
   welcomeSeen: boolean;
   seenExplainersToday: Record<string, boolean>;
+  seenFeatureExplainers?: Record<string, boolean> | undefined;
 };
 
 export type DevvitClientPlatform = 'android-app' | 'ios-app' | 'shreddit-web' | 'unknown';

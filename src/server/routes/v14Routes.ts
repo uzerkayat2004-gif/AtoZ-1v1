@@ -16,6 +16,7 @@ import {
   validateCustomTimeOpen,
 } from '../../shared/customChallenge';
 import { ALPHABET } from '../../shared/sequences';
+import { isValidFeatureExplainerId } from '../../shared/featureExplainers';
 import { sanitizeFriendTauntConfig } from '../../shared/taunts';
 import {
   GREMLIN_LINES,
@@ -83,6 +84,7 @@ import {
   issueTrollRaceToken,
   markPlayerRacedToday,
   markVoiceExplainerSeen,
+  markVoiceFeatureExplainerSeen,
   markVoiceWelcomeSeen,
   recordProfileModePb,
   recordTrollDailyFinish,
@@ -1265,4 +1267,18 @@ v14Routes.post('/voice/explainer-seen', async (c) => {
   }
   await markVoiceExplainerSeen(player.userId, dayKey, key);
   return c.json({ ok: true, persisted: true, ruleId: key }, 200);
+});
+
+v14Routes.post('/voice/feature-explainer-seen', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) return c.json({ ok: true, persisted: false }, 200);
+  const body = await c.req
+    .json<{ featureId?: string }>()
+    .catch(() => ({ featureId: undefined }));
+  const featureId = (body.featureId ?? '').trim();
+  if (!isValidFeatureExplainerId(featureId)) {
+    return c.json({ error: 'Invalid featureId.' }, 400);
+  }
+  await markVoiceFeatureExplainerSeen(player.userId, featureId);
+  return c.json({ ok: true, persisted: true, featureId }, 200);
 });

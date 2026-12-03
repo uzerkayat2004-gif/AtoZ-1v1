@@ -57,6 +57,7 @@ type CupViewProps = {
   onJoinCup: () => void;
   onPlayMatch: (match: CupMatch) => void;
   onRequireLogin: () => void;
+  onExplain?: (() => void) | undefined;
 };
 
 const CUP_REMIND_KEY = 'atoz:cup:remindNext';
@@ -261,6 +262,7 @@ export function CupView({
   onJoinCup,
   onPlayMatch,
   onRequireLogin,
+  onExplain,
 }: CupViewProps) {
   const [nowMs, setNowMs] = useState(() => getServerNowMs());
   const [watchingMatch, setWatchingMatch] = useState<CupMatch | null>(null);
@@ -474,6 +476,18 @@ export function CupView({
           >
             {statusChip}
           </span>
+          {onExplain && (
+            <button
+              type="button"
+              onClick={onExplain}
+              className="subtile inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-xs font-extrabold text-ink-2 transition hover:border-accent hover:text-accent"
+              aria-label="What is Daily Cup?"
+              title="What is Daily Cup?"
+              data-testid="cup-view-help-btn"
+            >
+              ?
+            </button>
+          )}
           <button
             type="button"
             onClick={onRefresh}

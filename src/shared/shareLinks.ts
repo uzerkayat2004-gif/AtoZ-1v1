@@ -1,5 +1,5 @@
 import type { DevvitClientPlatform } from './types';
-import { formatMs } from './typingEngine';
+import { formatMs } from './formatTime';
 
 export const REDDIT_APP_STORE_LINKS = {
   android: 'https://play.google.com/store/apps/details?id=com.reddit.frontpage',
