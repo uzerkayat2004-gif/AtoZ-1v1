@@ -32,7 +32,7 @@ import {
 } from '../../shared/twists';
 import { getRuleById } from '../../shared/rules';
 import { sanitizeFriendTauntConfig } from '../../shared/taunts';
-import { validateKeyLog } from '../../shared/validation';
+import { describeValidationRejection, validateKeyLog } from '../../shared/validation';
 import type {
   BoardTabId,
   ChallengeSuggestRequest,
@@ -604,6 +604,9 @@ api.post('/solo/finish', async (c) => {
   const soloSuddenDeathFailed = Boolean(token.suddenDeath && keyLog.some((e) => !e[2]));
   const allowIncomplete = Boolean(body.timedOut || soloSuddenDeathFailed || token.countdownSprint);
 
+  const requiredMistakeStunMs =
+    token.typoTaxMs && token.typoTaxMs > 0 ? 0 : undefined;
+
   const validation = validateKeyLog({
     keyLog,
     expectedLength: token.sequence.length,
@@ -611,12 +614,22 @@ api.post('/solo/finish', async (c) => {
     serverNowMs: nowMs,
     falseStarted: Boolean(body.falseStarted),
     allowIncomplete,
+    mistakeStunMs: requiredMistakeStunMs,
     maxWallClockLagMs: 12_000,
     maxKeyTimestampMs: token.limitMs ? token.limitMs + 2_000 : undefined,
   });
 
   if (!validation.valid) {
-    return c.json({ error: `Validation rejected: ${validation.reason}`, reason: validation.reason }, 400);
+    console.warn(
+      `[solo-finish] REJECTED user=${player.username} userId=${player.userId} mode=${token.mode} dayKey=${token.dayKey} ruleId=${token.ruleId} reason=${validation.reason} keyCount=${keyLog.length}`
+    );
+    return c.json(
+      {
+        error: describeValidationRejection(validation.reason),
+        reason: validation.reason,
+      },
+      400
+    );
   }
 
   const typoPenaltyMs =
@@ -752,6 +765,8 @@ api.post('/solo/finish', async (c) => {
   const beatenStats = countBeatenGhosts(effectiveTimeMs, evalRes.completed, raceGhosts);
 
   let isOfficialFirstFinish = false;
+  let improvedToday = false;
+  let officialBestTimeMs: number | null = null;
   let isPractice = token.isPractice;
   let isNewPb = false;
   let rank: number | null = null;
@@ -774,66 +789,63 @@ api.post('/solo/finish', async (c) => {
         });
       }
 
-      const existingDone = await redis.get(REDIS_KEYS.soloDone(token.dayKey, player.userId));
-      if (!existingDone) {
-        const boardRes = await recordSoloDailyBoardEntry({
+      const boardRes = await recordSoloDailyBoardEntry({
+        userId: player.userId,
+        dayKey: token.dayKey,
+        timeMs: effectiveTimeMs,
+        unverified: effectiveFlaggedUnverified,
+        nowMs,
+      });
+      isOfficialFirstFinish = boardRes.isFirstFinish;
+      improvedToday = boardRes.improved;
+      officialBestTimeMs = boardRes.bestTimeMs;
+      isPractice = !boardRes.recorded;
+      if (boardRes.improved && !boardRes.isFirstFinish) {
+        isNewPb = true;
+      }
+      rank = boardRes.rank;
+      totalPlayers = boardRes.totalPlayers;
+      percentileFaster =
+        rank !== null ? computePercentileFaster(rank, totalPlayers) : null;
+
+      console.info(
+        `[solo-finish] SAVED user=${player.username} userId=${player.userId} dayKey=${token.dayKey} ruleId=${token.ruleId} timeMs=${effectiveTimeMs} rawMs=${validation.timeMs} mistakes=${validation.mistakesInLog} recorded=${boardRes.recorded} improved=${boardRes.improved} first=${boardRes.isFirstFinish} bestMs=${boardRes.bestTimeMs} rank=${String(rank)}/${totalPlayers} unverified=${effectiveFlaggedUnverified}`
+      );
+
+      if (boardRes.recorded && effectiveFlaggedUnverified) {
+        await recordFlaggedRun({
+          id: createRandomId('flag'),
           userId: player.userId,
+          username: player.username,
+          mode: 'solo-daily',
           dayKey: token.dayKey,
           timeMs: effectiveTimeMs,
-          unverified: effectiveFlaggedUnverified,
-          nowMs,
+          equivalent26Ms: validation.equivalent26Ms ?? effectiveTimeMs,
+          letterCount: token.sequence.length,
+          scoreValue: effectiveTimeMs,
+          boardKey: REDIS_KEYS.lbSolo(token.dayKey),
+          lockKey: REDIS_KEYS.soloDone(token.dayKey, player.userId),
+          createdAt: nowMs,
+          status: 'pending',
         });
-        isOfficialFirstFinish = boardRes.recorded;
-        isPractice = !boardRes.recorded;
-        rank = boardRes.rank;
-        totalPlayers = boardRes.totalPlayers;
-        percentileFaster =
-          rank !== null ? computePercentileFaster(rank, totalPlayers) : null;
-
-        if (boardRes.recorded) {
-          if (effectiveFlaggedUnverified && effectiveTimeMs !== null) {
-            await recordFlaggedRun({
-              id: createRandomId('flag'),
-              userId: player.userId,
-              username: player.username,
-              mode: 'solo-daily',
-              dayKey: token.dayKey,
-              timeMs: effectiveTimeMs,
-              equivalent26Ms: validation.equivalent26Ms ?? effectiveTimeMs,
-              letterCount: token.sequence.length,
-              scoreValue: effectiveTimeMs,
-              boardKey: REDIS_KEYS.lbSolo(token.dayKey),
-              lockKey: REDIS_KEYS.soloDone(token.dayKey, player.userId),
-              createdAt: nowMs,
-              status: 'pending',
-            });
-          } else {
-            const yesterdayKey = getYesterdayDayKey(token.dayKey);
-            const streakRes = await applyDailyCompletionStreak(
-              player.userId,
-              token.dayKey,
-              yesterdayKey
-            );
-            await updateFlairAfterDailyCompletion({
-              userId: player.userId,
-              username: player.username,
-              dayKey: token.dayKey,
-              streak: streakRes.streak,
-            });
-          }
-        }
-      } else {
-        isPractice = true;
-        const [ascRank, total] = await Promise.all([
-          redis.zRank(REDIS_KEYS.lbSolo(token.dayKey), player.userId),
-          redis.zCard(REDIS_KEYS.lbSolo(token.dayKey)),
-        ]);
-        rank = ascRank !== undefined ? ascRank + 1 : null;
-        totalPlayers = total;
-        percentileFaster =
-          rank !== null ? computePercentileFaster(rank, totalPlayers) : null;
+      } else if (boardRes.isFirstFinish && !effectiveFlaggedUnverified) {
+        const yesterdayKey = getYesterdayDayKey(token.dayKey);
+        const streakRes = await applyDailyCompletionStreak(
+          player.userId,
+          token.dayKey,
+          yesterdayKey
+        );
+        await updateFlairAfterDailyCompletion({
+          userId: player.userId,
+          username: player.username,
+          dayKey: token.dayKey,
+          streak: streakRes.streak,
+        });
       }
     } else {
+      console.info(
+        `[solo-finish] NOT_PASSED user=${player.username} userId=${player.userId} dayKey=${token.dayKey} ruleId=${token.ruleId} timeMs=${String(effectiveTimeMs)} limitMs=${String(token.limitMs)} completed=${evalRes.completed}`
+      );
       const existingDone = await redis.get(REDIS_KEYS.soloDone(token.dayKey, player.userId));
       if (existingDone) {
         isPractice = true;
@@ -922,11 +934,17 @@ api.post('/solo/finish', async (c) => {
     atMs: nowMs,
   });
 
-  const [updatedProfile, shareLocked] = await Promise.all([
+  const [updatedProfile, shareLocked, updatedBoard] = await Promise.all([
     getProfile(player.userId),
     token.mode === 'solo-daily'
       ? redis.get(REDIS_KEYS.shareLock(token.dayKey, 'solo-daily', player.userId))
       : Promise.resolve(undefined),
+    fetchBoard(
+      token.mode === 'solo-daily' ? 'today-solo' : 'sprint',
+      player.userId,
+      token.dayKey,
+      getUtcMonthKey(token.dayKey)
+    ).catch(() => undefined),
   ]);
 
   const finalProfile = updatedProfile ?? {
@@ -953,7 +971,7 @@ api.post('/solo/finish', async (c) => {
 
   const response: SoloFinishResponse = {
     accepted: true,
-    unverified: validation.flaggedUnverified,
+    unverified: effectiveFlaggedUnverified,
     timeMs: effectiveTimeMs,
     completed: evalRes.completed,
     passed: token.mode === 'sprint' ? validation.completed : evalRes.passed,
@@ -973,14 +991,21 @@ api.post('/solo/finish', async (c) => {
     ghostsTotal: beatenStats.total,
     enteredTop5Today:
       token.mode === 'solo-daily' &&
-      isOfficialFirstFinish &&
+      !effectiveFlaggedUnverified &&
+      (isOfficialFirstFinish || improvedToday) &&
       rank !== null &&
       rank <= 5,
     tookRank1Today:
-      token.mode === 'solo-daily' && isOfficialFirstFinish && rank === 1,
+      token.mode === 'solo-daily' &&
+      !effectiveFlaggedUnverified &&
+      (isOfficialFirstFinish || improvedToday) &&
+      rank === 1,
+    improvedToday,
+    officialBestTimeMs,
+    ...(updatedBoard ? { updatedBoard } : {}),
     canShare:
       token.mode === 'solo-daily' &&
-      !validation.flaggedUnverified &&
+      !effectiveFlaggedUnverified &&
       !shareLocked &&
       Boolean(await redis.get(REDIS_KEYS.soloDone(token.dayKey, player.userId))),
     sharedToday: Boolean(shareLocked),

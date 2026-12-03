@@ -3970,23 +3970,37 @@ function ArenaRoundRunner({
         )}
 
         {(submitError || cupSubmitError) && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-danger/40 bg-rose-500/12 px-3 py-2 text-xs font-semibold text-danger">
+          <div
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-danger/40 bg-rose-500/12 px-3 py-2 text-xs font-semibold text-danger"
+            data-testid="arena-submit-error"
+          >
             <span className="inline-flex items-center gap-1.5">
               <AlertCircle className="h-4 w-4 shrink-0" />
               {submitError ?? cupSubmitError}
             </span>
-            <button
-              type="button"
-              disabled={submitting || cupSubmitting}
-              onClick={() => {
-                if (submitError) void pendingRetryRef.current?.();
-                else onRetryCupSubmit?.();
-              }}
-              className="btn btn-primary btn-sm"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              {submitting || cupSubmitting ? 'Retrying...' : 'Retry Submit'}
-            </button>
+            {submitError?.startsWith('Run rejected') ? (
+              <button
+                type="button"
+                onClick={() => void handleLeaveClick()}
+                className="btn btn-secondary btn-sm"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                Back &amp; Try Again
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={submitting || cupSubmitting}
+                onClick={() => {
+                  if (submitError) void pendingRetryRef.current?.();
+                  else onRetryCupSubmit?.();
+                }}
+                className="btn btn-primary btn-sm"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                {submitting || cupSubmitting ? 'Retrying...' : 'Retry Submit'}
+              </button>
+            )}
           </div>
         )}
       </div>

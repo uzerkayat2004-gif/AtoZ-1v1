@@ -931,14 +931,24 @@ export function ResultView({
                 )}
                 <span className="text-ink-3">·</span>
                 <span className="text-ink-2">{data.accuracyPct}% acc</span>
-                {mode === 'solo-daily' && data.isOfficialFirstFinish && (
+                {mode === 'solo-daily' && data.isOfficialFirstFinish && !data.unverified && (
                   <span className="rounded-full bg-win/15 px-2.5 py-0.5 text-win">
                     Official time locked in
                   </span>
                 )}
+                {mode === 'solo-daily' &&
+                  data.improvedToday &&
+                  !data.isOfficialFirstFinish &&
+                  !data.unverified && (
+                    <span className="rounded-full bg-win/15 px-2.5 py-0.5 text-win">
+                      New best today!
+                    </span>
+                  )}
                 {mode === 'solo-daily' && data.isPractice && (
                   <span className="rounded-full bg-black/8 px-2.5 py-0.5 text-ink-2 dark:bg-white/10">
-                    Practice
+                    {typeof data.officialBestTimeMs === 'number'
+                      ? `Best today stays ${formatMs(data.officialBestTimeMs)}`
+                      : 'Practice'}
                   </span>
                 )}
                 {data.isNewPb && (

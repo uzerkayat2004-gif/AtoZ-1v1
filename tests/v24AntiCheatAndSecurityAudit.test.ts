@@ -789,7 +789,8 @@ describe('AtoZ v0.0.24 Pre-Submission Anti-Cheat, Security, Rankings & Data Safe
     );
     expect(Math.floor(buildTieBreakScore(lateWinStreak, tEarly))).toBe(lateWinStreak);
 
-    // 2. Atomic first-finish lock prevents concurrent double-write from overwriting official score
+    // 2. Best-time board semantics: faster retry improves official score; slower retry never overwrites;
+    // first-finish lock triggers strictly once per day (v0.0.32)
     const todayKey = getUtcDayKey();
     const first = await recordSoloDailyBoardEntry({
       userId: 't2_racer',
@@ -798,7 +799,14 @@ describe('AtoZ v0.0.24 Pre-Submission Anti-Cheat, Security, Rankings & Data Safe
       unverified: false,
       nowMs: tEarly,
     });
-    const second = await recordSoloDailyBoardEntry({
+    const slower = await recordSoloDailyBoardEntry({
+      userId: 't2_racer',
+      dayKey: todayKey,
+      timeMs: 7200,
+      unverified: false,
+      nowMs: tEarly + 500,
+    });
+    const faster = await recordSoloDailyBoardEntry({
       userId: 't2_racer',
       dayKey: todayKey,
       timeMs: 4200,
@@ -806,8 +814,13 @@ describe('AtoZ v0.0.24 Pre-Submission Anti-Cheat, Security, Rankings & Data Safe
       nowMs: tLate,
     });
     expect(first.recorded).toBe(true);
-    expect(second.recorded).toBe(false);
-    expect(Math.floor(zsetStore.get(REDIS_KEYS.lbSolo(todayKey))!.get('t2_racer')!)).toBe(6500);
+    expect(first.isFirstFinish).toBe(true);
+    expect(slower.recorded).toBe(false);
+    expect(slower.improved).toBe(false);
+    expect(faster.recorded).toBe(true);
+    expect(faster.improved).toBe(true);
+    expect(faster.isFirstFinish).toBe(false);
+    expect(Math.floor(zsetStore.get(REDIS_KEYS.lbSolo(todayKey))!.get('t2_racer')!)).toBe(4200);
 
     // 3. Broken streak displays 0 on read while preserving bestStreak; corrupt bossBadges does not crash
     const oldDay = '2026-01-01';

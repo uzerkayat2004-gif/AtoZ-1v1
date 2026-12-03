@@ -209,29 +209,65 @@ export function Splash() {
 
   useEffect(() => {
     let active = true;
+    let inFlight = false;
+    let lastFetchAt = 0;
     const url = postDataChallengeId
       ? `/api/init?challenge=${encodeURIComponent(postDataChallengeId)}`
       : '/api/init';
-    void splashFetchJson<InitPayload>(url, { cache: 'no-store' })
-      .then((res) => {
-        if (!active) return;
-        const offset = res.serverNow - Date.now();
-        setInit(res);
-        setInitFailed(false);
-        setClockOffsetMs(offset);
-        setNowMs(Date.now() + offset);
-        console.info(
-          `[splash-preview] dayKey=${res.postDayKey} lbSolo=${res.boards['today-solo'].rows.length} customChallenge=${res.customChallenge?.challenge.id ?? 'none'}`
-        );
-      })
-      .catch(() => {
-        if (active) setInitFailed(true);
-      })
-      .finally(() => {
-        if (active) setInitDone(true);
-      });
+
+    const loadInit = (isRefresh: boolean) => {
+      if (!active || inFlight) return;
+      const now = Date.now();
+      if (isRefresh && now - lastFetchAt < 2000) return;
+      inFlight = true;
+      lastFetchAt = now;
+      void splashFetchJson<InitPayload>(url, { cache: 'no-store' })
+        .then((res) => {
+          if (!active) return;
+          const offset = res.serverNow - Date.now();
+          setInit(res);
+          setInitFailed(false);
+          setClockOffsetMs(offset);
+          setNowMs(Date.now() + offset);
+          if (!isRefresh) {
+            console.info(
+              `[splash-preview] dayKey=${res.postDayKey} lbSolo=${res.boards['today-solo'].rows.length} customChallenge=${res.customChallenge?.challenge.id ?? 'none'}`
+            );
+          }
+        })
+        .catch(() => {
+          if (active && !isRefresh) setInitFailed(true);
+        })
+        .finally(() => {
+          inFlight = false;
+          if (active && !isRefresh) setInitDone(true);
+        });
+    };
+
+    loadInit(false);
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        loadInit(true);
+      }
+    };
+    const onFocus = () => {
+      loadInit(true);
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', onFocus);
+    const pollTimer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        loadInit(true);
+      }
+    }, 30_000);
+
     return () => {
       active = false;
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', onFocus);
+      window.clearInterval(pollTimer);
     };
   }, [postDataChallengeId]);
 

@@ -410,7 +410,7 @@
     "parMs": 14000,
     "seriesFormat": 7,
     "mixedBo7": true,
-    "changesTyping": true
+    "changesTyping": false
   },
   {
     "ruleId": "duel:ranked",

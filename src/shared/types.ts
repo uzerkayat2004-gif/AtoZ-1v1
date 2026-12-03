@@ -1111,6 +1111,9 @@ export type SoloFinishResponse = {
   ghostsTotal: number;
   enteredTop5Today?: boolean | undefined;
   tookRank1Today?: boolean | undefined;
+  improvedToday?: boolean | undefined;
+  officialBestTimeMs?: number | null | undefined;
+  updatedBoard?: LeaderboardResponse | undefined;
   canShare: boolean;
   sharedToday: boolean;
   profile: PlayerProfile;

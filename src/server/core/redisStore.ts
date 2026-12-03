@@ -1081,32 +1081,99 @@ export async function recordSoloDailyBoardEntry(params: {
   timeMs: number;
   unverified: boolean;
   nowMs?: number | undefined;
-}): Promise<{ rank: number | null; totalPlayers: number; recorded: boolean }> {
+}): Promise<{
+  rank: number | null;
+  totalPlayers: number;
+  recorded: boolean;
+  improved: boolean;
+  isFirstFinish: boolean;
+  bestTimeMs: number;
+}> {
   const doneKey = REDIS_KEYS.soloDone(params.dayKey, params.userId);
   const boardKey = REDIS_KEYS.lbSolo(params.dayKey);
+  const nowMs = params.nowMs ?? Date.now();
+  const roundedTimeMs = Math.max(1, Math.round(params.timeMs));
 
-  // Atomic first-finish lock so concurrent tabs/requests can never overwrite the official first finish
+  const [existingScore, existingDoneRaw] = await Promise.all([
+    redis.zScore(boardKey, params.userId),
+    redis.get(doneKey),
+  ]);
+
+  let existingBestMs: number | null =
+    typeof existingScore === 'number' && Number.isFinite(existingScore) && existingScore > 0
+      ? Math.floor(existingScore)
+      : null;
+
+  if (existingBestMs === null && existingDoneRaw) {
+    try {
+      const parsed = JSON.parse(existingDoneRaw) as {
+        officialTimeMs?: number;
+        unverified?: boolean;
+      };
+      if (
+        !parsed.unverified &&
+        typeof parsed.officialTimeMs === 'number' &&
+        Number.isFinite(parsed.officialTimeMs) &&
+        parsed.officialTimeMs > 0
+      ) {
+        existingBestMs = Math.round(parsed.officialTimeMs);
+      }
+    } catch {
+      // ignore malformed prior JSON
+    }
+  }
+
+  // Atomic first-finish lock so daily streak / flair rewards trigger strictly once per day
   const wonFirstLock = await tryAcquireAtomicLock(
     `${doneKey}:lock`,
     BOARD_CONFIG.dailyKeyTtlSec
   );
+
+  let recorded = false;
+  let improved = false;
+  let bestTimeMs = existingBestMs ?? roundedTimeMs;
+
   if (wonFirstLock) {
+    recorded = true;
+    improved = true;
+    bestTimeMs = roundedTimeMs;
     await redis.set(
       doneKey,
       JSON.stringify({
-        officialTimeMs: params.timeMs,
+        officialTimeMs: roundedTimeMs,
         passed: true,
         unverified: params.unverified,
-        createdAt: params.nowMs ?? Date.now(),
+        createdAt: nowMs,
       }),
-      { expiration: new Date(Date.now() + BOARD_CONFIG.dailyKeyTtlSec * 1000) }
+      { expiration: new Date(nowMs + BOARD_CONFIG.dailyKeyTtlSec * 1000) }
     );
 
     if (!params.unverified) {
-      const score = buildTieBreakScore(params.timeMs, params.nowMs);
+      const score = buildTieBreakScore(roundedTimeMs, nowMs);
       await redis.zAdd(boardKey, { member: params.userId, score });
       await redis.expire(boardKey, BOARD_CONFIG.dailyKeyTtlSec);
     }
+  } else if (!params.unverified && (existingBestMs === null || roundedTimeMs < existingBestMs)) {
+    // v0.0.32: Strictly faster verified retries replace the player's official daily time & rank;
+    // slower or tied runs NEVER overwrite a better time!
+    recorded = true;
+    improved = true;
+    bestTimeMs = roundedTimeMs;
+    const score = buildTieBreakScore(roundedTimeMs, nowMs);
+    await Promise.all([
+      redis.zAdd(boardKey, { member: params.userId, score }),
+      redis.expire(boardKey, BOARD_CONFIG.dailyKeyTtlSec),
+      redis.set(
+        doneKey,
+        JSON.stringify({
+          officialTimeMs: roundedTimeMs,
+          passed: true,
+          unverified: false,
+          createdAt: nowMs,
+        }),
+        { expiration: new Date(nowMs + BOARD_CONFIG.dailyKeyTtlSec * 1000) }
+      ),
+    ]);
   }
 
   const [rankZero, total] = await Promise.all([
@@ -1117,7 +1184,10 @@ export async function recordSoloDailyBoardEntry(params: {
   return {
     rank: rankZero !== undefined ? rankZero + 1 : null,
     totalPlayers: total,
-    recorded: wonFirstLock,
+    recorded,
+    improved,
+    isFirstFinish: wonFirstLock,
+    bestTimeMs,
   };
 }
 

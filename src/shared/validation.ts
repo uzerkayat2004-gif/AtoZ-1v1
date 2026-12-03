@@ -13,10 +13,31 @@ export type KeyLogValidationInput = {
   maxWallClockLagMs?: number | undefined;
   /** Optional race time limit (ms); when set, incomplete keyLog timestamps cannot exceed limitMs + 1500ms. */
   maxKeyTimestampMs?: number | undefined;
+  /** Required stun delay after a mistake (ms). Pass 0 for rules that disable stun (e.g. Typo Tax). */
+  mistakeStunMs?: number | undefined;
   minInterKeyGapMs?: number | undefined;
   minValid26Ms?: number | undefined;
   flagBelow26EquivalentMs?: number | undefined;
 };
+
+export function describeValidationRejection(reason: string): string {
+  switch (reason) {
+    case 'missing-stun-delay':
+      return 'Run rejected: typed too fast during mistake stun cooldown. Please try again.';
+    case 'missing-false-start-delay':
+      return 'Run rejected: wait for GO! before typing (false-start cooldown).';
+    case 'impossible-key-gap':
+      return 'Run rejected: keystrokes arrived faster than the 25ms human speed limit.';
+    case 'too-fast':
+      return 'Run rejected: time was under the 1.5s minimum valid limit for 26 letters.';
+    case 'wall-clock-mismatch':
+      return 'Run rejected: device timer drifted out of sync with the server. Please try again.';
+    case 'incomplete-sequence':
+      return 'Run was incomplete — finish every letter to post a score.';
+    default:
+      return `Run rejected (${reason}). Please try again.`;
+  }
+}
 
 export type KeyLogValidationResult =
   | {
@@ -57,6 +78,7 @@ export function validateKeyLog(input: KeyLogValidationInput): KeyLogValidationRe
   const wallTolerance = input.wallClockToleranceMs ?? ANTI_CHEAT_CONFIG.wallClockToleranceMs;
   const maxWallClockLagMs = input.maxWallClockLagMs;
   const maxKeyTimestampMs = input.maxKeyTimestampMs;
+  const requiredMistakeStunMs = input.mistakeStunMs ?? ANTI_CHEAT_CONFIG.mistakeStunMs;
   const minGap = input.minInterKeyGapMs ?? ANTI_CHEAT_CONFIG.minInterKeyGapMs;
   const minValid26 = input.minValid26Ms ?? ANTI_CHEAT_CONFIG.minValid26Ms;
   const flagThreshold26 =
@@ -109,7 +131,11 @@ export function validateKeyLog(input: KeyLogValidationInput): KeyLogValidationRe
       return { valid: false, reason: 'non-increasing-timestamps' };
     }
 
-    if (pendingMistakeMs !== null && msSinceStart - pendingMistakeMs < ANTI_CHEAT_CONFIG.mistakeStunMs - 2) {
+    if (
+      requiredMistakeStunMs > 0 &&
+      pendingMistakeMs !== null &&
+      msSinceStart - pendingMistakeMs < requiredMistakeStunMs - 2
+    ) {
       return { valid: false, reason: 'missing-stun-delay' };
     }
 

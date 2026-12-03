@@ -1216,6 +1216,37 @@ export function App() {
 
   const handleSoloComplete = useCallback(
     (data: SoloFinishResponse, race: RaceStartResponse, keyLog: KeyLogEntry[]) => {
+      // Immediately patch in-game board & viewer solo status from the finish response
+      // so Top 3 and Rankings reflect the new run right away without waiting for a reload.
+      setInit((prev) => {
+        if (!prev) return prev;
+        const boardTab = race.mode === 'solo-daily' ? 'today-solo' : 'sprint';
+        const nextBoards = data.updatedBoard
+          ? { ...prev.boards, [boardTab]: data.updatedBoard }
+          : prev.boards;
+        const nextSoloStatus =
+          race.mode === 'solo-daily' && data.passed && !data.unverified
+            ? {
+                ...prev.soloStatus,
+                completed: true,
+                officialTimeMs:
+                  typeof data.officialBestTimeMs === 'number'
+                    ? data.officialBestTimeMs
+                    : (data.timeMs ?? prev.soloStatus.officialTimeMs),
+                passed: true,
+                unverified: false,
+                rank: data.rank ?? prev.soloStatus.rank,
+                totalPlayers: Math.max(data.totalPlayers, prev.soloStatus.totalPlayers),
+                percentileFaster: data.percentileFaster ?? prev.soloStatus.percentileFaster,
+              }
+            : prev.soloStatus;
+        return {
+          ...prev,
+          profile: data.profile ?? prev.profile,
+          boards: nextBoards,
+          soloStatus: nextSoloStatus,
+        };
+      });
       setResultSeq((s) => s + 1);
       setScreen({
         kind: 'result',
@@ -1440,6 +1471,51 @@ export function App() {
       setRefreshingBoards(false);
     }
   }, [init]);
+
+  // Keep in-game leaderboards fresh when returning to the tab and every 30s while visible on Home
+  const initPostDayKey = init?.postDayKey ?? null;
+  useEffect(() => {
+    if (!initPostDayKey || screen.kind !== 'home') return;
+    let active = true;
+    let inFlight = false;
+    let lastRefreshAt = 0;
+
+    const silentRefresh = () => {
+      if (!active || inFlight) return;
+      const now = Date.now();
+      if (now - lastRefreshAt < 2000) return;
+      inFlight = true;
+      lastRefreshAt = now;
+      void apiClient
+        .getBoards(initPostDayKey)
+        .then((freshBoards) => {
+          if (!active) return;
+          setInit((prev) => (prev ? { ...prev, boards: freshBoards } : prev));
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          inFlight = false;
+        });
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') silentRefresh();
+    };
+    const onFocus = () => silentRefresh();
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', onFocus);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') silentRefresh();
+    }, 30_000);
+
+    return () => {
+      active = false;
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', onFocus);
+      window.clearInterval(timer);
+    };
+  }, [initPostDayKey, screen.kind]);
 
   const handlePlayTodayNavigation = useCallback(() => {
     if (!init) return;
