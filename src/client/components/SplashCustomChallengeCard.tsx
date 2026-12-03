@@ -28,6 +28,7 @@ export type SplashLaunchIntent = {
   startTwist?: boolean | undefined;
   cupAction?: 'join' | 'watch-final' | undefined;
   inviteRoomCode?: string | undefined;
+  inviteFriendAutoCreate?: boolean | undefined;
   customChallengeId?: string | undefined;
   autoStartChallenge?: boolean | undefined;
   autoJoinChallenge?: boolean | undefined;

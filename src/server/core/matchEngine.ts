@@ -112,7 +112,7 @@ function createBotSubmission(
   };
 }
 
-function advanceClockOnMatch(
+export function advanceClockOnMatch(
   state: InternalMatchState,
   nowMs: number
 ): { next: InternalMatchState; events: TransitionOutput['events']; finalizedNow: boolean; forfeitedBy?: string } {

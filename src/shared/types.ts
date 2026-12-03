@@ -111,6 +111,8 @@ export type SoloChallengeSpec = {
   name: string;
   description: string;
   sequenceMode: SequenceMode;
+  sequenceKind?: string | undefined;
+  changesTyping?: boolean | undefined;
   runs: number;
   letterCount: number;
   limitMs: number;
@@ -130,6 +132,8 @@ export type DuelChallengeSpec = {
   name: string;
   description: string;
   sequenceMode: SequenceMode;
+  sequenceKind?: string | undefined;
+  changesTyping?: boolean | undefined;
   seriesFormat: SeriesFormat;
   runs: number;
   letterCount: number;
@@ -1052,6 +1056,7 @@ export type RaceStartRequest = {
 export type RaceStartResponse = {
   raceId: string;
   ruleId: string;
+  ruleIds?: string[] | undefined;
   explainerClipId: string;
   mode: 'solo-daily' | 'sprint';
   dayKey: string;
@@ -1177,6 +1182,7 @@ export type EloChangeSummary = {
 export type MatchState = {
   matchId: string;
   ruleId: string;
+  ruleIds?: string[] | undefined;
   explainerClipId: string;
   dayKey: string;
   postNumber?: number | undefined;

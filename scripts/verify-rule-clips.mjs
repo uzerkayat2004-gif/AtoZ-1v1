@@ -13,6 +13,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ROUND_AND_MATCH_RESULT_SCRIPTS } from './voice-scripts.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -185,6 +186,30 @@ for (const taunt of taunts) {
   }
 }
 
+// 6. Check all round result and match result announcer clips (v0.0.31)
+for (const [resCat, expectedScript] of Object.entries(ROUND_AND_MATCH_RESULT_SCRIPTS)) {
+  for (const charId of DAILY_ANNOUNCERS) {
+    const matching = entries.filter(
+      (e) => e.characterId === charId && e.category === resCat && e.available
+    );
+    if (matching.length === 0) {
+      errors.push(`Missing round/match result clip: category=${resCat} character=${charId}`);
+      continue;
+    }
+    for (const clip of matching) {
+      if (clip.caption !== expectedScript) {
+        errors.push(
+          `Round/match result script mismatch for ${resCat} (${charId}): manifest="${clip.caption}" vs expected="${expectedScript}"`
+        );
+      }
+      const mp3Abs = path.join(ROOT, 'public', clip.file);
+      if (!fs.existsSync(mp3Abs)) {
+        errors.push(`Missing audio sprite file for ${clip.id}: ${clip.file}`);
+      }
+    }
+  }
+}
+
 if (errors.length > 0) {
   console.error(`[verify-rule-clips] FAILED with ${errors.length} error(s):`);
   for (const err of errors) {
@@ -194,5 +219,5 @@ if (errors.length > 0) {
 }
 
 console.log(
-  `[verify-rule-clips] OK: ${rules.length} rules + ${features.length} feature explainers verified across all voices, 0 shared/stale explain_* clips, ${taunts.length} friend taunts verified.`
+  `[verify-rule-clips] OK: ${rules.length} rules + ${features.length} feature explainers + ${Object.keys(ROUND_AND_MATCH_RESULT_SCRIPTS).length} round/match clips verified across all voices, 0 shared/stale explain_* clips, ${taunts.length} friend taunts verified.`
 );

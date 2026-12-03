@@ -857,9 +857,13 @@ export function HomeView({
                       <span className="rounded-full bg-black/5 px-2 py-0.5 font-mono text-[10px] font-bold text-ink-2 dark:bg-white/8">
                         {daily.duel.kind === 'win-streak'
                           ? '3 Wins'
-                          : daily.duel.seriesFormat === 5
-                            ? 'Bo5'
-                            : 'Bo3'}{' '}
+                          : daily.duel.seriesFormat === 1
+                            ? '1 round'
+                            : daily.duel.seriesFormat === 5
+                              ? 'Bo5'
+                              : daily.duel.seriesFormat === 7
+                                ? 'Bo7'
+                                : 'Bo3'}{' '}
                         · {formatLimitSeconds(daily.duel.roundLimitMs)}
                       </span>
                     </div>

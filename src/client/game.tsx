@@ -91,6 +91,7 @@ type LaunchIntent = {
   startTwist?: boolean;
   cupAction?: 'join' | 'watch-final';
   inviteRoomCode?: string;
+  inviteFriendAutoCreate?: boolean;
   customChallengeId?: string;
   autoStartChallenge?: boolean;
   autoJoinChallenge?: boolean;
@@ -221,6 +222,7 @@ export function App() {
   const [voiceCaption, setVoiceCaption] = useState<ActiveVoiceCaption | null>(null);
   const [initialUrlTokens] = useState(() => readInitialUrlAndShareTokens());
   const [friendOpen, setFriendOpen] = useState(false);
+  const [autoCreateFriendRoom, setAutoCreateFriendRoom] = useState(false);
   const [refreshingBoards, setRefreshingBoards] = useState(false);
   const [lastDojo, setLastDojo] = useState<{
     bot: BotPreset;
@@ -273,6 +275,7 @@ export function App() {
     setPendingRankedQueue(false);
     setActiveQueue(null);
     setFriendOpen(false);
+    setAutoCreateFriendRoom(false);
     setOfflineFriendOffer(null);
     setCupCeremony(null);
     setActiveFeatureExplainer(null);
@@ -835,11 +838,27 @@ export function App() {
         }
 
         if (
+          initialLaunchIntent?.inviteFriendAutoCreate &&
+          !autoLaunchRanRef.current
+        ) {
+          autoLaunchRanRef.current = true;
+          soundEngine.unlockFromGesture();
+          if (data.profile) {
+            setAutoCreateFriendRoom(true);
+            setFriendOpen(true);
+          } else {
+            handleRequireLogin();
+          }
+          return;
+        }
+
+        if (
           initialLaunchIntent?.autoStartSolo &&
           !data.isPastDayPost &&
           !autoLaunchRanRef.current
         ) {
           autoLaunchRanRef.current = true;
+          soundEngine.unlockFromGesture();
           if (data.profile) {
             void apiClient
               .startRace({ mode: 'solo-daily' })
@@ -1923,10 +1942,15 @@ export function App() {
             open={showFriendDialog}
             userId={init.profile.userId}
             initialJoinCode={sharedRoomCode}
+            autoCreate={autoCreateFriendRoom}
             todayPostUrl={init.todayPostUrl}
             subredditName={init.subredditName}
-            onMatched={(m) => void handleLiveMatchFound(m)}
+            onMatched={(m) => {
+              setAutoCreateFriendRoom(false);
+              void handleLiveMatchFound(m);
+            }}
             onRecordGhostForRoom={(room: FriendRoom) => {
+              setAutoCreateFriendRoom(false);
               void startFriendGhostRace(
                 {
                   code: room.code,
@@ -1938,6 +1962,7 @@ export function App() {
             }}
             onClose={() => {
               setFriendOpen(false);
+              setAutoCreateFriendRoom(false);
               setSharedRoomCode(undefined);
             }}
             onHome={goHomeScreen}

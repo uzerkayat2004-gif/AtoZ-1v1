@@ -55,15 +55,15 @@ export function RoundBreakPanel({
   onSkipVoice,
 }: RoundBreakUiProps) {
   const outcomeTitle = replayed
-    ? `Round ${completedRound} Tie · Replay`
+    ? `Round ${completedRound} Draw · Replay`
     : wonRound
-      ? `Round ${completedRound} Won!`
+      ? `Round ${completedRound} Won`
       : `Round ${completedRound} Lost`;
   const outcomeCls = replayed
-    ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+    ? 'border border-slate-400/45 bg-slate-500/20 text-slate-700 dark:text-slate-200'
     : wonRound
-      ? 'bg-emerald-500/15 text-win'
-      : 'bg-rose-500/15 text-danger';
+      ? 'border border-emerald-500/50 bg-emerald-500/22 text-emerald-700 dark:text-emerald-300'
+      : 'border border-rose-500/50 bg-rose-500/22 text-rose-700 dark:text-rose-300';
 
   return (
     <div
@@ -72,19 +72,19 @@ export function RoundBreakPanel({
     >
       {/* Top status bar: Round outcome + Series score + 30s break timer */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-2">
           <span
-            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono text-[11px] font-extrabold ${outcomeCls}`}
+            className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1 font-mono text-xs font-black uppercase tracking-wide shadow-sm sm:text-sm ${outcomeCls}`}
             data-testid="round-break-outcome"
           >
-            <Trophy className="h-3 w-3 shrink-0" />
+            <Trophy className="h-3.5 w-3.5 shrink-0" />
             {outcomeTitle}
           </span>
           <span
-            className="rounded-full bg-black/6 px-2 py-0.5 font-mono text-[11px] font-bold text-ink-2 dark:bg-white/8"
+            className="rounded-full bg-black/6 px-2.5 py-1 font-mono text-xs font-bold text-ink-2 dark:bg-white/8"
             data-testid="round-break-score"
           >
-            {selfScore}–{oppScore} · Bo{seriesFormat}
+            {selfScore}–{oppScore} · {seriesFormat === 1 ? '1 round' : `Bo${seriesFormat}`}
           </span>
         </div>
 

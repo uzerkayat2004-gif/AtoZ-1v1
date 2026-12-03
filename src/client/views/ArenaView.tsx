@@ -84,6 +84,7 @@ import type {
 import { AvatarBadge, AvatarCircle } from '../components/AvatarBadge';
 import { KeyRibbon } from '../components/KeyRibbon';
 import { RoundBreakPanel, type RoundBreakUiProps } from '../components/RoundBreakPanel';
+import { RoundResultOverlay } from '../components/RoundResultOverlay';
 import { TopAudioControls } from '../components/TopAudioControls';
 import { apiClient, getServerNowMs } from '../engine/apiClient';
 import { soundEngine } from '../engine/soundEngine';
@@ -593,7 +594,9 @@ function ArenaRoundRunner({
 
   // Frame-accurate audio-clock countdown refs
   const audioCountdownScheduleRef = useRef<CountdownSchedule | null>(null);
-  const audioCountdownCancelRef = useRef<(() => void) | null>(null);
+  const audioCountdownCancelRef = useRef<
+    ((opts?: { preserveGo?: boolean | undefined }) => void) | null
+  >(null);
   const audioDebugLoggedStepsRef = useRef<Set<number>>(new Set());
 
   useEffect(() => {
@@ -619,6 +622,10 @@ function ArenaRoundRunner({
   const deadlineSyncFiredRef = useRef<number | null>(null);
   const breakRoundSoundPlayedRef = useRef(false);
 
+  const cupRoundStartAt = activeCup?.roundStartAt ?? null;
+  const dojoRoundStartAt = activeDojo?.roundStartAt ?? null;
+  const liveRoundStartAt = liveMatch?.roundStartAt ?? null;
+
   // Schedule entire countdown on AudioContext.currentTime in one burst when entering countdown
   useEffect(() => {
     if (typingState.phase === 'countdown') {
@@ -633,17 +640,17 @@ function ArenaRoundRunner({
       const isServerTimed =
         session.kind === 'solo' ||
         session.kind === 'live-match' ||
-        (session.kind === 'cup-match' && Boolean(activeCup)) ||
-        (session.kind === 'bot-dojo' && Boolean(activeDojo));
+        (session.kind === 'cup-match' && cupRoundStartAt !== null) ||
+        (session.kind === 'bot-dojo' && dojoRoundStartAt !== null);
       const targetMs =
         session.kind === 'solo'
           ? soloStartRef.current
           : session.kind === 'live-match'
-            ? (liveMatch?.roundStartAt ?? session.match.roundStartAt)
+            ? (liveRoundStartAt ?? session.match.roundStartAt)
             : session.kind === 'cup-match'
-              ? (activeCup?.roundStartAt ?? 0)
-              : activeDojo
-                ? activeDojo.roundStartAt
+              ? (cupRoundStartAt ?? 0)
+              : dojoRoundStartAt !== null
+                ? dojoRoundStartAt
                 : dojoStartRef.current;
       const nowRef = isServerTimed ? getServerNowMs() : Date.now();
       const remMs = targetMs && targetMs > 0 ? targetMs - nowRef : null;
@@ -666,19 +673,22 @@ function ArenaRoundRunner({
         audioCountdownCancelRef.current = null;
       }
       return () => {
-        audioCountdownCancelRef.current?.();
+        // When transitioning cleanly from 'countdown' -> 'racing', preserve the "GO!"
+        // voice clip & SFX so they finish playing instead of getting chopped off!
+        const enteringRace = typingRef.current.phase === 'racing';
+        audioCountdownCancelRef.current?.({ preserveGo: enteringRace });
         audioCountdownCancelRef.current = null;
         audioCountdownScheduleRef.current = null;
       };
     }
     return undefined;
   }, [
-    activeCup,
-    activeDojo,
     audioProfile,
     cupRound,
+    cupRoundStartAt,
     dojoRound,
-    liveMatch?.roundStartAt,
+    dojoRoundStartAt,
+    liveRoundStartAt,
     session,
     typingState.phase,
   ]);
@@ -729,34 +739,229 @@ function ArenaRoundRunner({
     [activeRuleId]
   );
 
+  // Full list of rule IDs for this session (supports 2-rule combo challenges like Typo Tax + Relay 52)
+  const activeRuleIds = useMemo<string[]>(() => {
+    const raw: string[] = [];
+    if (session.kind === 'solo' && Array.isArray(session.race.ruleIds)) {
+      raw.push(...session.race.ruleIds);
+    } else if (session.kind === 'live-match' && Array.isArray((liveMatch ?? session.match).ruleIds)) {
+      raw.push(...((liveMatch ?? session.match).ruleIds ?? []));
+    }
+    if (activeRuleId && !raw.includes(activeRuleId)) {
+      raw.unshift(activeRuleId);
+    }
+    return raw.filter((id) => Boolean(getRuleById(id)));
+  }, [activeRuleId, liveMatch, session]);
+
+  // Unique per-day seen key: dayKey + challenge id (handled by parent seenExplainersToday keyed per day)
+  const ruleSeenKey = useMemo<string | null>(() => {
+    if (activeRuleIds.length === 0) return null;
+    if (session.kind === 'custom-challenge') {
+      return `custom:${session.customSession.challengeId}`;
+    }
+    return activeRuleIds.join('+');
+  }, [activeRuleIds, session]);
+
+  const shouldAutoStartCountdownAfterRule = useMemo<boolean>(() => {
+    if (session.kind === 'solo') return session.race.mode === 'solo-daily';
+    if (session.kind === 'live-match') return (liveMatch ?? session.match).mode === 'duel-daily';
+    if (session.kind === 'custom-challenge') return true;
+    return false;
+  }, [liveMatch, session]);
+
   const [voicePlaying, setVoicePlaying] = useState(() => soundEngine.isVoicePlaying());
+  const [ruleAutoPlay, setRuleAutoPlay] = useState<{
+    ruleIds: string[];
+    activeIndex: number;
+    mutedFallbackSec: number | null;
+  } | null>(null);
+  const [roundOverlay, setRoundOverlay] = useState<{
+    key: string;
+    roundNumber: number;
+    outcome: 'win' | 'lose' | 'draw';
+    selfTimeMs: number | null;
+    oppTimeMs: number | null;
+    oppName: string;
+    selfScore: number;
+    oppScore: number;
+  } | null>(null);
+
+  const ruleAutoPlayCancelledRef = useRef(false);
+  const ruleAutoPlayTimerRef = useRef<number | null>(null);
+  const triggerStartGoRef = useRef<(() => Promise<void>) | null>(null);
+  const triggerBreakOrReadyRef = useRef<(() => Promise<void>) | null>(null);
+  const shownRoundOverlayKeysRef = useRef<Set<string>>(new Set());
+  const roundOverlayTimerRef = useRef<number | null>(null);
+
   useEffect(() => {
     return soundEngine.subscribeVoicePlaying(setVoicePlaying);
   }, []);
 
-  // Auto-play challenge explainer ONCE per player per canonical ruleId per day on READY screen;
-  // later plays of the same rule today stay silent (replayable via "Hear rules").
   useEffect(() => {
-    if (!activeRuleId || tauntPlayedRef.current) return;
+    return () => {
+      if (ruleAutoPlayTimerRef.current !== null) {
+        window.clearInterval(ruleAutoPlayTimerRef.current);
+        ruleAutoPlayTimerRef.current = null;
+      }
+      if (roundOverlayTimerRef.current !== null) {
+        window.clearTimeout(roundOverlayTimerRef.current);
+        roundOverlayTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const finishRuleAutoPlayAndStartCountdown = useCallback(() => {
+    if (ruleAutoPlayTimerRef.current !== null) {
+      window.clearInterval(ruleAutoPlayTimerRef.current);
+      ruleAutoPlayTimerRef.current = null;
+    }
+    setRuleAutoPlay(null);
+    if (!shouldAutoStartCountdownAfterRule) return;
+    if (session.kind === 'live-match') {
+      void triggerBreakOrReadyRef.current?.();
+    } else {
+      void triggerStartGoRef.current?.();
+    }
+  }, [session.kind, shouldAutoStartCountdownAfterRule]);
+
+  // v0.0.31 Part 1: Auto-play today's rule clip(s) ONCE per player, per day, per challenge
+  // BEFORE the countdown. Shows the rule text card with a Skip button while playing.
+  // If voice is muted/off, shows the card for 4s silently with Skip, then starts countdown.
+  useEffect(() => {
+    if (!ruleSeenKey || activeRuleIds.length === 0 || tauntPlayedRef.current) return;
     const isOnReadyScreen =
       typingState.phase === 'ready' ||
       (session.kind === 'live-match' && initialMatchStatus === 'ready-check');
     if (!isOnReadyScreen) return;
 
-    const alreadySeen = Boolean(seenExplainersToday?.[activeRuleId]);
+    const alreadySeen =
+      Boolean(seenExplainersToday?.[ruleSeenKey]) ||
+      (activeRuleId ? Boolean(seenExplainersToday?.[activeRuleId]) : false);
     tauntPlayedRef.current = true;
     if (alreadySeen) return;
 
-    onMarkExplainerSeen?.(activeRuleId);
-    void soundEngine.playRuleExplainer(activeRuleId, { skippable: true });
+    onMarkExplainerSeen?.(ruleSeenKey);
+    if (activeRuleId && activeRuleId !== ruleSeenKey) {
+      onMarkExplainerSeen?.(activeRuleId);
+    }
+
+    // Non-auto-countdown modes (Twist/Troll/Cup/Ranked) keep lightweight voice explainer on Ready
+    if (!shouldAutoStartCountdownAfterRule) {
+      void soundEngine.playRuleExplainerSequence(activeRuleIds, { skippable: true });
+      return;
+    }
+
+    ruleAutoPlayCancelledRef.current = false;
+    const voiceOff =
+      audioProfile === 'mute' ||
+      settings.masterMuted ||
+      !settings.voiceEnabled ||
+      settings.voiceVolume <= 0.01;
+
+    const startSilentFallbackTimer = () => {
+      let remaining = 4;
+      setRuleAutoPlay({
+        ruleIds: activeRuleIds,
+        activeIndex: 0,
+        mutedFallbackSec: remaining,
+      });
+      if (ruleAutoPlayTimerRef.current !== null) {
+        window.clearInterval(ruleAutoPlayTimerRef.current);
+      }
+      ruleAutoPlayTimerRef.current = window.setInterval(() => {
+        if (ruleAutoPlayCancelledRef.current) {
+          if (ruleAutoPlayTimerRef.current !== null) {
+            window.clearInterval(ruleAutoPlayTimerRef.current);
+            ruleAutoPlayTimerRef.current = null;
+          }
+          return;
+        }
+        remaining -= 1;
+        if (remaining <= 0) {
+          if (ruleAutoPlayTimerRef.current !== null) {
+            window.clearInterval(ruleAutoPlayTimerRef.current);
+            ruleAutoPlayTimerRef.current = null;
+          }
+          finishRuleAutoPlayAndStartCountdown();
+        } else {
+          setRuleAutoPlay((prev) => (prev ? { ...prev, mutedFallbackSec: remaining } : prev));
+        }
+      }, 1000);
+    };
+
+    if (voiceOff) {
+      queueMicrotask(() => {
+        if (!ruleAutoPlayCancelledRef.current) {
+          startSilentFallbackTimer();
+        }
+      });
+      return;
+    }
+
+    queueMicrotask(() => {
+      if (!ruleAutoPlayCancelledRef.current) {
+        setRuleAutoPlay({
+          ruleIds: activeRuleIds,
+          activeIndex: 0,
+          mutedFallbackSec: null,
+        });
+      }
+    });
+    soundEngine.unlockFromGesture();
+    const startedAt = performance.now();
+    void soundEngine
+      .playRuleExplainerSequence(activeRuleIds, {
+        skippable: true,
+        suppressCaption: true,
+        onStep: (idx) => {
+          if (!ruleAutoPlayCancelledRef.current) {
+            setRuleAutoPlay((prev) => (prev ? { ...prev, activeIndex: idx } : prev));
+          }
+        },
+      })
+      .then((outcomes) => {
+        if (ruleAutoPlayCancelledRef.current) return;
+        const anyPlayed = outcomes.some((o) => o.ok);
+        const elapsed = performance.now() - startedAt;
+        // If browser blocked audio or clip failed instantly, hold the rule card for 4s so player can read it
+        if (!anyPlayed && elapsed < 400) {
+          startSilentFallbackTimer();
+          return;
+        }
+        finishRuleAutoPlayAndStartCountdown();
+      });
   }, [
     activeRuleId,
+    activeRuleIds,
+    audioProfile,
+    finishRuleAutoPlayAndStartCountdown,
     initialMatchStatus,
     onMarkExplainerSeen,
+    ruleSeenKey,
     seenExplainersToday,
     session.kind,
+    settings.masterMuted,
+    settings.voiceEnabled,
+    settings.voiceVolume,
+    shouldAutoStartCountdownAfterRule,
     typingState.phase,
   ]);
+
+  const handleSkipRuleAutoPlay = useCallback(() => {
+    ruleAutoPlayCancelledRef.current = true;
+    soundEngine.unlockFromGesture();
+    soundEngine.stopActiveVoice();
+    finishRuleAutoPlayAndStartCountdown();
+  }, [finishRuleAutoPlayAndStartCountdown]);
+
+  const handleSkipRoundOverlay = useCallback(() => {
+    if (roundOverlayTimerRef.current !== null) {
+      window.clearTimeout(roundOverlayTimerRef.current);
+      roundOverlayTimerRef.current = null;
+    }
+    soundEngine.stopActiveVoice();
+    setRoundOverlay(null);
+  }, []);
 
   // Friend Ghost READY screen auto-plays friend's Intro Taunt unless muted
   useEffect(() => {
@@ -775,10 +980,10 @@ function ArenaRoundRunner({
   }, [session, typingState.phase]);
 
   const handleHearRules = useCallback(() => {
-    if (!activeRuleId) return;
+    if (activeRuleIds.length === 0) return;
     soundEngine.unlockFromGesture();
-    void soundEngine.playRuleExplainer(activeRuleId, { skippable: true });
-  }, [activeRuleId]);
+    void soundEngine.playRuleExplainerSequence(activeRuleIds, { skippable: true });
+  }, [activeRuleIds]);
 
   const handleSkipVoice = useCallback(() => {
     soundEngine.stopActiveVoice();
@@ -1425,6 +1630,14 @@ function ArenaRoundRunner({
     setLiveMatch,
     viewerUserId,
   ]);
+
+  useEffect(() => {
+    triggerStartGoRef.current = triggerStartGo;
+  }, [triggerStartGo]);
+
+  useEffect(() => {
+    triggerBreakOrReadyRef.current = triggerBreakOrReady;
+  }, [triggerBreakOrReady]);
 
   const handleSendEmote = useCallback(
     async (emote: MatchEmote) => {
@@ -2468,7 +2681,11 @@ function ArenaRoundRunner({
       if (typingRef.current.phase === 'ready') {
         if (e.key === ' ' || e.key === 'Enter') {
           e.preventDefault();
-          if (isLiveReadyCheck || isRoundBreak) {
+          if (roundOverlay) {
+            handleSkipRoundOverlay();
+          } else if (ruleAutoPlay) {
+            handleSkipRuleAutoPlay();
+          } else if (isLiveReadyCheck || isRoundBreak) {
             void triggerBreakOrReady();
           } else {
             void triggerStartGo();
@@ -2515,8 +2732,12 @@ function ArenaRoundRunner({
   }, [
     audioProfile,
     handleLetterInput,
+    handleSkipRoundOverlay,
+    handleSkipRuleAutoPlay,
     isLiveReadyCheck,
     isRoundBreak,
+    roundOverlay,
+    ruleAutoPlay,
     settings.keyUpSound,
     triggerBreakOrReady,
     triggerStartGo,
@@ -2822,6 +3043,59 @@ function ArenaRoundRunner({
     }
   }
 
+  // v0.0.31 Part 5: Show full-screen ~2.5s Round Result overlay BEFORE RoundBreakPanel
+  // on non-final rounds in multi-round matches (never on 1-round Bo1 days or match-deciding round).
+  const roundBreakOverlayKey =
+    isRoundBreak && roundBreakData && roundBreakData.seriesFormat > 1
+      ? `${session.kind}:${roundBreakData.completedRound}:${roundBreakData.selfScore}-${roundBreakData.oppScore}:${
+          roundBreakData.replayed ? 'draw' : roundBreakData.wonRound ? 'win' : 'lose'
+        }`
+      : null;
+
+  useEffect(() => {
+    if (!roundBreakOverlayKey || !roundBreakData || roundBreakData.seriesFormat <= 1) return;
+    if (shownRoundOverlayKeysRef.current.has(roundBreakOverlayKey)) return;
+    shownRoundOverlayKeysRef.current.add(roundBreakOverlayKey);
+
+    const outcome: 'win' | 'lose' | 'draw' = roundBreakData.replayed
+      ? 'draw'
+      : roundBreakData.wonRound
+        ? 'win'
+        : 'lose';
+
+    setRoundOverlay({
+      key: roundBreakOverlayKey,
+      roundNumber: roundBreakData.completedRound,
+      outcome,
+      selfTimeMs: roundBreakData.selfTimeMs,
+      oppTimeMs: roundBreakData.oppTimeMs,
+      oppName: roundBreakData.oppName,
+      selfScore: roundBreakData.selfScore,
+      oppScore: roundBreakData.oppScore,
+    });
+
+    if (outcome !== 'draw') {
+      soundEngine.playRoundEnd(outcome === 'win', audioProfile);
+    }
+    const voiceOff =
+      audioProfile === 'mute' ||
+      settings.masterMuted ||
+      !settings.voiceEnabled ||
+      settings.voiceVolume <= 0.01;
+    if (!voiceOff) {
+      void soundEngine.playRoundResultVoice(roundBreakData.completedRound, outcome);
+    }
+
+    if (roundOverlayTimerRef.current !== null) {
+      window.clearTimeout(roundOverlayTimerRef.current);
+    }
+    roundOverlayTimerRef.current = window.setTimeout(() => {
+      roundOverlayTimerRef.current = null;
+      setRoundOverlay(null);
+    }, 2500);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [roundBreakOverlayKey]);
+
   const headerTitle =
     session.kind === 'solo'
       ? session.race.challengeName
@@ -2829,10 +3103,16 @@ function ArenaRoundRunner({
         ? liveMatch?.unrankedBotFallback
           ? 'Unranked: practice vs bot'
           : liveMatch?.mode === 'duel-daily'
-            ? `1v1 Daily · Round ${liveMatch.currentRound}`
+            ? liveMatch.seriesFormat === 1
+              ? '1v1 Daily · 1 round'
+              : `1v1 Daily · Round ${liveMatch.currentRound}`
             : liveMatch?.mode === 'friend'
-              ? `Friend Duel · Round ${liveMatch.currentRound}`
-              : `Ranked 1v1 · Round ${liveMatch?.currentRound ?? 1}`
+              ? liveMatch.seriesFormat === 1
+                ? 'Friend Duel · 1 round'
+                : `Friend Duel · Round ${liveMatch.currentRound}`
+              : liveMatch?.seriesFormat === 1
+                ? 'Ranked 1v1 · 1 round'
+                : `Ranked 1v1 · Round ${liveMatch?.currentRound ?? 1}`
         : session.kind === 'cup-match'
           ? `${session.cupSession.match.roundLabel} · R${cupRound}/${session.cupSession.seriesFormat}`
           : session.kind === 'twist'
@@ -3129,8 +3409,71 @@ function ArenaRoundRunner({
           </div>
         )}
 
+        {/* Rule Auto-Play Card (v0.0.31 Part 1: first time today before countdown) */}
+        {ruleAutoPlay && (typingState.phase === 'ready' || isReadyCheck) && !isRoundBreak && (
+          <div
+            className="card-glass space-y-3 border border-accent/35 p-4 text-center shadow-lg sm:p-5"
+            data-testid="rule-autoplay-card"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-accent/15 px-2.5 py-1 font-mono text-[10px] font-extrabold uppercase tracking-wider text-accent">
+                {ruleAutoPlay.mutedFallbackSec !== null ? (
+                  <VolumeX className="h-3.5 w-3.5" />
+                ) : (
+                  <Volume2 className="h-3.5 w-3.5 animate-pulse" />
+                )}
+                Today&apos;s Rule
+              </span>
+              <span className="font-mono text-[11px] font-bold text-ink-3">
+                {ruleAutoPlay.mutedFallbackSec !== null
+                  ? `Starting in ${ruleAutoPlay.mutedFallbackSec}s`
+                  : ruleAutoPlay.ruleIds.length > 1
+                    ? `Rule ${ruleAutoPlay.activeIndex + 1} of ${ruleAutoPlay.ruleIds.length}`
+                    : 'Listening…'}
+              </span>
+            </div>
+
+            <div className="space-y-2">
+              {ruleAutoPlay.ruleIds.map((rid, idx) => {
+                const rDef = getRuleById(rid);
+                if (!rDef) return null;
+                const isCurrent = idx === ruleAutoPlay.activeIndex;
+                return (
+                  <div
+                    key={rid}
+                    className={`rounded-2xl border px-3.5 py-2.5 text-left transition-all ${
+                      isCurrent
+                        ? 'border-accent/45 bg-accent/10'
+                        : 'border-black/8 bg-black/[0.02] opacity-70 dark:border-white/10 dark:bg-white/[0.03]'
+                    }`}
+                  >
+                    <div className="text-base font-extrabold tracking-tight text-ink sm:text-lg">
+                      {rDef.name}
+                    </div>
+                    <p className="mt-0.5 text-xs font-semibold leading-snug text-ink-2 sm:text-sm">
+                      {rDef.description}
+                    </p>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center justify-center gap-2 pt-0.5">
+              <button
+                type="button"
+                onClick={handleSkipRuleAutoPlay}
+                className="btn btn-primary btn-sm px-5"
+                data-testid="rule-autoplay-skip-btn"
+              >
+                <SkipForward className="h-3.5 w-3.5" />
+                Skip
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Ready Gate (Solo / Dojo / Twist START or 1v1 READY check) */}
-        {typingState.phase === 'ready' && !isReadyCheck && !isRoundBreak && (
+        {typingState.phase === 'ready' && !isReadyCheck && !isRoundBreak && !ruleAutoPlay && (
           <div className="card-glass flex flex-col items-center justify-center gap-2 px-4 py-4 text-center">
             {session.kind === 'twist' && (
               <div className="w-full max-w-xl space-y-1.5 rounded-2xl border border-indigo-200/60 bg-indigo-500/8 px-3.5 py-2.5 dark:border-[#EBA87B]/25 dark:bg-[#EBA87B]/8">
@@ -3373,10 +3716,18 @@ function ArenaRoundRunner({
           </div>
         )}
 
-        {isReadyCheck && liveMatch && (
+        {isReadyCheck && liveMatch && !ruleAutoPlay && (
           <div className="card-glass space-y-3 p-4 text-center">
             <div className="flex items-center justify-between text-xs font-bold text-ink-3">
-              <span>Ready Check</span>
+              <span className="flex items-center gap-2">
+                <span>Ready Check</span>
+                <span
+                  className="rounded-full bg-accent/15 px-2 py-0.5 font-mono text-[10px] font-extrabold text-accent"
+                  data-testid="match-format-pill"
+                >
+                  {liveMatch.seriesFormat === 1 ? '1 round' : `Bo${liveMatch.seriesFormat}`}
+                </span>
+              </span>
               <span className="font-mono text-accent">{readyLeftSec}s left</span>
             </div>
             <div className="grid grid-cols-2 gap-2">
@@ -3453,7 +3804,20 @@ function ArenaRoundRunner({
           </div>
         )}
 
-        {isRoundBreak && roundBreakData && (
+        {roundOverlay && (
+          <RoundResultOverlay
+            roundNumber={roundOverlay.roundNumber}
+            outcome={roundOverlay.outcome}
+            selfTimeMs={roundOverlay.selfTimeMs}
+            oppTimeMs={roundOverlay.oppTimeMs}
+            oppName={roundOverlay.oppName}
+            selfScore={roundOverlay.selfScore}
+            oppScore={roundOverlay.oppScore}
+            onSkip={handleSkipRoundOverlay}
+          />
+        )}
+
+        {isRoundBreak && roundBreakData && !roundOverlay && (
           <RoundBreakPanel
             completedRound={roundBreakData.completedRound}
             nextRound={roundBreakData.nextRound}

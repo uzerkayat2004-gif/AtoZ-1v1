@@ -11,7 +11,14 @@ import {
 } from '@devvit/web/client';
 import { isT3 } from '@devvit/shared-types/tid.js';
 import { readCustomChallengeIdFromPostData } from '../shared/challengeRouting';
-import { selectToday1v1Top3, SPLASH_1V1_EMPTY_TEXT } from '../shared/splashFeed';
+import {
+  buildSplashChallengePresentation,
+  selectTodayChallengeStats,
+  selectTodayChallengeTop3,
+  selectViewerBestToday,
+  SPLASH_STATS_EMPTY_TEXT,
+  SPLASH_TODAY_EMPTY_TEXT,
+} from '../shared/splashFeed';
 import {
   formatShortUtcDate,
   formatUtcResetCountdownShort,
@@ -169,16 +176,6 @@ function SwordsIcon({ className }: { className?: string }) {
   );
 }
 
-function TimerIcon({ className }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
-      <line x1="10" y1="2" x2="14" y2="2" />
-      <line x1="12" y1="14" x2="15" y2="11" />
-      <circle cx="12" cy="14" r="8" />
-    </svg>
-  );
-}
-
 function TrophyIcon({ className }: { className?: string }) {
   return (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
@@ -256,7 +253,10 @@ export function Splash() {
   const postDayKey = init?.postDaily.dayKey ?? getUtcDayKeyNow();
   const isPastPost = init?.isPastDayPost ?? false;
   const pastShortDate = isPastPost ? formatShortUtcDate(postDayKey) : null;
-  const top1v1Rows = selectToday1v1Top3(init?.boards);
+  const challengeHero = buildSplashChallengePresentation(init?.postDaily);
+  const todayStats = selectTodayChallengeStats(init?.boards);
+  const topChallengeRows = selectTodayChallengeTop3(init?.boards);
+  const viewerBest = selectViewerBestToday(init);
   const resetCountdown = formatUtcResetCountdownShort(nowMs);
   const resolvedSubreddit = resolveRuntimeSubredditName(init?.subredditName);
 
@@ -377,13 +377,48 @@ export function Splash() {
     );
   }
 
-  // Daily Feed Card (v0.0.29): clean 4-part layout fitting phone (360px) & desktop with zero scroll
+  const BG_LETTERS = [
+    { ch: 'A', cls: 'left-[4%] top-[6%] text-5xl', dur: '15s', delay: '0s', x: '10px', y: '-12px', rot: '-8deg' },
+    { ch: 'Z', cls: 'right-[6%] top-[10%] text-6xl', dur: '18s', delay: '-4s', x: '-12px', y: '10px', rot: '10deg' },
+    { ch: 'Q', cls: 'left-[8%] top-[44%] text-5xl', dur: '16s', delay: '-7s', x: '8px', y: '14px', rot: '6deg' },
+    { ch: 'M', cls: 'right-[5%] top-[48%] text-5xl', dur: '19s', delay: '-2s', x: '-10px', y: '-14px', rot: '-6deg' },
+    { ch: 'R', cls: 'left-[10%] bottom-[8%] text-5xl', dur: '17s', delay: '-9s', x: '12px', y: '-10px', rot: '9deg' },
+    { ch: 'K', cls: 'right-[9%] bottom-[6%] text-6xl', dur: '14s', delay: '-5s', x: '-8px', y: '-12px', rot: '-10deg' },
+  ] as const;
+
+  const stripDurationSec = Math.max(3.6, challengeHero.patternTiles.length * 0.34);
+
+  // Daily Feed Card (v0.0.31): Today's Challenge first, clean, zero clutter, CSS-only animations
   return (
     <div
-      className="dot-matrix flex min-h-dvh w-full items-center justify-center bg-[var(--color-bg)] px-3.5 py-3 text-ink"
+      className="dot-matrix relative flex min-h-dvh w-full items-center justify-center overflow-hidden bg-[var(--color-bg)] px-3.5 py-3 text-ink"
       data-testid="splash-feed-card"
     >
-      <div className="mx-auto flex w-full max-w-md flex-col gap-4">
+      {/* Soft CSS-only faint drifting letters background */}
+      <div
+        className="pointer-events-none absolute inset-0 overflow-hidden select-none"
+        aria-hidden="true"
+      >
+        {BG_LETTERS.map((item) => (
+          <span
+            key={`${item.ch}-${item.cls}`}
+            className={`splash-bg-letter absolute font-mono font-black text-accent opacity-[0.045] dark:opacity-[0.055] ${item.cls}`}
+            style={
+              {
+                '--drift-dur': item.dur,
+                '--drift-delay': item.delay,
+                '--drift-x': item.x,
+                '--drift-y': item.y,
+                '--drift-rot': item.rot,
+              } as Record<string, string>
+            }
+          >
+            {item.ch}
+          </span>
+        ))}
+      </div>
+
+      <div className="relative z-10 mx-auto flex w-full max-w-md flex-col gap-3">
         {/* 1. Header: Logo + AtoZ 1v1 + small Resets chip */}
         <header
           className="flex items-center justify-between gap-2"
@@ -399,79 +434,144 @@ export function Splash() {
           </span>
         </header>
 
-        {/* 2. What it is */}
-        <section className="space-y-2.5" data-testid="splash-what-it-is">
-          <h1 className="text-lg font-extrabold leading-snug tracking-tight text-ink">
-            Type A to Z faster than your rival.
-          </h1>
-          <ul className="space-y-1.5 text-sm font-medium text-ink-2">
-            <li className="flex items-center gap-2.5">
-              <SwordsIcon className="h-4 w-4 shrink-0 text-accent" />
-              <span>1v1: race a real Redditor live</span>
-            </li>
-            <li className="flex items-center gap-2.5">
-              <TimerIcon className="h-4 w-4 shrink-0 text-accent" />
-              <span>Solo: beat the clock</span>
-            </li>
-            <li className="flex items-center gap-2.5">
-              <TrophyIcon className="h-4 w-4 shrink-0 text-amber-500" />
-              <span>Climb today&apos;s board</span>
-            </li>
-          </ul>
+        {/* 2. Hero block: TODAY'S CHALLENGE + rule + CSS-only letter strip + 3 chips */}
+        <section
+          className="space-y-2.5 rounded-2xl border border-line bg-white/90 px-3.5 py-3 shadow-2xs dark:bg-[#1E1D1B]"
+          data-testid="splash-hero-challenge"
+        >
+          <div className="space-y-1">
+            <div className="font-mono text-[10px] font-extrabold uppercase tracking-widest text-accent">
+              TODAY&apos;S CHALLENGE
+            </div>
+            <h1
+              className="text-xl font-black leading-tight tracking-tight text-ink sm:text-2xl"
+              data-testid="splash-challenge-name"
+            >
+              {challengeHero.title}
+            </h1>
+            <p
+              className="text-xs font-medium leading-snug text-ink-2 sm:text-[13px]"
+              data-testid="splash-challenge-rule"
+            >
+              {challengeHero.ruleLine}
+            </p>
+          </div>
+
+          {/* CSS-only slow-looping animated letter pattern strip */}
+          <div
+            className="flex items-center justify-between gap-1 overflow-hidden pt-0.5"
+            aria-label="Challenge typing pattern"
+            data-testid="splash-letter-strip"
+          >
+            {challengeHero.patternTiles.map((ch, idx) => (
+              <span
+                key={`${idx}-${ch}`}
+                className="splash-letter-tile flex h-6 min-w-0 flex-1 items-center justify-center rounded-md border border-transparent font-mono text-[10px] font-extrabold sm:h-7 sm:text-[11px]"
+                style={
+                  {
+                    '--strip-dur': `${stripDurationSec.toFixed(2)}s`,
+                    '--strip-delay': `${(idx * 0.24).toFixed(2)}s`,
+                  } as Record<string, string>
+                }
+              >
+                {ch}
+              </span>
+            ))}
+          </div>
+
+          {/* 3 small chips: letter count, penalty/effect, rounds in 1v1 */}
+          <div className="flex flex-wrap items-center gap-1.5 pt-0.5" data-testid="splash-challenge-chips">
+            <span className="rounded-full bg-black/[0.05] px-2.5 py-0.5 font-mono text-[11px] font-bold text-ink-2 dark:bg-white/[0.08]">
+              {challengeHero.letterCountChip}
+            </span>
+            <span className="rounded-full bg-accent/12 px-2.5 py-0.5 font-mono text-[11px] font-bold text-accent">
+              {challengeHero.effectChip}
+            </span>
+            <span
+              className="rounded-full bg-black/[0.05] px-2.5 py-0.5 font-mono text-[11px] font-bold text-ink-2 dark:bg-white/[0.08]"
+              data-testid="splash-rounds-chip"
+            >
+              {challengeHero.roundsChip}
+            </span>
+          </div>
         </section>
 
-        {/* 3. Today's 1v1 Top 3 (1v1 human winners ONLY) */}
-        <section
-          className="rounded-2xl border border-line bg-white/90 px-3.5 py-3 shadow-2xs dark:bg-[#1E1D1B]"
-          data-testid="splash-1v1-top3"
+        {/* 3. One stats line */}
+        <p
+          className="px-1 text-center font-mono text-[11px] font-bold text-ink-2"
+          data-testid="splash-stats-line"
         >
-          <h2 className="text-xs font-bold uppercase tracking-wide text-ink-3">
-            Today&apos;s 1v1 Top 3
+          {todayStats.playedCount > 0 && todayStats.bestTimeDisplay && todayStats.bestUsername
+            ? `${todayStats.playedCount} played today · Best ${todayStats.bestTimeDisplay} by u/${todayStats.bestUsername}`
+            : SPLASH_STATS_EMPTY_TEXT}
+        </p>
+
+        {/* 4. TODAY'S TOP 3 (real players only, never bots) */}
+        <section
+          className="rounded-2xl border border-line bg-white/90 px-3.5 py-2.5 shadow-2xs dark:bg-[#1E1D1B]"
+          data-testid="splash-top3"
+        >
+          <h2 className="font-mono text-[10px] font-extrabold uppercase tracking-wider text-ink-3">
+            TODAY&apos;S TOP 3
           </h2>
 
-          {top1v1Rows.length === 0 ? (
+          {topChallengeRows.length === 0 ? (
             <p
-              className="mt-2 text-sm font-medium text-ink-2"
-              data-testid="splash-1v1-empty"
+              className="mt-1.5 text-xs font-semibold text-ink-2 sm:text-sm"
+              data-testid="splash-top3-empty"
             >
-              {SPLASH_1V1_EMPTY_TEXT}
+              {SPLASH_TODAY_EMPTY_TEXT}
             </p>
           ) : (
-            <ol className="mt-2 space-y-1.5" data-testid="splash-1v1-list">
-              {top1v1Rows.map((entry) => (
-                <li
-                  key={`${entry.rank}-${entry.userId}`}
-                  className="flex items-center justify-between gap-2.5 rounded-xl bg-black/[0.03] px-2.5 py-1.5 dark:bg-white/[0.04]"
-                  data-testid={`splash-1v1-row-${entry.rank}`}
-                >
-                  <div className="flex min-w-0 flex-1 items-center gap-2">
-                    <span
-                      className={`w-5 shrink-0 text-xs font-extrabold ${
-                        entry.rank === 1
-                          ? 'text-amber-600 dark:text-amber-300'
-                          : 'text-ink-3'
-                      }`}
-                    >
-                      #{entry.rank}
+            <ol className="mt-1.5 space-y-1.5" data-testid="splash-top3-list">
+              {topChallengeRows.map((entry) => {
+                const medalCls =
+                  entry.rank === 1
+                    ? 'bg-amber-400/20 text-amber-700 dark:text-amber-300'
+                    : entry.rank === 2
+                      ? 'bg-slate-400/20 text-slate-600 dark:text-slate-300'
+                      : 'bg-orange-400/20 text-orange-700 dark:text-orange-300';
+                return (
+                  <li
+                    key={`${entry.rank}-${entry.userId}`}
+                    className="flex items-center justify-between gap-2 rounded-xl bg-black/[0.03] px-2.5 py-1.5 dark:bg-white/[0.04]"
+                    data-testid={`splash-top3-row-${entry.rank}`}
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                      <span
+                        className={`inline-flex h-5 w-6 shrink-0 items-center justify-center rounded-md font-mono text-[11px] font-black ${medalCls}`}
+                      >
+                        #{entry.rank}
+                      </span>
+                      <SplashAvatar
+                        username={entry.username}
+                        snoovatarUrl={entry.snoovatarUrl}
+                      />
+                      <span className="min-w-0 flex-1 truncate text-xs font-bold text-ink sm:text-sm">
+                        u/{entry.username}
+                      </span>
+                    </div>
+                    <span className="shrink-0 font-mono text-xs font-extrabold tabular-nums text-ink sm:text-sm">
+                      {entry.displayValue}
                     </span>
-                    <SplashAvatar
-                      username={entry.username}
-                      snoovatarUrl={entry.snoovatarUrl}
-                    />
-                    <span className="min-w-0 flex-1 truncate text-sm font-semibold text-ink">
-                      u/{entry.username}
-                    </span>
-                  </div>
-                  <span className="shrink-0 text-sm font-bold tabular-nums text-ink">
-                    {entry.displayValue}
-                  </span>
-                </li>
-              ))}
+                  </li>
+                );
+              })}
             </ol>
+          )}
+
+          {viewerBest && (
+            <div
+              className="mt-2 border-t border-line pt-1.5 text-center font-mono text-[11px] font-extrabold text-accent"
+              data-testid="splash-viewer-best"
+            >
+              Your best today: {viewerBest.timeDisplay}
+              {viewerBest.rank !== null ? ` · #${viewerBest.rank}` : ''}
+            </div>
           )}
         </section>
 
-        {/* 4. Buttons: 1v1 Me (big primary purple) + Race Solo (secondary) */}
+        {/* 5. Buttons: Play Today's Challenge (primary) + 1v1 a Friend (secondary) */}
         <section className="flex flex-col gap-2" data-testid="splash-actions">
           {isPastPost && pastShortDate ? (
             <>
@@ -482,7 +582,7 @@ export function Splash() {
                 data-testid="splash-play-today-btn"
               >
                 <PlayIcon className="h-4 w-4" />
-                Play today&apos;s challenge
+                Play Today&apos;s Challenge
               </button>
               <button
                 type="button"
@@ -502,29 +602,31 @@ export function Splash() {
               <button
                 type="button"
                 onClick={(e) => {
-                  setLaunchIntent({
-                    tab: '1v1',
-                    ...(activeInviteCode ? { inviteRoomCode: activeInviteCode } : {}),
-                  });
+                  setLaunchIntent({ tab: 'today', autoStartSolo: true });
                   safeExpandGame(e.nativeEvent);
                 }}
                 className="btn btn-primary btn-lg w-full text-sm font-bold"
-                data-testid="splash-1v1-btn"
+                data-testid="splash-play-challenge-btn"
               >
-                <SwordsIcon className="h-4 w-4" />
-                1v1 Me
+                <PlayIcon className="h-4 w-4" />
+                Play Today&apos;s Challenge
               </button>
               <button
                 type="button"
                 onClick={(e) => {
-                  setLaunchIntent({ tab: 'today', autoStartSolo: true });
+                  setLaunchIntent({
+                    tab: '1v1',
+                    ...(activeInviteCode
+                      ? { inviteRoomCode: activeInviteCode }
+                      : { inviteFriendAutoCreate: true }),
+                  });
                   safeExpandGame(e.nativeEvent);
                 }}
                 className="btn btn-secondary w-full text-sm font-bold"
-                data-testid="splash-solo-btn"
+                data-testid="splash-invite-friend-btn"
               >
-                <PlayIcon className="h-4 w-4" />
-                Race Solo
+                <SwordsIcon className="h-4 w-4" />
+                1v1 a Friend
               </button>
             </>
           )}

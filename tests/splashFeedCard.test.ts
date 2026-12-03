@@ -128,10 +128,10 @@ describe('Splash inline feed card — 1v1-only Top 3 & empty state (v0.0.29)', (
     ]);
   });
 
-  it('removes legacy clutter from splash.tsx and keeps the 4 clean feed sections', () => {
+  it('removes legacy clutter from splash.tsx and renders v0.0.31 Today Challenge First layout', () => {
     const src = readFileSync(resolve(__dirname, '..', 'src', 'client', 'splash.tsx'), 'utf8');
 
-    // Removed elements must not appear in splash.tsx
+    // Removed legacy elements and old buttons must not appear in splash.tsx
     expect(src).not.toContain('LiveGhostPreviewStrip');
     expect(src).not.toContain('Be the first today');
     expect(src).not.toContain('Crown open');
@@ -139,15 +139,18 @@ describe('Splash inline feed card — 1v1-only Top 3 & empty state (v0.0.29)', (
     expect(src).not.toContain('Be one of the first today');
     expect(src).not.toContain('Claim today');
     expect(src).not.toContain('Reset: {resetZoneLabel}');
+    expect(src).not.toContain('framer-motion');
+    expect(src).not.toContain('1v1 Me');
+    expect(src).not.toContain('Race Solo');
 
-    // New 4-section copy must be present
-    expect(src).toContain('Type A to Z faster than your rival.');
-    expect(src).toContain('1v1: race a real Redditor live');
-    expect(src).toContain('Solo: beat the clock');
-    expect(src).toContain("Climb today&apos;s board");
-    expect(src).toContain("Today&apos;s 1v1 Top 3");
-    expect(src).toContain('SPLASH_1V1_EMPTY_TEXT');
-    expect(src).toContain('1v1 Me');
-    expect(src).toContain('Race Solo');
+    // New v0.0.31 sections and CTAs must be present
+    expect(src).toContain("TODAY&apos;S CHALLENGE");
+    expect(src).toContain("TODAY&apos;S TOP 3");
+    expect(src).toContain('SPLASH_TODAY_EMPTY_TEXT');
+    expect(src).toContain('SPLASH_STATS_EMPTY_TEXT');
+    expect(src).toContain("Play Today&apos;s Challenge");
+    expect(src).toContain('1v1 a Friend');
+    expect(src).toContain('splash-letter-tile');
+    expect(src).toContain('splash-bg-letter');
   });
 });
