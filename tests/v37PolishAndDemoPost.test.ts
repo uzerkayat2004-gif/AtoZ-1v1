@@ -164,12 +164,12 @@ describe('v0.0.37 Bug fixes, version alignment, and evergreen demo post', () => 
     submitCustomPostMock.mockClear();
   });
 
-  it('aligns APP_VERSION and package.json version to 0.0.37', () => {
-    expect(APP_VERSION).toBe('0.0.37');
+  it('aligns APP_VERSION and package.json version', () => {
     const pkg = JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8')) as {
       version: string;
     };
-    expect(pkg.version).toBe('0.0.37');
+    expect(APP_VERSION).toBe('0.0.38');
+    expect(pkg.version).toBe(APP_VERSION);
   });
 
   it('shows full Bot Dojo preset names without ellipsis and full usernames on Top 3 & Rankings', () => {
