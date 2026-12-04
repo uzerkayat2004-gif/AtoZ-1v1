@@ -6,14 +6,14 @@
 
 [![Built on Devvit Web](https://img.shields.io/badge/Built%20on-Devvit%20Web%200.15-FF4500?style=flat-square&logo=reddit&logoColor=white)](https://developers.reddit.com/)
 [![Reddit Game of the Day Hackathon 2026](https://img.shields.io/badge/Reddit%20Hackathon-Game%20of%20the%20Day%202026-5B4DFB?style=flat-square)](https://www.reddit.com/r/atoz_1v1_dev/)
-[![Version v0.0.37](https://img.shields.io/badge/Version-v0.0.37-10B981?style=flat-square)](#run-locally)
+[![Version v0.0.38](https://img.shields.io/badge/Version-v0.0.38-10B981?style=flat-square)](#run-locally)
 
 ---
 
 ## Play It
 
+- **Play the Demo Post on Reddit:** **[AtoZ 1v1: Race A to Z. Play today's challenge here](https://www.reddit.com/r/atoz_1v1_dev/comments/1yckxq4/atoz_1v1_race_a_to_z_play_todays_challenge_here/)**
 - **Demo Subreddit:** [r/atoz_1v1_dev](https://www.reddit.com/r/atoz_1v1_dev/)
-- **Demo post (play here):** [AtoZ 1v1: Race A to Z. Play today's challenge here](https://www.reddit.com/r/atoz_1v1_dev/comments/1yckxq4/atoz_1v1_race_a_to_z_play_todays_challenge_here/)
 
 ---
 
@@ -143,7 +143,7 @@ All commits in this repository span **Nov 29, 2026 – Dec 4, 2026**:
 - **Dec 1, 2026 (`9e1f82e` -> `713ebe2`):** 46 canonical rules, rule explainers, 18 Troll pranks, Custom Ghost & Live Challenges hub, join codes, share links, and legacy challenge backfill (`v0.0.15`–`v0.0.20`).
 - **Dec 2, 2026 (`406a10e` -> `1053886`):** Direct challenge posts, Final Boards & navigation fixes, host challenge editing, Beat-the-Host alerts, pre-submission security audit, 30s inter-round Ready breaks, and auto-pinned `00:00 UTC` daily post (`v0.0.21`–`v0.0.28`).
 - **Dec 3, 2026 (`47ac025` -> `af6b901`):** Clean 4-part no-scroll inline feed card + cron resilience (`v0.0.29`), first-tap feature explainers (`v0.0.30`), auto-play today's rule (`v0.0.31`), live best-score leaderboard fix & Bo7 Mixed validation (`v0.0.32`), and compact no-scroll splash sizing (`v0.0.33`–`v0.0.34`).
-- **Dec 4, 2026 (`a947f84` -> `v0.0.37`):** Big `52px` 1v1 / Solo switch above Today's Top 3 (`v0.0.35`), 6-track CC0 background music picker + Battle Mode + ducking (`v0.0.36`), full-name mobile typography fixes, countdown early-key ignore, evergreen demo post menu, updated docs, and refreshed screenshots (`v0.0.37`).
+- **Dec 4, 2026 (`a947f84` -> `v0.0.38`):** Big `52px` 1v1 / Solo switch above Today's Top 3 (`v0.0.35`), 6-track CC0 background music picker + Battle Mode + ducking (`v0.0.36`), full-name mobile typography fixes, countdown early-key ignore, evergreen demo post menu (`v0.0.37`), and final repo/test/logging cleanup (`v0.0.38`).
 
 ---
 

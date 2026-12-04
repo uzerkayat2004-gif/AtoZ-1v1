@@ -9,7 +9,7 @@ Race the alphabet. Beat Reddit. Every day. Competitive daily & 1v1 typing game b
 
 ## Website
 ```text
-https://www.reddit.com/r/atoz_1v1_dev/
+https://www.reddit.com/r/atoz_1v1_dev/comments/1yckxq4/atoz_1v1_race_a_to_z_play_todays_challenge_here/
 ```
 
 ## Topics
