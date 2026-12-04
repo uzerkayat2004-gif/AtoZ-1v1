@@ -389,7 +389,7 @@ export function HomeView({
                   </span>
                 </div>
 
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
                   {placed ? (
                     <TierBadge
                       tier={tierInfo.tier.name}
@@ -402,6 +402,7 @@ export function HomeView({
                     </span>
                   )}
 
+                  <span className="sr-only"> · </span>
                   <span className="shrink-0 whitespace-nowrap font-mono text-xs font-extrabold text-accent">
                     {profile.rating} Elo
                   </span>
@@ -675,7 +676,7 @@ export function HomeView({
                                     #1
                                   </span>
                                   {!first.isBot && <CountryFlag code={first.countryCode} size="inline" />}
-                                  <span className="min-w-0 flex-1 truncate text-xs font-extrabold text-ink">
+                                  <span className="min-w-0 flex-1 break-words text-[11px] font-extrabold leading-tight text-ink sm:text-xs">
                                     {first.isBot ? first.username : `u/${first.username}`}
                                   </span>
                                   {first.isBot && (
@@ -712,7 +713,7 @@ export function HomeView({
                                         size="xs"
                                       />
                                       {!row.isBot && <CountryFlag code={row.countryCode} size="inline" />}
-                                      <span className="min-w-0 flex-1 truncate text-[11px] font-bold text-ink">
+                                      <span className="min-w-0 flex-1 break-words text-[11px] font-bold leading-tight text-ink">
                                         {row.isBot ? row.username : `u/${row.username}`}
                                       </span>
                                       {row.isBot && (
@@ -1048,7 +1049,7 @@ export function HomeView({
 
                       return (
                         <div
-                          className="grid grid-cols-1 gap-2 sm:grid-cols-3"
+                          className="grid grid-cols-1 gap-2 md:grid-cols-3"
                           data-testid="home-more-boards"
                         >
                           {moreBoards.map((board) => (
@@ -1057,10 +1058,11 @@ export function HomeView({
                               className="subtile flex flex-col justify-between gap-2 rounded-2xl p-3"
                               data-testid={`home-more-board-${board.id}`}
                             >
-                              <div className="flex items-center justify-between gap-1">
+                              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
                                 <span className="font-mono text-[11px] font-extrabold uppercase tracking-wider text-accent">
                                   {board.title} Top 3
                                 </span>
+                                <span className="sr-only"> · </span>
                                 <span className="font-mono text-[10px] font-bold text-ink-3">
                                   You: {board.youText}
                                 </span>
@@ -1072,9 +1074,9 @@ export function HomeView({
                                   {board.rows.map((row, idx) => (
                                     <div
                                       key={`${board.id}-${idx}`}
-                                      className="flex items-center justify-between gap-2 text-xs"
+                                      className="flex items-start justify-between gap-2 text-xs"
                                     >
-                                      <span className="min-w-0 truncate font-bold text-ink">
+                                      <span className="min-w-0 flex-1 break-words text-[11px] font-bold leading-tight text-ink sm:text-xs">
                                         #{idx + 1}{' '}
                                         {row.isBot ? `${row.username} [BOT]` : `u/${row.username}`}
                                       </span>
@@ -1402,7 +1404,7 @@ export function HomeView({
                   <div className="mt-3 text-base font-extrabold text-ink">
                     u/{profile?.username ?? 'Guest'}
                   </div>
-                  <div className="mt-1.5 flex items-center gap-2">
+                  <div className="mt-1.5 flex flex-wrap items-center justify-center gap-x-2 gap-y-1">
                     {placed ? (
                       <TierBadge
                         tier={tierInfo.tier.name}
@@ -1414,7 +1416,8 @@ export function HomeView({
                         {formatPlacementLabel(rankedPlayed)}
                       </span>
                     )}
-                    <span className="font-mono text-xs font-extrabold text-accent">{elo}</span>
+                    <span className="text-ink-3" aria-hidden="true">·</span>
+                    <span className="font-mono text-xs font-extrabold text-accent">{elo} Elo</span>
                   </div>
                 </div>
 
@@ -1731,22 +1734,28 @@ export function HomeView({
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" data-testid="bot-dojo-presets">
                       {BOT_PRESETS.map((bot) => (
                         <button
                           key={bot.id}
                           type="button"
                           onClick={() => onStartBotDojo(bot, dojoSeq, dojoFmt)}
+                          data-testid={`bot-dojo-preset-${bot.id}`}
                           className="subtile flex cursor-pointer items-center justify-between gap-2 rounded-xl px-3 py-2 text-left transition hover:border-accent"
                         >
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5">
-                              <span className="truncate text-sm font-extrabold text-ink">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+                              <span
+                                className="text-[13px] font-extrabold leading-tight text-ink whitespace-normal break-words sm:text-sm"
+                                data-testid={`bot-dojo-name-${bot.id}`}
+                              >
                                 {bot.name}
                               </span>
                               <TierBadge tier={bot.tier} size="xs" />
                             </div>
-                            <div className="truncate text-[11px] text-ink-2">{bot.tagline}</div>
+                            <div className="mt-0.5 text-[11px] leading-snug text-ink-2 whitespace-normal break-words">
+                              {bot.tagline}
+                            </div>
                           </div>
                           <ArrowRight className="h-4 w-4 shrink-0 text-accent" />
                         </button>

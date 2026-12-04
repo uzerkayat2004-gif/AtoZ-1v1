@@ -2201,6 +2201,9 @@ export class SoundEngine {
           this.voiceDuckActive = false;
           this.setVoicePlaying(false);
           this.syncGains();
+          if (!opts?.suppressCaption) {
+            this.clearActiveCaption();
+          }
         }
         resolve();
       };

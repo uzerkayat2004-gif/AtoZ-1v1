@@ -120,7 +120,7 @@ export function AvatarBadge({
   return (
     <span className="inline-flex min-w-0 items-center gap-1.5">
       <AvatarCircle username={username} snoovatarUrl={snoovatarUrl} isBot={isBot} size={size} />
-      <span className="truncate font-semibold text-ink">
+      <span className="break-words text-xs font-semibold leading-tight text-ink sm:text-sm">
         {showPrefix && !isBot ? `u/${username}` : username}
       </span>
       {isBot && (

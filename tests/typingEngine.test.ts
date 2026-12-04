@@ -27,8 +27,11 @@ describe('Sequence generation & typing engine', () => {
     expect(processTypingKey(readyState, 'a', 100)).toEqual({ type: 'ignored' });
 
     const countdownState = createTypingState(ALPHABET, 'countdown');
-    expect(processTypingKey(countdownState, 'a', 500)).toEqual({ type: 'ignored' });
+    for (let i = 0; i < 12; i++) {
+      expect(processTypingKey(countdownState, ALPHABET[i]!, 500 + i * 25)).toEqual({ type: 'ignored' });
+    }
     expect(countdownState.mistakes).toBe(0);
+    expect(computeAccuracy(countdownState.cursor, countdownState.mistakes)).toBe(100);
 
     const started = beginRace(countdownState, 1000);
     const unlocked = processTypingKey(started, 'a', 1050);

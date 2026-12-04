@@ -432,6 +432,8 @@ function ArenaRoundRunner({
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [waitingOpponentBanner, setWaitingOpponentBanner] = useState<string | null>(null);
+  const [tooEarlyFlash, setTooEarlyFlash] = useState(false);
+  const tooEarlyTimerRef = useRef<number | null>(null);
 
   // Daily Troll ("The Gremlin") visual/input prank state
   const [fakeGoLabel, setFakeGoLabel] = useState<string | null>(null);
@@ -808,6 +810,10 @@ function ArenaRoundRunner({
       if (roundOverlayTimerRef.current !== null) {
         window.clearTimeout(roundOverlayTimerRef.current);
         roundOverlayTimerRef.current = null;
+      }
+      if (tooEarlyTimerRef.current !== null) {
+        window.clearTimeout(tooEarlyTimerRef.current);
+        tooEarlyTimerRef.current = null;
       }
     };
   }, []);
@@ -2365,6 +2371,16 @@ function ArenaRoundRunner({
         typoTaxMs > 0 ? { mistakeStunMs: 0 } : undefined
       );
       if (outcome.type === 'ignored' || outcome.type === 'stunned-locked') {
+        if (current.phase === 'countdown' && cleaned !== null) {
+          setTooEarlyFlash(true);
+          if (tooEarlyTimerRef.current !== null) {
+            window.clearTimeout(tooEarlyTimerRef.current);
+          }
+          tooEarlyTimerRef.current = window.setTimeout(() => {
+            tooEarlyTimerRef.current = null;
+            setTooEarlyFlash(false);
+          }, 800);
+        }
         return;
       }
 
@@ -2956,6 +2972,17 @@ function ArenaRoundRunner({
       : session.kind === 'cup-match' || session.kind === 'bot-dojo'
         ? true
         : false;
+  const keyboardModeBadge = useMemo<string | null>(() => {
+    if (session.kind === 'solo') {
+      return session.race.mode === 'sprint' ? 'SPRINT' : 'SOLO';
+    }
+    if (session.kind === 'twist') return 'TWIST';
+    if (session.kind === 'troll') return 'TROLL';
+    if (session.kind === 'cup-match') return 'CUP';
+    if (session.kind === 'bot-dojo') return 'DOJO';
+    return '1v1';
+  }, [session]);
+
   const isReadyCheck = isLiveReadyCheck;
 
   type RoundBreakData = Omit<
@@ -3350,7 +3377,7 @@ function ArenaRoundRunner({
                   snoovatarUrl={ghost.snoovatarUrl}
                   size="xs"
                 />
-                <span className="max-w-[90px] truncate font-mono text-[11px] font-bold text-ink-2">
+                <span className="max-w-[130px] break-words font-mono text-[11px] font-bold leading-tight text-ink-2">
                   {label}
                 </span>
                 <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-black/8 dark:bg-white/10">
@@ -3733,24 +3760,24 @@ function ArenaRoundRunner({
               <span className="font-mono text-accent">{readyLeftSec}s left</span>
             </div>
             <div className="grid grid-cols-2 gap-2">
-              <div className="subtile flex items-center justify-between rounded-xl px-3 py-2">
-                <span className="truncate text-xs font-bold text-ink">
+              <div className="subtile flex items-center justify-between gap-2 rounded-xl px-3 py-2">
+                <span className="min-w-0 break-words text-xs font-bold leading-tight text-ink">
                   {selfPlayer?.username ?? 'You'}
                 </span>
                 <span
-                  className={`font-mono text-xs font-extrabold ${
+                  className={`shrink-0 font-mono text-xs font-extrabold ${
                     selfReady ? 'text-win' : 'text-ink-3'
                   }`}
                 >
                   {selfReady ? 'Ready ✔' : 'Waiting...'}
                 </span>
               </div>
-              <div className="subtile flex items-center justify-between rounded-xl px-3 py-2">
-                <span className="truncate text-xs font-bold text-ink">
+              <div className="subtile flex items-center justify-between gap-2 rounded-xl px-3 py-2">
+                <span className="min-w-0 break-words text-xs font-bold leading-tight text-ink">
                   {oppPlayer?.username ?? 'Opponent'}
                 </span>
                 <span
-                  className={`font-mono text-xs font-extrabold ${
+                  className={`shrink-0 font-mono text-xs font-extrabold ${
                     oppReady ? 'text-win' : 'text-ink-3'
                   }`}
                 >
@@ -3965,6 +3992,15 @@ function ArenaRoundRunner({
           </div>
         )}
 
+        {tooEarlyFlash && typingState.phase === 'countdown' && (
+          <div
+            data-testid="countdown-too-early-flash"
+            className="animate-pulse rounded-xl border border-amber-400/50 bg-amber-500/15 px-3 py-1.5 text-center font-mono text-xs font-extrabold text-amber-600 dark:text-amber-300"
+          >
+            Too early! Wait for GO! (keys before GO! do not count)
+          </div>
+        )}
+
         {(shiftHintBanner || stealBanner || waitingOpponentBanner || dojoBanner || cupBanner || trollBanner) && (
           <div className="rounded-xl bg-accent/15 px-3 py-2 text-center text-xs font-bold text-accent">
             {shiftHintBanner ?? stealBanner ?? trollBanner ?? waitingOpponentBanner ?? dojoBanner ?? cupBanner}
@@ -4055,6 +4091,7 @@ function ArenaRoundRunner({
                 ? trollShuffledRows
                 : trollKeySwappedRows
             }
+            modeBadge={keyboardModeBadge}
             onLetterPress={(l) => handleLetterInput(l)}
           />
         </div>

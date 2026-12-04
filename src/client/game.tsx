@@ -1705,14 +1705,17 @@ export function App() {
         <AmbientAlphabetBg theme={theme} hidden={!settings.showAmbientBg} dimmed />
       )}
 
-      {/* Voice / Explainer / Roast / Hype Caption Speech Bubble (with Skip when skippable) */}
+      {/* Voice / Explainer / Roast / Hype Caption Banner (in-flow so it never covers cards or buttons) */}
       {voiceCaption && settings.captionsEnabled && (
         <div
-          className={`pointer-events-none fixed left-1/2 z-50 w-full max-w-md -translate-x-1/2 px-3 ${
-            screen.kind === 'arena' ? 'bottom-56 sm:bottom-auto sm:top-3' : 'top-3'
-          }`}
+          className={
+            screen.kind === 'arena'
+              ? 'pointer-events-none fixed bottom-2 left-1/2 z-50 w-full max-w-md -translate-x-1/2 px-3 sm:bottom-4'
+              : 'sticky top-0 z-40 mx-auto w-full max-w-4xl px-3 pt-2'
+          }
+          data-testid="voice-caption-banner"
         >
-          <div className="pointer-events-auto flex items-center gap-2 rounded-2xl border border-accent/35 bg-[var(--color-surface)]/95 px-3.5 py-2 text-xs font-bold text-ink shadow-xl backdrop-blur-md">
+          <div className="pointer-events-auto flex items-center gap-2 rounded-2xl border border-accent/40 bg-[var(--color-surface)]/98 px-3.5 py-2 text-xs font-bold text-ink shadow-md backdrop-blur-md">
             <MessageSquareQuote className="h-4 w-4 shrink-0 text-accent" />
             <div className="min-w-0 flex-1 leading-snug">
               {voiceCaption.characterName && (

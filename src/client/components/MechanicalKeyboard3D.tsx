@@ -25,6 +25,7 @@ type MechanicalKeyboard3DProps = {
   shiftActive?: boolean | undefined;
   onToggleShift?: (() => void) | undefined;
   spaceLabel?: string | undefined;
+  modeBadge?: string | null | undefined;
   onLetterPress?: ((letter: string) => void) | undefined;
   onReset?: (() => void) | undefined;
   onSpaceClick?: (() => void) | undefined;
@@ -51,6 +52,7 @@ export function MechanicalKeyboard3D({
   shiftActive = false,
   onToggleShift,
   spaceLabel = 'A → Z  CUSTOM MECHANICAL',
+  modeBadge,
   onLetterPress,
   onReset,
   onSpaceClick,
@@ -325,10 +327,22 @@ export function MechanicalKeyboard3D({
             <div className="mech-cap-mod flex h-11 w-12 shrink-0 select-none items-center justify-center font-mono text-[10px] font-bold">
               FN
             </div>
-            <div className="mech-cap-mod flex h-11 w-14 shrink-0 select-none items-center justify-center gap-1 font-mono text-[10px] font-bold">
-              <span className="h-2 w-2 rounded-full bg-emerald-400" />
-              1v1
-            </div>
+            {modeBadge ? (
+              <div
+                data-testid="keyboard-mode-badge"
+                className="mech-cap-mod flex h-11 min-w-14 shrink-0 select-none items-center justify-center gap-1 px-2 font-mono text-[10px] font-bold"
+              >
+                <span className="h-2 w-2 rounded-full bg-emerald-400" />
+                {modeBadge}
+              </div>
+            ) : (
+              <div
+                data-testid="keyboard-mode-badge"
+                className="mech-cap-mod flex h-11 w-14 shrink-0 select-none items-center justify-center font-mono text-[10px] font-bold text-ink-3"
+              >
+                <span className="h-2 w-2 rounded-full bg-emerald-400/70" />
+              </div>
+            )}
           </div>
         </div>
 

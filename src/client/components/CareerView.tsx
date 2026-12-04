@@ -419,12 +419,13 @@ export function CareerView({
 
         <div className="space-y-1.5">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="font-mono text-base font-extrabold text-ink">
                 {profile.rating} Elo
               </span>
+              <span className="text-ink-3" aria-hidden="true">·</span>
               <span
-                className={`rounded-full px-2 py-0.5 font-mono text-[11px] font-extrabold ${
+                className={`rounded-full border border-line px-2 py-0.5 font-mono text-[11px] font-extrabold ${
                   eloDeltaToday > 0
                     ? 'bg-win/15 text-win'
                     : eloDeltaToday < 0

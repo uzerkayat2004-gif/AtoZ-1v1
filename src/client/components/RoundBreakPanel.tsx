@@ -103,8 +103,8 @@ export function RoundBreakPanel({
         data-testid="round-break-result"
       >
         <div className="subtile rounded-xl px-2.5 py-1.5 sm:px-3 sm:py-2">
-          <div className="flex items-center justify-between gap-1 text-[11px] font-bold text-ink-2">
-            <span className="truncate">{selfName}</span>
+          <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-ink-2">
+            <span className="min-w-0 break-words leading-tight">{selfName}</span>
             <span
               className={`shrink-0 font-mono text-[10px] font-extrabold ${
                 selfReady ? 'text-win' : 'text-ink-3'
@@ -119,8 +119,8 @@ export function RoundBreakPanel({
         </div>
 
         <div className="subtile rounded-xl px-2.5 py-1.5 sm:px-3 sm:py-2">
-          <div className="flex items-center justify-between gap-1 text-[11px] font-bold text-ink-2">
-            <span className="truncate">{oppName}</span>
+          <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-ink-2">
+            <span className="min-w-0 break-words leading-tight">{oppName}</span>
             <span
               className={`shrink-0 font-mono text-[10px] font-extrabold ${
                 oppReady ? 'text-win' : 'text-ink-3'
