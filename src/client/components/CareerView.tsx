@@ -42,6 +42,7 @@ type CareerViewProps = {
   theme: ThemeMode;
   onOpenCountryPicker: () => void;
   onOpenMyChallenges?: (() => void) | undefined;
+  onExplain?: (() => void) | undefined;
 };
 
 function EloHistorySvgChart({
@@ -185,6 +186,7 @@ export function CareerView({
   theme,
   onOpenCountryPicker,
   onOpenMyChallenges,
+  onExplain,
 }: CareerViewProps) {
   const [copiedMsg, setCopiedMsg] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
@@ -391,24 +393,39 @@ export function CareerView({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onOpenCountryPicker}
-            className="btn btn-secondary btn-sm"
-          >
-            <Flag className="h-3.5 w-3.5" />
-            Change flag
-          </button>
+          <div className="flex items-center gap-2">
+            {onExplain && (
+              <button
+                type="button"
+                onClick={onExplain}
+                className="subtile inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-xs font-extrabold text-ink-2 transition hover:border-accent hover:text-accent"
+                aria-label="What is Career?"
+                title="What is Career?"
+                data-testid="career-view-help-btn"
+              >
+                ?
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onOpenCountryPicker}
+              className="btn btn-secondary btn-sm"
+            >
+              <Flag className="h-3.5 w-3.5" />
+              Change flag
+            </button>
+          </div>
         </div>
 
         <div className="space-y-1.5">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="font-mono text-base font-extrabold text-ink">
                 {profile.rating} Elo
               </span>
+              <span className="text-ink-3" aria-hidden="true">·</span>
               <span
-                className={`rounded-full px-2 py-0.5 font-mono text-[11px] font-extrabold ${
+                className={`rounded-full border border-line px-2 py-0.5 font-mono text-[11px] font-extrabold ${
                   eloDeltaToday > 0
                     ? 'bg-win/15 text-win'
                     : eloDeltaToday < 0

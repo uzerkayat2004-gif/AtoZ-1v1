@@ -9,6 +9,7 @@ import {
 } from '../../shared/config';
 import { pickBossForDay } from '../../shared/bosses';
 import { CONTINENTS, getCountryByCode, isValidCountryCode } from '../../shared/countries';
+import { isValidMusicTrackId, type MusicTrackId } from '../../shared/musicTracks';
 import { computeInactivityDecay } from '../../shared/elo';
 import {
   buildBotGhostOffsets,
@@ -40,6 +41,7 @@ import {
   getYesterdayDayKey,
 } from '../../shared/calendar';
 import type { LockedDailySchedule } from '../../shared/rules';
+import { FEATURE_EXPLAINER_IDS } from '../../shared/featureExplainers';
 import { getDailyAnnouncerForDay } from '../../shared/voices';
 import type {
   BoardTabId,
@@ -144,6 +146,8 @@ export const REDIS_KEYS = {
   voiceWelcomeSeen: (userId: string) => `voice:welcome:${userId}`,
   voiceExplainerSeen: (dayKey: string, userId: string, ruleId: string) =>
     `voice:explainer:${dayKey}:${userId}:${ruleId}`,
+  voiceFeatureExplainerSeen: (userId: string, featureId: string) =>
+    `voice:feature-explainer:${userId}:${featureId}`,
   rateLimitBucket: (scope: string, subject: string, bucket: number) =>
     `ratelimit:${scope}:${subject}:${bucket}`,
   suggestDailyCount: (dayKey: string, userId: string) => `suggest:daily:${dayKey}:${userId}`,
@@ -152,6 +156,9 @@ export const REDIS_KEYS = {
     `custom:livereqcd:${challengeId}:${userId}`,
   cupSession: (dayKey: string, matchId: string, userId: string) =>
     `cup:session:${dayKey}:${matchId}:${userId}`,
+  activeCupSession: (userId: string) => `cup:active:${userId}`,
+  dojoSession: (userId: string) => `dojo:session:${userId}`,
+  appPinnedDailyPosts: 'daily:app_pinned_posts',
 };
 
 /**
@@ -453,6 +460,16 @@ export async function getProfile(
     bossBadges,
     showRankFlair: raw['showRankFlair'] !== '0',
     challengeLeadAlerts: raw['challengeLeadAlerts'] !== '0',
+    ...(isValidMusicTrackId(raw['musicTrackId']) ? { musicTrackId: raw['musicTrackId'] } : {}),
+    ...(raw['musicVolume'] !== undefined && Number.isFinite(Number(raw['musicVolume']))
+      ? { musicVolume: Math.max(0, Math.min(1, Number(raw['musicVolume']))) }
+      : {}),
+    ...(raw['musicEnabled'] === '0' || raw['musicEnabled'] === '1'
+      ? { musicEnabled: raw['musicEnabled'] === '1' }
+      : {}),
+    ...(raw['battleMusicInMatches'] === '0' || raw['battleMusicInMatches'] === '1'
+      ? { battleMusicInMatches: raw['battleMusicInMatches'] === '1' }
+      : {}),
     cupChampUntil: parseIntOrDefault(raw['cupChampUntil'], 0),
     letterStats: parseLetterStats(raw['letterStats']),
     createdAt: parseIntOrDefault(raw['createdAt'], Date.now()),
@@ -1075,32 +1092,99 @@ export async function recordSoloDailyBoardEntry(params: {
   timeMs: number;
   unverified: boolean;
   nowMs?: number | undefined;
-}): Promise<{ rank: number | null; totalPlayers: number; recorded: boolean }> {
+}): Promise<{
+  rank: number | null;
+  totalPlayers: number;
+  recorded: boolean;
+  improved: boolean;
+  isFirstFinish: boolean;
+  bestTimeMs: number;
+}> {
   const doneKey = REDIS_KEYS.soloDone(params.dayKey, params.userId);
   const boardKey = REDIS_KEYS.lbSolo(params.dayKey);
+  const nowMs = params.nowMs ?? Date.now();
+  const roundedTimeMs = Math.max(1, Math.round(params.timeMs));
 
-  // Atomic first-finish lock so concurrent tabs/requests can never overwrite the official first finish
+  const [existingScore, existingDoneRaw] = await Promise.all([
+    redis.zScore(boardKey, params.userId),
+    redis.get(doneKey),
+  ]);
+
+  let existingBestMs: number | null =
+    typeof existingScore === 'number' && Number.isFinite(existingScore) && existingScore > 0
+      ? Math.floor(existingScore)
+      : null;
+
+  if (existingBestMs === null && existingDoneRaw) {
+    try {
+      const parsed = JSON.parse(existingDoneRaw) as {
+        officialTimeMs?: number;
+        unverified?: boolean;
+      };
+      if (
+        !parsed.unverified &&
+        typeof parsed.officialTimeMs === 'number' &&
+        Number.isFinite(parsed.officialTimeMs) &&
+        parsed.officialTimeMs > 0
+      ) {
+        existingBestMs = Math.round(parsed.officialTimeMs);
+      }
+    } catch {
+      // ignore malformed prior JSON
+    }
+  }
+
+  // Atomic first-finish lock so daily streak / flair rewards trigger strictly once per day
   const wonFirstLock = await tryAcquireAtomicLock(
     `${doneKey}:lock`,
     BOARD_CONFIG.dailyKeyTtlSec
   );
+
+  let recorded = false;
+  let improved = false;
+  let bestTimeMs = existingBestMs ?? roundedTimeMs;
+
   if (wonFirstLock) {
+    recorded = true;
+    improved = true;
+    bestTimeMs = roundedTimeMs;
     await redis.set(
       doneKey,
       JSON.stringify({
-        officialTimeMs: params.timeMs,
+        officialTimeMs: roundedTimeMs,
         passed: true,
         unverified: params.unverified,
-        createdAt: params.nowMs ?? Date.now(),
+        createdAt: nowMs,
       }),
-      { expiration: new Date(Date.now() + BOARD_CONFIG.dailyKeyTtlSec * 1000) }
+      { expiration: new Date(nowMs + BOARD_CONFIG.dailyKeyTtlSec * 1000) }
     );
 
     if (!params.unverified) {
-      const score = buildTieBreakScore(params.timeMs, params.nowMs);
+      const score = buildTieBreakScore(roundedTimeMs, nowMs);
       await redis.zAdd(boardKey, { member: params.userId, score });
       await redis.expire(boardKey, BOARD_CONFIG.dailyKeyTtlSec);
     }
+  } else if (!params.unverified && (existingBestMs === null || roundedTimeMs < existingBestMs)) {
+    // v0.0.32: Strictly faster verified retries replace the player's official daily time & rank;
+    // slower or tied runs NEVER overwrite a better time!
+    recorded = true;
+    improved = true;
+    bestTimeMs = roundedTimeMs;
+    const score = buildTieBreakScore(roundedTimeMs, nowMs);
+    await Promise.all([
+      redis.zAdd(boardKey, { member: params.userId, score }),
+      redis.expire(boardKey, BOARD_CONFIG.dailyKeyTtlSec),
+      redis.set(
+        doneKey,
+        JSON.stringify({
+          officialTimeMs: roundedTimeMs,
+          passed: true,
+          unverified: false,
+          createdAt: nowMs,
+        }),
+        { expiration: new Date(nowMs + BOARD_CONFIG.dailyKeyTtlSec * 1000) }
+      ),
+    ]);
   }
 
   const [rankZero, total] = await Promise.all([
@@ -1111,7 +1195,10 @@ export async function recordSoloDailyBoardEntry(params: {
   return {
     rank: rankZero !== undefined ? rankZero + 1 : null,
     totalPlayers: total,
-    recorded: wonFirstLock,
+    recorded,
+    improved,
+    isFirstFinish: wonFirstLock,
+    bestTimeMs,
   };
 }
 
@@ -1614,6 +1701,10 @@ export async function updatePlayerPreferences(params: {
   userId: string;
   showRankFlair?: boolean | undefined;
   challengeLeadAlerts?: boolean | undefined;
+  musicTrackId?: MusicTrackId | undefined;
+  musicVolume?: number | undefined;
+  musicEnabled?: boolean | undefined;
+  battleMusicInMatches?: boolean | undefined;
 }): Promise<PlayerProfile | null> {
   const fields: Record<string, string> = {};
   if (typeof params.showRankFlair === 'boolean') {
@@ -1621,6 +1712,18 @@ export async function updatePlayerPreferences(params: {
   }
   if (typeof params.challengeLeadAlerts === 'boolean') {
     fields['challengeLeadAlerts'] = params.challengeLeadAlerts ? '1' : '0';
+  }
+  if (isValidMusicTrackId(params.musicTrackId)) {
+    fields['musicTrackId'] = params.musicTrackId;
+  }
+  if (typeof params.musicVolume === 'number' && Number.isFinite(params.musicVolume)) {
+    fields['musicVolume'] = String(Math.max(0, Math.min(1, Number(params.musicVolume.toFixed(2)))));
+  }
+  if (typeof params.musicEnabled === 'boolean') {
+    fields['musicEnabled'] = params.musicEnabled ? '1' : '0';
+  }
+  if (typeof params.battleMusicInMatches === 'boolean') {
+    fields['battleMusicInMatches'] = params.battleMusicInMatches ? '1' : '0';
   }
   if (Object.keys(fields).length > 0) {
     await redis.hSet(REDIS_KEYS.profile(params.userId), fields);
@@ -2700,23 +2803,38 @@ export async function getVoiceSessionState(
   if (!userId) {
     const seenExplainersToday: Record<string, boolean> = {};
     for (const rid of uniqueRuleIds) seenExplainersToday[rid] = false;
+    const seenFeatureExplainers: Record<string, boolean> = {};
+    for (const fid of FEATURE_EXPLAINER_IDS) seenFeatureExplainers[fid] = false;
     return {
       announcerId,
       announcerName: announcer.name,
       announcerArchetype: announcer.archetype,
       welcomeSeen: false,
       seenExplainersToday,
+      seenFeatureExplainers,
     };
   }
 
-  const [welcomeRaw, ...seenRaws] = await Promise.all([
+  const [welcomeRaw, seenRaws, featureRaws] = await Promise.all([
     redis.get(REDIS_KEYS.voiceWelcomeSeen(userId)),
-    ...uniqueRuleIds.map((rid) => redis.get(REDIS_KEYS.voiceExplainerSeen(dayKey, userId, rid))),
+    Promise.all(
+      uniqueRuleIds.map((rid) => redis.get(REDIS_KEYS.voiceExplainerSeen(dayKey, userId, rid)))
+    ),
+    Promise.all(
+      FEATURE_EXPLAINER_IDS.map((fid) =>
+        redis.get(REDIS_KEYS.voiceFeatureExplainerSeen(userId, fid))
+      )
+    ),
   ]);
 
   const seenExplainersToday: Record<string, boolean> = {};
   uniqueRuleIds.forEach((rid, idx) => {
     seenExplainersToday[rid] = Boolean(seenRaws[idx]);
+  });
+
+  const seenFeatureExplainers: Record<string, boolean> = {};
+  FEATURE_EXPLAINER_IDS.forEach((fid, idx) => {
+    seenFeatureExplainers[fid] = Boolean(featureRaws[idx]);
   });
 
   return {
@@ -2725,6 +2843,7 @@ export async function getVoiceSessionState(
     announcerArchetype: announcer.archetype,
     welcomeSeen: Boolean(welcomeRaw),
     seenExplainersToday,
+    seenFeatureExplainers,
   };
 }
 
@@ -2740,4 +2859,11 @@ export async function markVoiceExplainerSeen(
   await redis.set(REDIS_KEYS.voiceExplainerSeen(dayKey, userId, ruleId), '1', {
     expiration: new Date(Date.now() + BOARD_CONFIG.dailyKeyTtlSec * 1000),
   });
+}
+
+export async function markVoiceFeatureExplainerSeen(
+  userId: string,
+  featureId: string
+): Promise<void> {
+  await redis.set(REDIS_KEYS.voiceFeatureExplainerSeen(userId, featureId), '1');
 }

@@ -28,6 +28,7 @@ type KeyRibbonProps = {
   shiftActive?: boolean | undefined;
   onToggleShift?: (() => void) | undefined;
   customRows?: string[][] | undefined;
+  modeBadge?: string | null | undefined;
   onLetterPress?: ((letter: string) => void) | undefined;
 };
 
@@ -62,6 +63,7 @@ function PhoneQwertyKeyboard({
   hideActiveHighlight?: boolean | undefined;
   showKeyGuide?: boolean | undefined;
   customRows?: string[][] | undefined;
+  modeBadge?: string | null | undefined;
   onLetterPress?: ((letter: string) => void) | undefined;
 }) {
   const rows = customRows ?? getQwertyRowsForDisplay(mirrored);
@@ -170,6 +172,7 @@ export function KeyRibbon({
   shiftActive = false,
   onToggleShift,
   customRows,
+  modeBadge,
   onLetterPress,
 }: KeyRibbonProps) {
   const slice = getRunSliceInfo(sequence, cursor);
@@ -277,6 +280,7 @@ export function KeyRibbon({
           shiftActive={shiftActive}
           onToggleShift={requireShift ? onToggleShift : undefined}
           spaceLabel={spaceLabel}
+          modeBadge={modeBadge}
           onLetterPress={onLetterPress}
         />
       </div>

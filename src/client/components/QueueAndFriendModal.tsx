@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { connectRealtime, showToast } from '@devvit/web/client';
 import { buildFriendRoomSharePayload } from '../../shared/shareLinks';
 import { ArrowLeft, Check, Copy, Home, Link2, Loader2, Play, Swords, Users, X } from 'lucide-react';
@@ -260,6 +260,7 @@ type FriendDuelModalProps = {
   open: boolean;
   userId: string;
   initialJoinCode?: string | undefined;
+  autoCreate?: boolean | undefined;
   todayPostUrl?: string | null | undefined;
   subredditName?: string | null | undefined;
   onMatched: (match: MatchState) => void;
@@ -271,6 +272,7 @@ type FriendDuelModalProps = {
 function FriendDuelDialogBody({
   userId,
   initialJoinCode,
+  autoCreate = false,
   todayPostUrl,
   subredditName,
   onMatched,
@@ -280,6 +282,7 @@ function FriendDuelDialogBody({
 }: {
   userId: string;
   initialJoinCode?: string | undefined;
+  autoCreate?: boolean | undefined;
   todayPostUrl?: string | null | undefined;
   subredditName?: string | null | undefined;
   onMatched: (match: MatchState) => void;
@@ -298,6 +301,28 @@ function FriendDuelDialogBody({
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const autoCreateFiredRef = useRef(false);
+
+  useEffect(() => {
+    if (!autoCreate || initialJoinCode || autoCreateFiredRef.current) return;
+    autoCreateFiredRef.current = true;
+    setBusy(true);
+    setError(null);
+    const tauntCheck = sanitizeFriendTauntConfig({
+      introId: FRIEND_INTRO_TAUNTS[0]?.id ?? null,
+      winId: FRIEND_WIN_TAUNTS[0]?.id ?? null,
+      customNote: null,
+    });
+    void apiClient
+      .createRoom({
+        sequenceMode: 'classic',
+        seriesFormat: 3,
+        ...(tauntCheck.ok && tauntCheck.value ? { taunts: tauntCheck.value } : {}),
+      })
+      .then((created) => setRoom(created))
+      .catch((err) => setError(err instanceof Error ? err.message : 'Failed to create room'))
+      .finally(() => setBusy(false));
+  }, [autoCreate, initialJoinCode]);
 
   useEffect(() => {
     if (!room) return;
@@ -638,6 +663,7 @@ export function FriendDuelModal({
   open,
   userId,
   initialJoinCode,
+  autoCreate,
   todayPostUrl,
   subredditName,
   onMatched,
@@ -648,9 +674,10 @@ export function FriendDuelModal({
   if (!open) return null;
   return (
     <FriendDuelDialogBody
-      key={initialJoinCode ?? 'friend-dialog'}
+      key={`${initialJoinCode ?? 'friend-dialog'}:${autoCreate ? 'auto' : 'manual'}`}
       userId={userId}
       initialJoinCode={initialJoinCode}
+      autoCreate={autoCreate}
       todayPostUrl={todayPostUrl}
       subredditName={subredditName}
       onMatched={onMatched}

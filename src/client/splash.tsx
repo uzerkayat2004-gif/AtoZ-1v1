@@ -1,63 +1,58 @@
 import './index.css';
 
-import { StrictMode, useEffect, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import { lazy, StrictMode, Suspense, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  canRunAsUser,
   context,
   getShareData,
   navigateTo,
   navigateToPost,
   requestExpandedMode,
-  showToast,
 } from '@devvit/web/client';
 import { isT3 } from '@devvit/shared-types/tid.js';
-import {
-  Check,
-  Clock,
-  Copy,
-  Crown,
-  Flame,
-  Ghost,
-  Loader2,
-  Lock,
-  Play,
-  Radio,
-  Swords,
-  Trophy,
-  Users,
-} from 'lucide-react';
-import {
-  formatLocalAndUtcTime,
-  formatLocalTimeWithZone,
-  formatUtcResetCountdown,
-  getDailyMetadata,
-  getNextUtcResetMs,
-  getUtcDayKey,
-} from '../shared/calendar';
 import { readCustomChallengeIdFromPostData } from '../shared/challengeRouting';
-import { buildPastDaySplashConfig } from '../shared/navigation';
-import { formatRemainingTimeShort } from '../shared/cup';
 import {
-  buildFeedPreviewGhosts,
-  mergeLeaderboardWithStoredGhosts,
-} from '../shared/ghosts';
+  buildSplashChallengePresentation,
+  selectTodayChallengeStats,
+  selectTodayChallengeTop3,
+  selectViewerBestToday,
+  SPLASH_STATS_EMPTY_TEXT,
+  SPLASH_TODAY_EMPTY_TEXT,
+} from '../shared/splashFeed';
 import {
-  buildCustomChallengeSharePayload,
-  generateChallengeJoinCode,
-  isMobileBrowserOutsideRedditApp,
-  readDevvitClientSignalsFromRuntime,
-} from '../shared/shareLinks';
-import type { InitPayload } from '../shared/types';
-import { AvatarCircle } from './components/AvatarBadge';
-import { CountryFlag } from './components/CountryFlag';
-import { LiveGhostPreviewStrip } from './components/LiveGhostPreviewStrip';
+  formatShortUtcDate,
+  formatUtcResetCountdownShort,
+  getUtcDayKeyNow,
+} from '../shared/timeFormat';
+import type { DevvitClientPlatform, InitPayload } from '../shared/types';
+import type { SplashLaunchIntent } from './components/SplashCustomChallengeCard';
 import { Logo } from './components/Logo';
-import { OpenInRedditAppCard } from './components/OpenInRedditAppCard';
-import { apiClient } from './engine/apiClient';
-import { copyTextToClipboard } from './engine/shareCard';
-import { formatLimitSeconds, formatMs } from './engine/typingEngine';
-import { applyThemeClass } from './hooks/useUiPrefs';
+import { resolveRuntimeSubredditName } from './utils/subreddit';
+import { applyThemeClass } from './utils/theme';
+
+const SplashCustomChallengeCard = lazy(() => import('./components/SplashCustomChallengeCard'));
+const OpenInRedditAppCard = lazy(() =>
+  import('./components/OpenInRedditAppCard').then((m) => ({ default: m.OpenInRedditAppCard }))
+);
+
+async function splashFetchJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, init);
+  const text = await res.text();
+  let parsed: unknown;
+  try {
+    parsed = text ? JSON.parse(text) : null;
+  } catch {
+    parsed = null;
+  }
+  if (!res.ok) {
+    const msg =
+      parsed && typeof parsed === 'object' && 'error' in parsed && typeof parsed.error === 'string'
+        ? parsed.error
+        : `Request failed (${res.status})`;
+    throw new Error(msg);
+  }
+  return parsed as T;
+}
 
 function detectSplashTheme(): void {
   try {
@@ -78,14 +73,20 @@ function detectSplashTheme(): void {
 
 detectSplashTheme();
 
-function resolveContextUsername(): string | null {
-  try {
-    return typeof context?.username === 'string' && context.username.length > 0
-      ? context.username
-      : null;
-  } catch {
-    return null;
+function detectMobileBrowserOutsideApp(serverPlatform?: DevvitClientPlatform | null): boolean {
+  if (serverPlatform === 'android-app' || serverPlatform === 'ios-app') return false;
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  const isMobileUa = /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
+  if (!isMobileUa) return false;
+  if (/Reddit\/|RedditApp|AndroidApp|iOSApp|DevvitWebView|wv\)/i.test(ua)) return false;
+  const w = window as unknown as Record<string, unknown>;
+  if (w['devvit'] || w['ReactNativeWebView'] || w['webkit']) {
+    if (w['devvit'] || w['ReactNativeWebView']) return false;
+    const wk = w['webkit'] as { messageHandlers?: unknown } | undefined;
+    if (wk?.messageHandlers) return false;
   }
+  return serverPlatform === 'shreddit-web' || !serverPlatform;
 }
 
 function resolveContextPostChallengeId(): string | null {
@@ -96,40 +97,104 @@ function resolveContextPostChallengeId(): string | null {
   }
 }
 
-function setLaunchIntent(intent: {
-  tab: 'today' | '1v1' | 'cup' | 'rankings';
-  autoStartSolo?: boolean | undefined;
-  startTwist?: boolean | undefined;
-  cupAction?: 'join' | 'watch-final' | undefined;
-  inviteRoomCode?: string | undefined;
-  customChallengeId?: string | undefined;
-  autoStartChallenge?: boolean | undefined;
-  autoJoinChallenge?: boolean | undefined;
-  focusResults?: boolean | undefined;
-  openChallengesHub?: boolean | undefined;
-  viewFinalBoards?: boolean | undefined;
-  playToday?: boolean | undefined;
-}) {
+function setLaunchIntent(intent: SplashLaunchIntent): void {
   try {
     window.localStorage.setItem('atoz:ui:launchIntent', JSON.stringify(intent));
   } catch {
-    // ignore storage errors in restricted webviews
+    // ignore storage errors
   }
 }
 
 function readSharedInviteTokens(): { roomCode: string | null; challengeId: string | null } {
   try {
-    const share = getShareData()?.trim() ?? '';
-    if (share.startsWith('challenge:')) {
-      return { roomCode: null, challengeId: share.slice('challenge:'.length).trim() || null };
+    const raw = getShareData()?.trim() ?? '';
+    if (raw.startsWith('challenge:')) {
+      return { roomCode: null, challengeId: raw.slice('challenge:'.length).trim() || null };
     }
-    if (share.length === 5 && /^[A-Z0-9]{5}$/i.test(share)) {
-      return { roomCode: share.toUpperCase(), challengeId: null };
+    if (raw.length === 5 && /^[A-Z0-9]{5}$/i.test(raw)) {
+      return { roomCode: raw.toUpperCase(), challengeId: null };
     }
   } catch {
-    // ignore shareData errors
+    // ignore
   }
   return { roomCode: null, challengeId: null };
+}
+
+function SplashAvatar({
+  username,
+  snoovatarUrl,
+}: {
+  username: string;
+  snoovatarUrl?: string | null | undefined;
+}) {
+  const [failed, setFailed] = useState(false);
+  const src = snoovatarUrl?.trim() || null;
+  if (src && !failed) {
+    return (
+      <img
+        src={src}
+        alt={`u/${username}`}
+        onError={() => setFailed(true)}
+        className="h-5 w-5 shrink-0 rounded-full border border-slate-200 bg-white object-cover dark:border-white/15 dark:bg-[#262522]"
+      />
+    );
+  }
+  return (
+    <span
+      className="inline-flex h-5 w-5 shrink-0 items-center justify-center overflow-hidden rounded-full border border-orange-500/40 bg-[#FF4500]"
+      aria-label={`u/${username}`}
+    >
+      <svg viewBox="0 0 32 32" className="h-full w-full" aria-hidden="true">
+        <circle cx="16" cy="16" r="16" fill="#FF4500" />
+        <ellipse cx="16" cy="18.2" rx="8.8" ry="6.7" fill="#FFFFFF" />
+        <circle cx="12.6" cy="17.2" r="1.5" fill="#FF4500" />
+        <circle cx="19.4" cy="17.2" r="1.5" fill="#FF4500" />
+      </svg>
+    </span>
+  );
+}
+
+function ClockIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <circle cx="12" cy="12" r="10" />
+      <polyline points="12 6 12 12 16 14" />
+    </svg>
+  );
+}
+
+function SwordsIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <polyline points="14.5 17.5 3 6 3 3 6 3 17.5 14.5" />
+      <line x1="13" y1="19" x2="19" y2="13" />
+      <line x1="16" y1="16" x2="20" y2="20" />
+      <polyline points="14.5 6.5 18 3 21 3 21 6 17.5 9.5" />
+      <line x1="5" y1="14" x2="9" y2="18" />
+      <line x1="4" y1="20" x2="7" y2="17" />
+    </svg>
+  );
+}
+
+function TrophyIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6" />
+      <path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18" />
+      <path d="M4 22h16" />
+      <path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22" />
+      <path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22" />
+      <path d="M18 2H6v7a6 6 0 0 0 12 0V2Z" />
+    </svg>
+  );
+}
+
+function PlayIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
+      <polygon points="6 3 20 12 6 21 6 3" />
+    </svg>
+  );
 }
 
 export function Splash() {
@@ -137,38 +202,72 @@ export function Splash() {
   const [initDone, setInitDone] = useState(false);
   const [initFailed, setInitFailed] = useState(false);
   const [expandFailed, setExpandFailed] = useState(false);
-  const [hostBusy, setHostBusy] = useState(false);
-  const [hostCopied, setHostCopied] = useState(false);
   const [clockOffsetMs, setClockOffsetMs] = useState(0);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [postDataChallengeId] = useState<string | null>(() => resolveContextPostChallengeId());
-  const mobileBrowserOutsideApp = isMobileBrowserOutsideRedditApp(
-    readDevvitClientSignalsFromRuntime(init?.clientPlatform)
-  );
+  const mobileBrowserOutsideApp = detectMobileBrowserOutsideApp(init?.clientPlatform);
 
   useEffect(() => {
     let active = true;
-    void apiClient
-      .getInit(postDataChallengeId)
-      .then((res) => {
-        if (!active) return;
-        const offset = res.serverNow - Date.now();
-        setInit(res);
-        setInitFailed(false);
-        setClockOffsetMs(offset);
-        setNowMs(Date.now() + offset);
-        console.info(
-          `[splash-preview] dayKey=${res.postDayKey} lbSolo=${res.boards['today-solo'].rows.length} customChallenge=${res.customChallenge?.challenge.id ?? 'none'}`
-        );
-      })
-      .catch(() => {
-        if (active) setInitFailed(true);
-      })
-      .finally(() => {
-        if (active) setInitDone(true);
-      });
+    let inFlight = false;
+    let lastFetchAt = 0;
+    const url = postDataChallengeId
+      ? `/api/init?challenge=${encodeURIComponent(postDataChallengeId)}`
+      : '/api/init';
+
+    const loadInit = (isRefresh: boolean) => {
+      if (!active || inFlight) return;
+      const now = Date.now();
+      if (isRefresh && now - lastFetchAt < 2000) return;
+      inFlight = true;
+      lastFetchAt = now;
+      void splashFetchJson<InitPayload>(url, { cache: 'no-store' })
+        .then((res) => {
+          if (!active) return;
+          const offset = res.serverNow - Date.now();
+          setInit(res);
+          setInitFailed(false);
+          setClockOffsetMs(offset);
+          setNowMs(Date.now() + offset);
+          if (!isRefresh) {
+            console.info(
+              `[splash-preview] dayKey=${res.postDayKey} lbSolo=${res.boards['today-solo'].rows.length} customChallenge=${res.customChallenge?.challenge.id ?? 'none'}`
+            );
+          }
+        })
+        .catch(() => {
+          if (active && !isRefresh) setInitFailed(true);
+        })
+        .finally(() => {
+          inFlight = false;
+          if (active && !isRefresh) setInitDone(true);
+        });
+    };
+
+    loadInit(false);
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        loadInit(true);
+      }
+    };
+    const onFocus = () => {
+      loadInit(true);
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', onFocus);
+    const pollTimer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        loadInit(true);
+      }
+    }, 30_000);
+
     return () => {
       active = false;
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', onFocus);
+      window.clearInterval(pollTimer);
     };
   }, [postDataChallengeId]);
 
@@ -187,70 +286,15 @@ export function Splash() {
     return () => window.clearInterval(timer);
   }, [clockOffsetMs]);
 
-  const fallbackDaily = getDailyMetadata(getUtcDayKey());
-  const daily = init ? init.postDaily : fallbackDaily;
+  const postDayKey = init?.postDaily.dayKey ?? getUtcDayKeyNow();
   const isPastPost = init?.isPastDayPost ?? false;
-  const pastSplash = isPastPost ? buildPastDaySplashConfig(daily.dayKey) : null;
-  const streak = init?.profile?.streak ?? 0;
-  const username = init?.profile?.username ?? resolveContextUsername();
-  const soloBoardRows = init?.boards['today-solo'].rows ?? [];
-  const king = soloBoardRows[0] ?? null;
-  const second = soloBoardRows[1] ?? null;
-  const third = soloBoardRows[2] ?? null;
-
-  const mergedRealGhosts = mergeLeaderboardWithStoredGhosts(
-    init?.topGhosts ?? [],
-    soloBoardRows,
-    daily.solo.letterCount
-  );
-  const ghosts = buildFeedPreviewGhosts(mergedRealGhosts, daily.solo.letterCount, 3);
-  const resetCountdown = formatUtcResetCountdown(nowMs, false);
-  const resetZoneLabel = formatLocalAndUtcTime(getNextUtcResetMs(nowMs));
-
-  const soloDone = Boolean(init?.soloStatus.completed && init.soloStatus.officialTimeMs !== null);
-  const soloMs = init?.soloStatus.officialTimeMs ?? null;
-  const soloRank = init?.soloStatus.rank ?? null;
-
-  const isViewerKing = Boolean(
-    king &&
-      (king.isCurrentUser ||
-        (username && king.username.toLowerCase() === username.toLowerCase()))
-  );
-
-  // Bottom tease prioritizes active streak; past-day posts always show final results wording
-  let bottomLine = pastSplash ? pastSplash.bottomLine : 'Claim your spot on today’s board.';
-  if (!pastSplash) {
-    if (streak > 0) {
-      bottomLine = `🔥 ${streak}-day streak. Don't break it.`;
-    } else if (soloDone && soloMs !== null && king && soloRank !== 1) {
-      const gapSec = Math.max(0.01, (soloMs - king.score) / 1000).toFixed(2);
-      bottomLine = `You're ${gapSec}s off the crown.`;
-    } else if (!king) {
-      bottomLine = 'Claim today’s crown.';
-    }
-  }
-
-  // Avoid repeating letter count / seconds on Triple Run when troll line already states it
-  const trollMentionsCount = daily.trollLine
-    .toLowerCase()
-    .includes(String(daily.solo.letterCount));
-  const soloHeadline =
-    daily.solo.kind === 'triple-run' || trollMentionsCount
-      ? `${daily.solo.name.toUpperCase()} · ${formatLimitSeconds(daily.solo.limitMs)} limit`
-      : `${daily.solo.name.toUpperCase()} · ${daily.solo.letterCount} letters · ${formatLimitSeconds(daily.solo.limitMs)}`;
-
-  const duelHookText =
-    daily.duelHook.charAt(0).toUpperCase() === daily.duelHook.charAt(0) &&
-    !/^(We|Your|You|Think|Say|Backwards|Three|3|52|A|The)\b/.test(daily.duelHook)
-      ? daily.duelHook
-      : daily.duelHook.replace(/^([A-Z])/, (m) => m.toLowerCase());
-
-  const racedCount = init?.racedTodayCount ?? 0;
-  const duelsCount = init?.liveDuelsCount ?? 0;
-  const statsLabel = pastSplash
-    ? pastSplash.statusLine
-    : (racedCount < 5 ? 'Be one of the first today' : `${racedCount} raced today`) +
-      (duelsCount >= 1 ? ` · ${duelsCount} ${duelsCount === 1 ? 'duel' : 'duels'} live` : '');
+  const pastShortDate = isPastPost ? formatShortUtcDate(postDayKey) : null;
+  const challengeHero = buildSplashChallengePresentation(init?.postDaily);
+  const todayStats = selectTodayChallengeStats(init?.boards);
+  const topChallengeRows = selectTodayChallengeTop3(init?.boards);
+  const viewerBest = selectViewerBestToday(init);
+  const resetCountdown = formatUtcResetCountdownShort(nowMs);
+  const resolvedSubreddit = resolveRuntimeSubredditName(init?.subredditName);
 
   const handleSplashPlayToday = (nativeEvent: MouseEvent) => {
     const todayPostId = init?.todayPostId ?? null;
@@ -290,423 +334,68 @@ export function Splash() {
   if (!initDone && activeChallengeIdHint) {
     return (
       <div
-        className="dot-matrix flex min-h-dvh w-full flex-col items-center justify-center gap-2.5 bg-[var(--color-bg)] px-4 py-3 text-ink"
+        className="dot-matrix flex h-full w-full flex-col items-center justify-center gap-2.5 overflow-hidden bg-[var(--color-bg)] px-4 py-3 text-ink"
         data-testid="splash-custom-challenge-loading"
       >
         <Logo compact />
         <div className="inline-flex items-center gap-2 rounded-full border border-line bg-white/85 px-3.5 py-1.5 text-xs font-bold text-ink-2 dark:bg-[#1E1D1B]">
-          <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
           Loading challenge...
         </div>
       </div>
     );
   }
 
-  if (customChallenge) {
-    const ch = customChallenge.challenge;
-    const isLiveMode = ch.mode === 'live';
-    const viewerInChallenge =
-      customChallenge.viewerIsHost || customChallenge.viewerJoinStatus === 'approved';
-    const showFullToViewer = customChallenge.isFull && !viewerInChallenge;
-    const isUnavailable =
-      customChallenge.isClosed || customChallenge.isExpired || showFullToViewer;
-    const closedStatusText = customChallenge.isExpired
-      ? 'This challenge has expired.'
-      : showFullToViewer
-        ? 'This challenge is full.'
-        : 'This challenge is closed.';
-    const joinCode = ch.joinCode ?? generateChallengeJoinCode(ch.id);
-
-    const handleSplashCopyLink = async (e: ReactMouseEvent<HTMLButtonElement>) => {
-      setHostBusy(true);
-      try {
-        let targetPostId = ch.postId;
-        let targetPostUrl = ch.postUrl;
-        if (!targetPostId && customChallenge.viewerIsHost) {
-          let allowRunAsUser = true;
-          try {
-            allowRunAsUser = await canRunAsUser(e.nativeEvent);
-          } catch {
-            allowRunAsUser = false;
-          }
-          const pub = await apiClient.publishCustomChallengePost({
-            challengeId: ch.id,
-            allowRunAsUser,
-          });
-          targetPostId = pub.postId;
-          targetPostUrl = pub.postUrl;
-          if (pub.view) {
-            setInit((prev) => (prev ? { ...prev, customChallenge: pub.view } : prev));
-          }
-        }
-        const payload = buildCustomChallengeSharePayload({
-          title: customChallenge.title,
-          ruleLabel: ch.ruleLabel,
-          hostUsername: ch.hostUsername,
-          hostTimeMs: ch.hostTimeMs,
-          timeLeftLabel: customChallenge.timeLeftLabel,
-          postId: targetPostId,
-          postUrl: targetPostUrl,
-          joinCode,
-          mainPostUrl: init?.todayPostUrl,
-          subredditName: init?.subredditName,
-        });
-        await copyTextToClipboard(payload.copyLink);
-        setHostCopied(true);
-        showToast({
-          appearance: 'success',
-          text: payload.isPostPermalink
-            ? 'Challenge Reddit link copied!'
-            : `Join code ${joinCode} copied!`,
-        });
-        window.setTimeout(() => setHostCopied(false), 1800);
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Unable to copy challenge link.');
-      } finally {
-        setHostBusy(false);
-      }
-    };
-
-    const handleSplashCloseChallenge = async () => {
-      setHostBusy(true);
-      try {
-        const res = await apiClient.closeCustomChallenge(ch.id);
-        setInit((prev) => (prev ? { ...prev, customChallenge: res.view } : prev));
-        showToast('Challenge closed.');
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Unable to close challenge.');
-      } finally {
-        setHostBusy(false);
-      }
-    };
-
+  if (init && customChallenge) {
     return (
-      <div
-        className="dot-matrix flex min-h-dvh w-full flex-col justify-between gap-2 bg-[var(--color-bg)] px-4 py-3 text-ink"
-        data-testid="splash-custom-challenge"
+      <Suspense
+        fallback={
+          <div className="dot-matrix flex h-full w-full flex-col items-center justify-center gap-2.5 overflow-hidden bg-[var(--color-bg)] px-4 py-3 text-ink">
+            <Logo compact />
+            <div className="rounded-full border border-line bg-white/85 px-3.5 py-1.5 text-xs font-bold text-ink-2 dark:bg-[#1E1D1B]">
+              Loading challenge...
+            </div>
+          </div>
+        }
       >
-        {/* Top bar: Logo + Mode & Status */}
-        <div className="mx-auto flex w-full max-w-lg items-center justify-between gap-2">
-          <Logo compact />
-          <div className="flex shrink-0 items-center gap-1.5">
-            <span className="inline-flex items-center gap-1 rounded-full border border-line bg-white/80 px-2 py-0.5 font-mono text-[10px] font-bold text-ink-2 dark:bg-[#22201D]">
-              {isLiveMode ? <Radio className="h-3 w-3 text-accent" /> : <Ghost className="h-3 w-3 text-accent" />}
-              {isLiveMode ? 'Live' : 'Ghost'}
-            </span>
-            <span
-              className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-extrabold ${
-                isUnavailable
-                  ? 'bg-rose-500/15 text-danger'
-                  : ch.status === 'live-racing'
-                    ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
-                    : 'bg-emerald-500/15 text-win'
-              }`}
-              data-testid="splash-challenge-status"
-            >
-              {customChallenge.isExpired
-                ? 'Expired'
-                : customChallenge.isClosed
-                  ? 'Closed'
-                  : showFullToViewer
-                    ? 'Full'
-                    : customChallenge.isFull &&
-                        !customChallenge.viewerIsHost &&
-                        customChallenge.viewerJoinStatus === 'approved'
-                      ? "You're in"
-                      : ch.status === 'live-racing'
-                        ? 'Live Now'
-                        : 'Open'}
-            </span>
-          </div>
-        </div>
-
-        {/* Challenge Card: Host name, Rule, Time left, Players */}
-        <div className="mx-auto w-full max-w-lg space-y-2.5 rounded-2xl border border-line bg-white/90 p-3.5 shadow-2xs dark:bg-[#1E1D1B]">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-2">
-              <AvatarCircle
-                username={ch.hostUsername}
-                snoovatarUrl={ch.hostSnoovatarUrl}
-                size="xs"
-              />
-              <span className="truncate text-xs font-extrabold text-ink" data-testid="splash-challenge-host">
-                u/{ch.hostUsername}
-              </span>
-              <span className="rounded-full bg-accent/15 px-1.5 py-0.5 font-mono text-[9px] font-extrabold text-accent">
-                HOST
-              </span>
-            </div>
-            <span className="shrink-0 font-mono text-[10px] font-bold text-ink-3">
-              Code {joinCode}
-            </span>
-          </div>
-
-          <div>
-            <div className="flex flex-wrap items-center justify-between gap-1.5">
-              <div
-                className="font-mono text-[11px] font-extrabold uppercase tracking-wider text-accent"
-                data-testid="splash-challenge-rule"
-              >
-                ⚔️ {ch.ruleLabel} · {formatLimitSeconds(ch.limitMs)} limit
-              </div>
-              {ch.editedAt && (
-                <span
-                  className="rounded-full bg-black/5 px-2 py-0.5 font-mono text-[9.5px] font-bold text-ink-3 dark:bg-white/8"
-                  data-testid="splash-challenge-edited-label"
-                >
-                  Edited · {formatLocalTimeWithZone(ch.editedAt)}
-                </span>
-              )}
-            </div>
-            <h1 className="mt-0.5 text-sm font-extrabold text-ink sm:text-base" data-testid="splash-challenge-title">
-              {customChallenge.title}
-            </h1>
-            <p className="mt-0.5 text-xs font-medium text-ink-2">
-              {ch.customDescription ? `${ch.customDescription} · ` : ''}
-              {ch.ruleDescription}
-              {ch.hostTimeMs !== null ? (
-                <>
-                  {' '}
-                  · Target:{' '}
-                  <strong className="font-mono text-ink">{formatMs(ch.hostTimeMs)}</strong>
-                </>
-              ) : isLiveMode ? (
-                ' · Real-time lobby race'
-              ) : null}
-            </p>
-            {ch.rulesChangedResetAt && (
-              <div
-                className="mt-1 inline-flex rounded-full bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-extrabold text-amber-700 dark:text-amber-300"
-                data-testid="splash-challenge-board-reset-badge"
-              >
-                Rules changed · board reset
-              </div>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="subtile flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-bold text-ink">
-              <Clock className="h-3.5 w-3.5 shrink-0 text-accent" />
-              <span className="font-mono text-[11px]" data-testid="splash-challenge-time-left">
-                {customChallenge.timeLeftLabel}
-              </span>
-            </div>
-            <div className="subtile flex flex-1 items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-bold text-ink">
-              <Users className="h-3.5 w-3.5 shrink-0 text-accent" />
-              <span
-                className="font-mono text-[10.5px] leading-tight sm:text-[11px]"
-                data-testid="splash-challenge-players"
-              >
-                {customChallenge.slotsLabel}
-              </span>
-            </div>
-          </div>
-
-          {customChallenge.leaderBannerText && (
-            <div
-              className="flex items-center justify-between gap-2 rounded-xl border border-amber-400/35 bg-amber-500/12 px-2.5 py-1.5 text-[11px] font-extrabold text-amber-800 dark:text-amber-200"
-              data-testid="splash-challenge-leader-banner"
-            >
-              <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
-                <Crown className="h-3.5 w-3.5 shrink-0 text-amber-500" />
-                <span className="truncate">{customChallenge.leaderBannerText}</span>
-              </span>
-              {customChallenge.isNewLeaderRecent && (
-                <span className="shrink-0 rounded-full bg-amber-500/20 px-1.5 py-0.5 font-mono text-[9px] font-extrabold text-amber-700 dark:text-amber-300">
-                  New leader
-                </span>
-              )}
-            </div>
-          )}
-
-          {customChallenge.viewerIsHost &&
-            customChallenge.hostBeatenByUsername &&
-            customChallenge.hostBeatenByTimeMs !== null && (
-              <div
-                className="rounded-xl border border-amber-500/35 bg-amber-500/12 px-2.5 py-1.5 text-center text-[11px] font-extrabold text-amber-900 dark:text-amber-200"
-                data-testid="splash-host-beaten-banner"
-              >
-                You&apos;ve been beaten by u/{customChallenge.hostBeatenByUsername} (
-                {formatMs(customChallenge.hostBeatenByTimeMs)})
-              </div>
-            )}
-
-          {!customChallenge.viewerIsHost &&
-            customChallenge.viewerJoinStatus === 'approved' &&
-            !customChallenge.isClosed &&
-            !customChallenge.isExpired && (
-              <div
-                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] font-extrabold text-emerald-800 dark:text-emerald-200"
-                data-testid="splash-joined-status"
-              >
-                <span>
-                  You&apos;re in ·{' '}
-                  {customChallenge.viewerBestTimeMs !== null
-                    ? formatMs(customChallenge.viewerBestTimeMs)
-                    : 'Ready to play'}
-                </span>
-                {customChallenge.viewerRank !== null && (
-                  <span className="font-mono">Rank #{customChallenge.viewerRank}</span>
-                )}
-              </div>
-            )}
-
-          {isUnavailable && (
-            <div
-              className="rounded-xl bg-rose-500/12 px-3 py-1.5 text-center text-xs font-extrabold text-danger"
-              data-testid="splash-challenge-closed-banner"
-            >
-              {closedStatusText}
-            </div>
-          )}
-        </div>
-
-        {/* Actions */}
-        <div className="mx-auto flex w-full max-w-lg flex-col gap-2">
-          {customChallenge.viewerIsHost ? (
-            <>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  disabled={hostBusy}
-                  onClick={(e) => void handleSplashCopyLink(e)}
-                  className="btn btn-secondary w-full"
-                  data-testid="splash-host-copy-link-btn"
-                >
-                  {hostCopied ? <Check className="h-4 w-4 text-win" /> : <Copy className="h-4 w-4" />}
-                  {hostCopied ? 'Copied' : 'Copy Link'}
-                </button>
-                {ch.status !== 'closed' && !customChallenge.isExpired ? (
-                  <button
-                    type="button"
-                    disabled={hostBusy}
-                    onClick={() => void handleSplashCloseChallenge()}
-                    className="btn btn-secondary w-full text-danger"
-                    data-testid="splash-host-close-btn"
-                  >
-                    <Lock className="h-4 w-4" />
-                    Close
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      setLaunchIntent({
-                        tab: 'today',
-                        customChallengeId: ch.id,
-                        focusResults: true,
-                      });
-                      safeExpandGame(e.nativeEvent);
-                    }}
-                    className="btn btn-primary w-full"
-                    data-testid="splash-see-results-btn"
-                  >
-                    <Trophy className="h-4 w-4" />
-                    See results
-                  </button>
-                )}
-              </div>
-
-              {ch.status !== 'closed' && !customChallenge.isExpired && (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    setLaunchIntent({
-                      tab: 'today',
-                      customChallengeId: ch.id,
-                    });
-                    safeExpandGame(e.nativeEvent);
-                  }}
-                  className="btn btn-primary btn-lg w-full"
-                  data-testid="splash-host-open-btn"
-                >
-                  <Swords className="h-4 w-4" />
-                  {customChallenge.hostBeatenByUsername && !isLiveMode
-                    ? 'Take it back'
-                    : isLiveMode
-                      ? 'Open Live Lobby'
-                      : ch.status === 'awaiting-host'
-                        ? 'Set Your Time'
-                        : 'Open Challenge'}
-                </button>
-              )}
-            </>
-          ) : isUnavailable ? (
-            <button
-              type="button"
-              onClick={(e) => {
-                setLaunchIntent({
-                  tab: 'today',
-                  customChallengeId: ch.id,
-                  focusResults: true,
-                });
-                safeExpandGame(e.nativeEvent);
-              }}
-              className="btn btn-primary btn-lg w-full"
-              data-testid="splash-see-results-btn"
-            >
-              <Trophy className="h-4 w-4" />
-              See results
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={(e) => {
-                setLaunchIntent({
-                  tab: 'today',
-                  customChallengeId: ch.id,
-                  autoStartChallenge: !isLiveMode && (!ch.approveJoiners || customChallenge.viewerJoinStatus === 'approved'),
-                  autoJoinChallenge: isLiveMode && (!ch.approveJoiners || customChallenge.viewerJoinStatus === 'approved'),
-                });
-                safeExpandGame(e.nativeEvent);
-              }}
-              className="btn btn-primary btn-lg w-full"
-              data-testid="splash-start-challenge-btn"
-            >
-              <Play className="h-4 w-4 fill-current" />
-              {customChallenge.viewerJoinStatus === 'approved' &&
-              customChallenge.viewerBestTimeMs !== null
-                ? 'Play again'
-                : 'Start challenge'}
-            </button>
-          )}
-
-          {mobileBrowserOutsideApp && (
-            <OpenInRedditAppCard
-              postUrl={ch.postUrl ?? init?.todayPostUrl}
-              subredditName={init?.subredditName ?? 'atoz_1v1_dev'}
-              compact={!expandFailed && !initFailed}
-            />
-          )}
-          {!mobileBrowserOutsideApp && (expandFailed || initFailed) && (
-            <p className="text-center text-[11px] font-semibold text-ink-3" data-testid="splash-retry-hint">
-              Tap Open / Start again if the challenge view did not expand.
-            </p>
-          )}
-        </div>
-      </div>
+        <SplashCustomChallengeCard
+          init={init}
+          customChallenge={customChallenge}
+          resolvedSubreddit={resolvedSubreddit}
+          mobileBrowserOutsideApp={mobileBrowserOutsideApp}
+          expandFailed={expandFailed}
+          initFailed={initFailed}
+          onUpdateCustomChallenge={(view) =>
+            setInit((prev) => (prev ? { ...prev, customChallenge: view } : prev))
+          }
+          onSetLaunchIntent={setLaunchIntent}
+          onExpandGame={safeExpandGame}
+          fetchJson={splashFetchJson}
+        />
+      </Suspense>
     );
   }
 
   if (initDone && activeChallengeIdHint && !customChallenge) {
     return (
       <div
-        className="dot-matrix flex min-h-dvh w-full flex-col justify-between gap-2 bg-[var(--color-bg)] px-4 py-3 text-ink"
+        className="dot-matrix flex h-full w-full flex-col justify-between gap-2 overflow-hidden bg-[var(--color-bg)] px-4 py-3 text-ink"
         data-testid="splash-custom-challenge-missing"
       >
         <div className="mx-auto flex w-full max-w-lg items-center justify-between gap-2">
           <Logo compact />
-          <span className="rounded-full bg-rose-500/15 px-2.5 py-0.5 font-mono text-[10px] font-extrabold text-danger">
-            Closed / Expired
+          <span className="rounded-full bg-rose-500/15 px-2 py-0.5 text-xs font-bold text-danger">
+            Unavailable
           </span>
         </div>
-        <div className="mx-auto w-full max-w-lg rounded-2xl border border-line bg-white/90 p-4 text-center shadow-2xs dark:bg-[#1E1D1B]">
+
+        <div className="mx-auto w-full max-w-lg space-y-2 rounded-2xl border border-line bg-white/90 p-4 text-center shadow-2xs dark:bg-[#1E1D1B]">
           <h1 className="text-base font-extrabold text-ink">Challenge unavailable</h1>
-          <p className="mt-1 text-xs font-medium text-ink-2">
-            This custom challenge has expired or is no longer active.
+          <p className="text-xs font-medium text-ink-2">
+            This challenge has expired, been removed, or is no longer active.
           </p>
         </div>
-        <div className="mx-auto w-full max-w-lg">
+
+        <div className="mx-auto flex w-full max-w-lg flex-col gap-2">
           <button
             type="button"
             onClick={(e) => {
@@ -714,8 +403,9 @@ export function Splash() {
               safeExpandGame(e.nativeEvent);
             }}
             className="btn btn-primary btn-lg w-full"
+            data-testid="splash-open-challenges-hub-btn"
           >
-            <Swords className="h-4 w-4" />
+            <SwordsIcon className="h-4 w-4" />
             Open Challenges Hub
           </button>
         </div>
@@ -723,311 +413,291 @@ export function Splash() {
     );
   }
 
+  const BG_LETTERS = [
+    { ch: 'A', cls: 'left-[4%] top-[6%] text-5xl', dur: '15s', delay: '0s', x: '10px', y: '-12px', rot: '-8deg' },
+    { ch: 'Z', cls: 'right-[6%] top-[10%] text-6xl', dur: '18s', delay: '-4s', x: '-12px', y: '10px', rot: '10deg' },
+    { ch: 'Q', cls: 'left-[8%] top-[44%] text-5xl', dur: '16s', delay: '-7s', x: '8px', y: '14px', rot: '6deg' },
+    { ch: 'M', cls: 'right-[5%] top-[48%] text-5xl', dur: '19s', delay: '-2s', x: '-10px', y: '-14px', rot: '-6deg' },
+    { ch: 'R', cls: 'left-[10%] bottom-[8%] text-5xl', dur: '17s', delay: '-9s', x: '12px', y: '-10px', rot: '9deg' },
+    { ch: 'K', cls: 'right-[9%] bottom-[6%] text-6xl', dur: '14s', delay: '-5s', x: '-8px', y: '-12px', rot: '-10deg' },
+  ] as const;
+
+  const stripDurationSec = Math.max(3.6, challengeHero.patternTiles.length * 0.34);
+
+  // Daily Feed Card (v0.0.34): Restored v0.0.31 sizes & stacked buttons, trimmed empty space only, zero-glitch strip
   return (
-    <div className="dot-matrix flex min-h-dvh w-full flex-col justify-between gap-0.5 bg-[var(--color-bg)] px-3 py-1 text-ink sm:px-4 sm:py-1.5">
-      {/* Header + Tagline */}
-      <div className="mx-auto w-full max-w-lg space-y-0.5">
-        <div className="flex items-center justify-between gap-2">
+    <div
+      className="dot-matrix relative flex h-full w-full items-start justify-center overflow-hidden bg-[var(--color-bg)] px-3.5 pt-2 pb-2 text-ink"
+      data-testid="splash-feed-card"
+    >
+      {/* Soft CSS-only faint drifting letters background */}
+      <div
+        className="pointer-events-none absolute inset-0 overflow-hidden select-none"
+        aria-hidden="true"
+      >
+        {BG_LETTERS.map((item) => (
+          <span
+            key={`${item.ch}-${item.cls}`}
+            className={`splash-bg-letter absolute font-mono font-black text-accent opacity-[0.045] dark:opacity-[0.055] ${item.cls}`}
+            style={
+              {
+                '--drift-dur': item.dur,
+                '--drift-delay': item.delay,
+                '--drift-x': item.x,
+                '--drift-y': item.y,
+                '--drift-rot': item.rot,
+              } as Record<string, string>
+            }
+          >
+            {item.ch}
+          </span>
+        ))}
+      </div>
+
+      <div
+        className="relative z-10 mx-auto flex w-full max-w-md flex-col gap-1.5"
+        data-testid="splash-card-inner"
+      >
+        {/* 1. Header: Logo + AtoZ 1v1 + small Resets chip */}
+        <header
+          className="flex items-center justify-between gap-2"
+          data-testid="splash-header"
+        >
           <Logo compact />
-          <div className="flex shrink-0 items-center gap-1.5">
-            {streak > 0 && (
-              <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-amber-400/40 bg-amber-500/12 px-2 py-0.5 font-mono text-[11px] font-extrabold text-amber-700 dark:text-[#F5DFC9]">
-                <Flame className="h-3 w-3 text-amber-500" />
-                {streak}
+          <span
+            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-line bg-white/85 px-2.5 py-1 text-xs font-semibold text-ink-2 dark:bg-[#22201D]"
+            data-testid="splash-reset-chip"
+          >
+            <ClockIcon className="h-3.5 w-3.5 shrink-0 text-accent" />
+            {isPastPost ? (init?.postDaily.formattedDate ?? postDayKey) : resetCountdown}
+          </span>
+        </header>
+
+        {/* 2. Hero block: TODAY'S CHALLENGE + rule + fixed-grid GPU-only letter strip + 3 chips */}
+        <section
+          className="space-y-1.5 rounded-2xl border border-line bg-white/90 px-3.5 py-2 shadow-2xs dark:bg-[#1E1D1B]"
+          data-testid="splash-hero-challenge"
+        >
+          <div className="space-y-0.5">
+            <div className="font-mono text-[10px] font-extrabold uppercase tracking-widest text-accent">
+              TODAY&apos;S CHALLENGE
+            </div>
+            <h1
+              className="truncate text-xl font-black leading-tight tracking-tight text-ink sm:text-2xl"
+              data-testid="splash-challenge-name"
+            >
+              {challengeHero.title}
+            </h1>
+            <p
+              className="truncate text-xs font-medium leading-snug text-ink-2 sm:text-[13px]"
+              data-testid="splash-challenge-rule"
+            >
+              {challengeHero.ruleLine}
+            </p>
+          </div>
+
+          {/* Fixed-column GPU-only (transform + opacity) letter strip: zero shift, zero squeeze, never blank */}
+          <div
+            className="grid w-full gap-[3px] py-[2px]"
+            style={{
+              gridTemplateColumns: `repeat(${challengeHero.patternTiles.length}, minmax(0, 1fr))`,
+            }}
+            aria-label="Challenge typing pattern"
+            data-testid="splash-letter-strip"
+          >
+            {challengeHero.patternTiles.map((ch, idx) => (
+              <span
+                key={`${idx}-${ch}`}
+                className="splash-letter-tile relative flex h-6 w-full items-center justify-center rounded-md border font-mono text-[10px] font-extrabold select-none sm:h-7 sm:text-[11px]"
+                data-testid={`splash-letter-tile-${idx}`}
+              >
+                <span className="leading-none">{ch}</span>
+                <span
+                  aria-hidden="true"
+                  className="splash-letter-lit pointer-events-none leading-none"
+                  style={
+                    {
+                      '--strip-dur': `${stripDurationSec.toFixed(2)}s`,
+                      '--strip-delay': `${(idx * 0.24).toFixed(2)}s`,
+                    } as Record<string, string>
+                  }
+                >
+                  {ch}
+                </span>
               </span>
-            )}
-            <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-line bg-white/80 px-2.5 py-0.5 font-mono text-[11px] font-bold text-ink-2 dark:bg-[#22201D]">
-              {isPastPost ? (
-                daily.formattedDate
-              ) : (
-                <>
-                  <Clock className="h-3 w-3 text-accent" />
-                  {resetCountdown}
-                </>
-              )}
+            ))}
+          </div>
+
+          {/* 3 small chips: letter count, penalty/effect, rounds in 1v1 */}
+          <div className="flex flex-wrap items-center gap-1.5" data-testid="splash-challenge-chips">
+            <span className="rounded-full bg-black/[0.05] px-2.5 py-0.5 font-mono text-[11px] font-bold text-ink-2 dark:bg-white/[0.08]">
+              {challengeHero.letterCountChip}
+            </span>
+            <span className="rounded-full bg-accent/12 px-2.5 py-0.5 font-mono text-[11px] font-bold text-accent">
+              {challengeHero.effectChip}
+            </span>
+            <span
+              className="rounded-full bg-black/[0.05] px-2.5 py-0.5 font-mono text-[11px] font-bold text-ink-2 dark:bg-white/[0.08]"
+              data-testid="splash-rounds-chip"
+            >
+              {challengeHero.roundsChip}
             </span>
           </div>
-        </div>
-        <p className="flex flex-wrap items-center justify-between gap-x-2 text-[11px] font-bold text-ink-2">
-          <span>{pastSplash ? pastSplash.statusLine : 'Type A to Z. Faster than everyone.'}</span>
-          {!isPastPost && (
-            <span className="font-mono text-[10px] font-semibold text-ink-3">
-              Reset: {resetZoneLabel}
-            </span>
-          )}
+        </section>
+
+        {/* 3. One stats line */}
+        <p
+          className="truncate px-1 text-center font-mono text-[11px] font-bold text-ink-2"
+          data-testid="splash-stats-line"
+        >
+          {todayStats.playedCount > 0 && todayStats.bestTimeDisplay && todayStats.bestUsername
+            ? `${todayStats.playedCount} played today · Best ${todayStats.bestTimeDisplay} by u/${todayStats.bestUsername}`
+            : SPLASH_STATS_EMPTY_TEXT}
         </p>
-      </div>
 
-      {/* Looping Live Race Preview Strip */}
-      <div className="mx-auto w-full max-w-lg">
-        <LiveGhostPreviewStrip
-          ghosts={ghosts}
-          limitMs={daily.solo.limitMs}
-          compact
-          loading={!initDone}
-        />
-      </div>
+        {/* 4. TODAY'S TOP 3 (grows naturally from 0 -> 1 -> 2 -> 3 rows, real players only) */}
+        <section
+          className="rounded-2xl border border-line bg-white/90 px-3.5 py-1.5 shadow-2xs dark:bg-[#1E1D1B]"
+          data-testid="splash-top3"
+        >
+          <h2 className="font-mono text-[10px] font-extrabold uppercase tracking-wider text-ink-3">
+            TODAY&apos;S TOP 3
+          </h2>
 
-      {/* Challenge Headline + Troll Line + 1v1 Line */}
-      <div className="mx-auto w-full max-w-lg rounded-2xl border border-line bg-white/85 px-3 py-1.5 shadow-2xs dark:bg-[#1E1D1B]">
-        <div className="flex items-center justify-between gap-2">
-          <span className="font-mono text-[10px] font-extrabold uppercase tracking-wider text-accent">
-            Day {daily.postNumber} · {daily.formattedDate}
-          </span>
-          {daily.communityAuthorUsername && (
-            <span className="truncate rounded-full bg-amber-500/15 px-2 py-0.5 font-mono text-[9.5px] font-extrabold text-amber-700 dark:text-amber-300">
-              💡 Today&apos;s challenge by u/{daily.communityAuthorUsername}
-            </span>
+          {topChallengeRows.length === 0 ? (
+            <p
+              className="mt-1 text-xs font-semibold text-ink-2 sm:text-sm"
+              data-testid="splash-top3-empty"
+            >
+              {SPLASH_TODAY_EMPTY_TEXT}
+            </p>
+          ) : (
+            <ol className="mt-1 space-y-1" data-testid="splash-top3-list">
+              {topChallengeRows.map((entry) => {
+                const medalCls =
+                  entry.rank === 1
+                    ? 'bg-amber-400/20 text-amber-700 dark:text-amber-300'
+                    : entry.rank === 2
+                      ? 'bg-slate-400/20 text-slate-600 dark:text-slate-300'
+                      : 'bg-orange-400/20 text-orange-700 dark:text-orange-300';
+                return (
+                  <li
+                    key={`${entry.rank}-${entry.userId}`}
+                    className="flex items-center justify-between gap-2 rounded-xl bg-black/[0.03] px-2.5 py-[3px] dark:bg-white/[0.04]"
+                    data-testid={`splash-top3-row-${entry.rank}`}
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                      <span
+                        className={`inline-flex h-5 w-6 shrink-0 items-center justify-center rounded-md font-mono text-[11px] font-black ${medalCls}`}
+                      >
+                        #{entry.rank}
+                      </span>
+                      <SplashAvatar
+                        username={entry.username}
+                        snoovatarUrl={entry.snoovatarUrl}
+                      />
+                      <span className="min-w-0 flex-1 truncate text-xs font-bold text-ink sm:text-sm">
+                        u/{entry.username}
+                      </span>
+                    </div>
+                    <span className="shrink-0 font-mono text-xs font-extrabold tabular-nums text-ink sm:text-sm">
+                      {entry.displayValue}
+                    </span>
+                  </li>
+                );
+              })}
+            </ol>
           )}
-        </div>
 
-        <div className="mt-0.5 text-base font-extrabold leading-snug tracking-tight text-ink sm:text-lg">
-          {soloHeadline}
-        </div>
-        <div className="mt-0.5 text-[11px] font-semibold italic leading-snug text-ink-2">
-          &ldquo;{daily.trollLine}&rdquo;
-        </div>
-        <div className="mt-0.5 text-[10px] font-bold leading-snug text-ink-3">
-          {pastSplash ? `⚔️ 1v1: ${duelHookText}` : `⚔️ 1v1 today: ${duelHookText}`}
-        </div>
-        {(init?.cupSummary || init?.twistStatus) && !isPastPost && (
-          <div className="mt-1 flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 border-t border-line/70 pt-1 text-[10px]">
-            {init.cupSummary && (
+          {viewerBest && (
+            <div
+              className="mt-1.5 border-t border-line pt-1 text-center font-mono text-[11px] font-extrabold text-accent"
+              data-testid="splash-viewer-best"
+            >
+              Your best today: {viewerBest.timeDisplay}
+              {viewerBest.rank !== null ? ` · #${viewerBest.rank}` : ''}
+            </div>
+          )}
+        </section>
+
+        {/* 5. Buttons: full-width stacked like v0.0.31 */}
+        <section className="flex flex-col gap-1.5 pb-[4px]" data-testid="splash-actions">
+          {isPastPost && pastShortDate ? (
+            <>
+              <button
+                type="button"
+                onClick={(e) => handleSplashPlayToday(e.nativeEvent)}
+                className="btn btn-primary btn-lg w-full text-sm font-bold"
+                data-testid="splash-play-today-btn"
+              >
+                <PlayIcon className="h-4 w-4" />
+                Play Today&apos;s Challenge
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  setLaunchIntent({ tab: 'rankings', viewFinalBoards: true });
+                  safeExpandGame(e.nativeEvent);
+                }}
+                className="btn btn-secondary w-full text-sm font-bold"
+                data-testid="splash-final-boards-btn"
+              >
+                <TrophyIcon className="h-4 w-4" />
+                See {pastShortDate} final boards
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={(e) => {
+                  setLaunchIntent({ tab: 'today', autoStartSolo: true });
+                  safeExpandGame(e.nativeEvent);
+                }}
+                className="btn btn-primary btn-lg w-full text-sm font-bold"
+                data-testid="splash-play-challenge-btn"
+              >
+                <PlayIcon className="h-4 w-4" />
+                Play Today&apos;s Challenge
+              </button>
               <button
                 type="button"
                 onClick={(e) => {
                   setLaunchIntent({
-                    tab: 'cup',
-                    cupAction: init.cupSummary.grandFinalReadyToWatch
-                      ? 'watch-final'
-                      : init.cupSummary.canJoin && !init.cupSummary.joined
-                        ? 'join'
-                        : undefined,
+                    tab: '1v1',
+                    ...(activeInviteCode
+                      ? { inviteRoomCode: activeInviteCode }
+                      : { inviteFriendAutoCreate: true }),
                   });
                   safeExpandGame(e.nativeEvent);
                 }}
-                className="inline-flex cursor-pointer items-center gap-1 font-mono font-extrabold text-amber-600 hover:underline dark:text-amber-300"
+                className="btn btn-secondary w-full text-sm font-bold"
+                data-testid="splash-invite-friend-btn"
               >
-                <span>
-                  🏆 Cup:{' '}
-                  {init.cupSummary.grandFinalReadyToWatch
-                    ? 'Watch Final'
-                    : init.cupSummary.canJoin && !init.cupSummary.joined
-                      ? `Join · ${formatRemainingTimeShort(init.cupSummary.windowEndAt - nowMs)}`
-                      : `${init.cupSummary.phaseLabel}`}
-                </span>
+                <SwordsIcon className="h-4 w-4" />
+                1v1 a Friend
               </button>
-            )}
-            {init.twistStatus && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  setLaunchIntent({ tab: 'today', startTwist: true });
-                  safeExpandGame(e.nativeEvent);
-                }}
-                className="inline-flex cursor-pointer items-center gap-1 font-mono font-extrabold text-purple-600 hover:underline dark:text-purple-300"
-              >
-                <span>
-                  🌀 Today&apos;s Twist: {init.twistStatus.twist.name} · Boss:{' '}
-                  {init.twistStatus.boss.name}
-                  {init.twistStatus.beatenByCount >= 5
-                    ? ` (${init.twistStatus.beatenByCount} wins)`
-                    : ''}
-                </span>
-              </button>
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* King of the Post + #2/#3 */}
-      <div className="mx-auto grid w-full max-w-lg grid-cols-1 gap-1.5 sm:grid-cols-[1.25fr_0.75fr]">
-        <div className="subtile flex items-center justify-between gap-2 rounded-2xl px-3 py-1.5">
-          {king ? (
-            isViewerKing ? (
-              <div className="flex w-full min-w-0 items-center justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-2">
-                  <AvatarCircle
-                    username={king.username}
-                    snoovatarUrl={king.snoovatarUrl}
-                    size="xs"
-                  />
-                  <span className="truncate text-[11px] font-extrabold text-amber-600 dark:text-amber-300">
-                    {pastSplash
-                      ? `👑 You won · ${king.displayValue}`
-                      : `👑 You hold the crown · ${king.displayValue}`}
-                  </span>
-                </div>
-              </div>
-            ) : (
-              <>
-                <div className="flex min-w-0 items-center gap-2">
-                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-amber-400/25 text-amber-600 dark:text-amber-300">
-                    <Crown className="h-3.5 w-3.5" />
-                  </span>
-                  <CountryFlag code={king.countryCode} size="inline" />
-                  <AvatarCircle
-                    username={king.username}
-                    snoovatarUrl={king.snoovatarUrl}
-                    size="xs"
-                  />
-                  <span className="truncate text-[11px] font-extrabold text-amber-600 dark:text-amber-300">
-                    {pastSplash ? `${pastSplash.kingPrefix} u/${king.username}` : `Dethrone u/${king.username}`}
-                  </span>
-                </div>
-                <span className="shrink-0 font-mono text-sm font-extrabold text-ink">
-                  {king.displayValue}
-                </span>
-              </>
-            )
-          ) : (
-            <div className="flex w-full items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-ink-2">
-                <Crown className="h-3.5 w-3.5 text-amber-500" />
-                {pastSplash ? pastSplash.emptyKingLabel : 'Be the first today'}
-              </span>
-              <span className="shrink-0 whitespace-nowrap font-mono text-[10px] font-bold text-accent">
-                {pastSplash ? pastSplash.emptyKingBadge : 'Crown open'}
-              </span>
-            </div>
+            </>
           )}
-        </div>
 
-        <div className="subtile flex items-center justify-between gap-2 rounded-2xl px-2.5 py-2 text-[11px]">
-          <div className="w-full space-y-0.5">
-            {second ? (
-              <div className="flex items-center justify-between gap-1">
-                <span className="truncate font-semibold text-ink-2">#2 {second.username}</span>
-                <span className="shrink-0 font-mono font-bold text-ink">
-                  {second.displayValue}
-                </span>
-              </div>
-            ) : (
-              <div className="font-mono text-[10px] font-bold text-accent">
-                {pastSplash ? `#2 · ${pastSplash.emptySlotLabel}` : '#2 · Open, claim it'}
-              </div>
-            )}
-            {third ? (
-              <div className="flex items-center justify-between gap-1">
-                <span className="truncate font-semibold text-ink-2">#3 {third.username}</span>
-                <span className="shrink-0 font-mono font-bold text-ink">
-                  {third.displayValue}
-                </span>
-              </div>
-            ) : (
-              <div className="font-mono text-[10px] font-bold text-accent">
-                {pastSplash ? `#3 · ${pastSplash.emptySlotLabel}` : '#3 · Open, claim it'}
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* Stats Strip + 2 Big Buttons */}
-      <div className="mx-auto w-full max-w-lg space-y-1.5">
-        <div
-          className="flex items-center justify-between gap-2 px-1 font-mono text-[10px] font-bold text-ink-3"
-          data-testid="splash-stats-strip"
-        >
-          <span>{statsLabel}</span>
-          {soloDone && soloMs !== null && (
-            <span className="shrink-0 whitespace-nowrap text-win">
-              {pastSplash ? `Final: ${formatMs(soloMs)}` : `Your time: ${formatMs(soloMs)}`}
-              {soloRank !== null ? ` · #${soloRank}` : ''}
-            </span>
+          {mobileBrowserOutsideApp && (
+            <Suspense fallback={null}>
+              <OpenInRedditAppCard
+                postUrl={init?.todayPostUrl}
+                subredditName={resolvedSubreddit}
+                compact={!expandFailed && !initFailed}
+              />
+            </Suspense>
           )}
-        </div>
-
-        {pastSplash ? (
-          <div className="grid grid-cols-2 gap-2" data-testid="splash-past-actions">
-            <button
-              type="button"
-              onClick={(e) => {
-                setLaunchIntent({ tab: 'rankings', viewFinalBoards: true });
-                safeExpandGame(e.nativeEvent);
-              }}
-              className="btn btn-secondary w-full py-2 text-xs sm:text-sm"
-              data-testid="splash-view-final-boards-btn"
+          {!mobileBrowserOutsideApp && (expandFailed || initFailed) && (
+            <p
+              className="text-center text-xs font-medium text-ink-3"
+              data-testid="splash-retry-hint"
             >
-              <Trophy className="h-4 w-4" />
-              {pastSplash.primaryButtonLabel}
-            </button>
-
-            <button
-              type="button"
-              onClick={(e) => handleSplashPlayToday(e.nativeEvent)}
-              className="btn btn-primary w-full py-2 text-xs sm:text-sm"
-              data-testid="splash-play-today-btn"
-            >
-              <Play className="h-4 w-4 fill-current" />
-              {pastSplash.secondaryButtonLabel}
-            </button>
-          </div>
-        ) : (
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={(e) => {
-                setLaunchIntent({ tab: 'today', autoStartSolo: true });
-                safeExpandGame(e.nativeEvent);
-              }}
-              className="btn btn-primary w-full py-2 text-xs sm:text-sm"
-            >
-              <Play className="h-4 w-4 fill-current" />
-              {soloDone ? 'Beat your time' : 'Race Solo'}
-            </button>
-
-            <button
-              type="button"
-              onClick={(e) => {
-                setLaunchIntent(
-                  activeInviteCode
-                    ? { tab: '1v1', inviteRoomCode: activeInviteCode }
-                    : { tab: '1v1' }
-                );
-                safeExpandGame(e.nativeEvent);
-              }}
-              className="btn btn-secondary w-full py-2 text-xs sm:text-sm"
-            >
-              <Swords className="h-4 w-4" />
-              {activeInviteCode ? `Join 1v1 (${activeInviteCode})` : '1v1 Me'}
-            </button>
-          </div>
-        )}
-      </div>
-
-      {mobileBrowserOutsideApp && (
-        <div className="mx-auto w-full max-w-lg pt-1">
-          <OpenInRedditAppCard
-            postUrl={init?.todayPostUrl}
-            subredditName={init?.subredditName ?? 'atoz_1v1_dev'}
-            compact={!expandFailed && !initFailed}
-          />
-        </div>
-      )}
-      {!mobileBrowserOutsideApp && (expandFailed || initFailed) && (
-        <p className="mx-auto max-w-lg pt-1 text-center text-[11px] font-semibold text-ink-3" data-testid="splash-retry-hint">
-          Tap a mode button above again if the post did not expand.
-        </p>
-      )}
-
-      {/* Bottom Avatar + Streak / Non-Duplicate Line */}
-      <div className="mx-auto flex w-full max-w-lg items-center justify-between gap-2 px-0.5 text-xs">
-        <div className="flex min-w-0 items-center gap-1.5">
-          {username ? (
-            <AvatarCircle
-              username={username}
-              snoovatarUrl={init?.profile?.snoovatarUrl}
-              size="xs"
-            />
-          ) : null}
-          <span className="truncate font-bold text-ink-2">{bottomLine}</span>
-        </div>
-        {username && (
-          <span className="shrink-0 whitespace-nowrap font-mono text-[10px] font-semibold text-ink-3">
-            u/{username}
-          </span>
-        )}
+              Tap a button above again if the game did not open.
+            </p>
+          )}
+        </section>
       </div>
     </div>
   );

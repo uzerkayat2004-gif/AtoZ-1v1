@@ -4,6 +4,7 @@ import {
   SOLO_RULES,
   getRuleById,
   pickNoRepeatRuleForDayNumber,
+  resolveDaily1v1SeriesFormat,
   type LockedDailySchedule,
   type RuleDefinition,
 } from './rules';
@@ -143,6 +144,8 @@ export function ruleDefinitionToSoloSpec(
     name: rule.name,
     description: rule.description,
     sequenceMode: toSequenceMode(rule),
+    sequenceKind: rule.sequenceKind,
+    changesTyping: rule.changesTyping,
     runs: rule.runs,
     letterCount: rule.letterCount,
     limitMs,
@@ -157,8 +160,15 @@ export function ruleDefinitionToSoloSpec(
   };
 }
 
-export function ruleDefinitionToDuelSpec(rule: RuleDefinition): DuelChallengeSpec {
+export function ruleDefinitionToDuelSpec(
+  rule: RuleDefinition,
+  dayCompanionRules?: readonly (RuleDefinition | undefined | null)[]
+): DuelChallengeSpec {
   const index = Math.max(0, DUEL_RULES.findIndex((r) => r.ruleId === rule.ruleId));
+  const effectiveSeriesFormat = resolveDaily1v1SeriesFormat(
+    [rule, ...(dayCompanionRules ?? [])],
+    rule.seriesFormat ?? 3
+  );
   return {
     index,
     ruleId: rule.ruleId,
@@ -167,7 +177,9 @@ export function ruleDefinitionToDuelSpec(rule: RuleDefinition): DuelChallengeSpe
     name: rule.name,
     description: rule.description,
     sequenceMode: toSequenceMode(rule),
-    seriesFormat: rule.seriesFormat ?? 3,
+    sequenceKind: rule.sequenceKind,
+    changesTyping: Boolean(rule.changesTyping || dayCompanionRules?.some((r) => r?.changesTyping)),
+    seriesFormat: effectiveSeriesFormat,
     runs: rule.runs,
     letterCount: rule.letterCount,
     roundLimitMs: rule.limitMs,
@@ -187,10 +199,14 @@ export function getSoloChallengeByRuleId(ruleId: string, dayKey: string): SoloCh
   return ruleDefinitionToSoloSpec(rule, getDayNumber(dayKey));
 }
 
-export function getDuelChallengeByRuleId(ruleId: string): DuelChallengeSpec {
+export function getDuelChallengeByRuleId(
+  ruleId: string,
+  soloRuleId?: string | undefined
+): DuelChallengeSpec {
   const found = getRuleById(ruleId);
   const rule = found && found.mode === '1v1' ? found : DUEL_RULES[0]!;
-  return ruleDefinitionToDuelSpec(rule);
+  const soloRule = soloRuleId ? getRuleById(soloRuleId) : undefined;
+  return ruleDefinitionToDuelSpec(rule, soloRule ? [soloRule] : undefined);
 }
 
 export function getSoloChallengeForDay(dayKey: string): SoloChallengeSpec {
@@ -201,8 +217,9 @@ export function getSoloChallengeForDay(dayKey: string): SoloChallengeSpec {
 
 export function getDuelChallengeForDay(dayKey: string): DuelChallengeSpec {
   const dayNumber = getDayNumber(dayKey);
+  const soloRule = pickNoRepeatRuleForDayNumber('solo', SOLO_RULES, dayNumber);
   const rule = pickNoRepeatRuleForDayNumber('1v1', DUEL_RULES, dayNumber);
-  return ruleDefinitionToDuelSpec(rule);
+  return ruleDefinitionToDuelSpec(rule, [soloRule]);
 }
 
 export const SOLO_TROLL_BANK: Record<SoloDailyKind, readonly [string, string, string]> = {
@@ -333,7 +350,7 @@ export function getDailyMetadataFromLockedSchedule(
     ? getSoloChallengeByRuleId(schedule.soloRuleId, dayKey)
     : getSoloChallengeForDay(dayKey);
   const duel = schedule
-    ? getDuelChallengeByRuleId(schedule.duelRuleId)
+    ? getDuelChallengeByRuleId(schedule.duelRuleId, schedule.soloRuleId)
     : getDuelChallengeForDay(dayKey);
   const formattedDate = formatUtcPostDate(dayKey);
   const dayNumber = getDayNumber(dayKey);

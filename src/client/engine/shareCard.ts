@@ -2,7 +2,11 @@ import { resolveFriendlyTimeZoneName } from '../../shared/calendar';
 import { formatPlacementLabel, getTierInfo, isPlaced } from '../../shared/elo';
 import { ALPHABET } from '../../shared/sequences';
 import { getFlagRawSvg } from '../components/flagUtils';
+import { copyTextToClipboard } from '../utils/clipboard';
+import { resolveRuntimeSubredditName } from '../utils/subreddit';
 import { formatMs } from './typingEngine';
+
+export { copyTextToClipboard };
 
 export type ShareCardOpponent = {
   username: string;
@@ -644,7 +648,7 @@ export async function renderShareCardBlob(params: ShareCardParams): Promise<Blob
   ctx.lineTo(contentX + contentW, footerY - 38);
   ctx.stroke();
 
-  const cleanSub = (params.subredditName ?? 'atoz_1v1_dev').replace(/^r\//i, '');
+  const cleanSub = resolveRuntimeSubredditName(params.subredditName);
   const footerLink = params.postUrl
     ? params.postUrl.replace(/^https?:\/\/(www\.)?/, '').slice(0, 58)
     : `reddit.com/r/${cleanSub}`;
@@ -664,7 +668,7 @@ export async function renderShareCardBlob(params: ShareCardParams): Promise<Blob
 }
 
 export function formatShareTextFallback(params: ShareCardParams): string {
-  const cleanSub = (params.subredditName ?? 'atoz_1v1_dev').replace(/^r\//i, '');
+  const cleanSub = resolveRuntimeSubredditName(params.subredditName);
   const timePart = params.timeMs !== null ? ` ${formatMs(params.timeMs)}` : '';
   const rankPart =
     params.rankToday !== null && params.rankToday !== undefined ? ` | #${params.rankToday} today` : '';
@@ -674,39 +678,6 @@ export function formatShareTextFallback(params: ShareCardParams): string {
       : '';
   const streakPart = params.streak > 0 ? ` | 🔥${params.streak}d` : '';
   return `AtoZ Day ${params.postNumber} · ${params.challengeName}${timePart}${rankPart}${eloPart}${streakPart} — Beat me on r/${cleanSub}`;
-}
-
-export async function copyTextToClipboard(text: string): Promise<boolean> {
-  try {
-    if (
-      typeof navigator !== 'undefined' &&
-      navigator.clipboard &&
-      typeof navigator.clipboard.writeText === 'function'
-    ) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // Fall back to execCommand below in restricted webviews
-  }
-
-  try {
-    if (typeof document !== 'undefined') {
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      ta.setAttribute('readonly', 'true');
-      ta.style.position = 'fixed';
-      ta.style.left = '-9999px';
-      document.body.appendChild(ta);
-      ta.select();
-      const copied = document.execCommand('copy');
-      document.body.removeChild(ta);
-      return copied;
-    }
-  } catch {
-    // Ignore DOM clipboard restriction
-  }
-  return false;
 }
 
 export async function copyShareCardOrText(

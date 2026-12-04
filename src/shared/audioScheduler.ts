@@ -6,7 +6,7 @@
 export const MIN_AUDIO_OFFSET_MS = -300;
 export const MAX_AUDIO_OFFSET_MS = 300;
 export const DEFAULT_COUNTDOWN_LEAD_IN_SEC = 0.15;
-export const VOICE_DUCK_GAIN_MULTIPLIER = 0.4; // Duck music by 60% while voice plays
+export const VOICE_DUCK_GAIN_MULTIPLIER = 0.25; // Duck music to 25% while voice, rule clips, or countdown plays
 export const VOICE_CANCEL_FADE_SEC = 0.03; // 30ms click-free cancel ramp
 
 export type CountdownStepSchedule = {

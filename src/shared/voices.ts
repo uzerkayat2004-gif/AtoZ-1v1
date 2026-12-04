@@ -234,7 +234,39 @@ export type VoiceCategory =
   | 'explain_custom_vowel_free'
   | 'explain_custom_blackout'
   | 'explain_custom_mirror'
-  | 'explain_custom_sudden_death';
+  | 'explain_custom_sudden_death'
+  | 'explain_feature_ranked'
+  | 'explain_feature_invite'
+  | 'explain_feature_challenges'
+  | 'explain_feature_dojo'
+  | 'explain_feature_sprint'
+  | 'explain_feature_rankings'
+  | 'explain_feature_career'
+  | 'round_1_win'
+  | 'round_1_lose'
+  | 'round_1_draw'
+  | 'round_2_win'
+  | 'round_2_lose'
+  | 'round_2_draw'
+  | 'round_3_win'
+  | 'round_3_lose'
+  | 'round_3_draw'
+  | 'round_4_win'
+  | 'round_4_lose'
+  | 'round_4_draw'
+  | 'round_5_win'
+  | 'round_5_lose'
+  | 'round_5_draw'
+  | 'match_win'
+  | 'match_lose';
+
+export function resolveRoundResultVoiceCategory(
+  roundNumber: number,
+  outcome: 'win' | 'lose' | 'draw'
+): VoiceCategory {
+  const clamped = Math.max(1, Math.min(5, Math.floor(roundNumber)));
+  return `round_${clamped}_${outcome}` as VoiceCategory;
+}
 
 /**
  * Single source of truth: resolves the explainer clip ID strictly by canonical ruleId.

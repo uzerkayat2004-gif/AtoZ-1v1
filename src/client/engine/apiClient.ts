@@ -1,5 +1,7 @@
+import type { MusicTrackId } from '../../shared/musicTracks';
 import type {
   BoardTabId,
+  BotDojoSession,
   ChallengeSuggestRequest,
   ChallengeSuggestResponse,
   CupFinishMatchRequest,
@@ -30,6 +32,7 @@ import type {
   RankedStanding,
   RankingScope,
   SequenceMode,
+  SeriesFormat,
   ShareRequest,
   ShareResponse,
   SoloFinishRequest,
@@ -339,7 +342,16 @@ export const apiClient = {
     });
   },
   updatePreferences(
-    prefs: boolean | { showRankFlair?: boolean; challengeLeadAlerts?: boolean }
+    prefs:
+      | boolean
+      | {
+          showRankFlair?: boolean;
+          challengeLeadAlerts?: boolean;
+          musicTrackId?: MusicTrackId;
+          musicVolume?: number;
+          musicEnabled?: boolean;
+          battleMusicInMatches?: boolean;
+        }
   ): Promise<{ profile: PlayerProfile | null }> {
     const body = typeof prefs === 'boolean' ? { showRankFlair: prefs } : prefs;
     return fetchJson<{ profile: PlayerProfile | null }>('/api/profile/preferences', {
@@ -376,6 +388,144 @@ export const apiClient = {
       },
       3
     );
+  },
+  getCupMatchState(
+    matchId: string,
+    dayKey?: string
+  ): Promise<{ session: CupStartMatchResponse; serverNow: number }> {
+    const qs = new URLSearchParams({ matchId });
+    if (dayKey) qs.set('dayKey', dayKey);
+    return fetchJson<{ session: CupStartMatchResponse; serverNow: number }>(
+      `/api/cup/match/state?${qs.toString()}`,
+      { cache: 'no-store' }
+    );
+  },
+  startCupRound(
+    matchId: string,
+    round: number,
+    dayKey?: string
+  ): Promise<{ session: CupStartMatchResponse; serverNow: number }> {
+    return fetchJson<{ session: CupStartMatchResponse; serverNow: number }>(
+      '/api/cup/match/round/start',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ matchId, round, dayKey }),
+      }
+    );
+  },
+  readyCupMatch(
+    matchId: string,
+    dayKey?: string
+  ): Promise<{ session: CupStartMatchResponse; serverNow: number }> {
+    return fetchJson<{ session: CupStartMatchResponse; serverNow: number }>(
+      '/api/cup/match/ready',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ matchId, dayKey }),
+      }
+    );
+  },
+  finishCupRound(body: {
+    dayKey: string;
+    matchId: string;
+    round: number;
+    keyLog: KeyLogEntry[];
+    falseStarted: boolean;
+    timedOut: boolean;
+    practiceGuideUsed?: boolean;
+  }): Promise<{
+    finished: boolean;
+    session: CupStartMatchResponse;
+    finishResponse?: CupFinishMatchResponse | undefined;
+    serverNow: number;
+  }> {
+    return fetchJson(
+      '/api/cup/match/round/finish',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      },
+      3
+    );
+  },
+  abandonCupMatch(): Promise<{ ok: boolean }> {
+    return fetchJson<{ ok: boolean }>('/api/cup/match/abandon', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+  },
+  startDojo(body: {
+    botId: string;
+    sequenceMode: SequenceMode;
+    seriesFormat: SeriesFormat;
+  }): Promise<{ session: BotDojoSession; serverNow: number }> {
+    return fetchJson<{ session: BotDojoSession; serverNow: number }>('/api/dojo/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  },
+  getDojoState(dojoId: string): Promise<{ session: BotDojoSession; serverNow: number }> {
+    return fetchJson<{ session: BotDojoSession; serverNow: number }>(
+      `/api/dojo/state?dojoId=${encodeURIComponent(dojoId)}`,
+      { cache: 'no-store' }
+    );
+  },
+  startDojoRound(
+    dojoId: string,
+    round: number
+  ): Promise<{ session: BotDojoSession; serverNow: number }> {
+    return fetchJson<{ session: BotDojoSession; serverNow: number }>('/api/dojo/round/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dojoId, round }),
+    });
+  },
+  readyDojo(dojoId: string): Promise<{ session: BotDojoSession; serverNow: number }> {
+    return fetchJson<{ session: BotDojoSession; serverNow: number }>('/api/dojo/ready', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dojoId }),
+    });
+  },
+  finishDojoRound(body: {
+    dojoId: string;
+    round: number;
+    keyLog: KeyLogEntry[];
+    falseStarted: boolean;
+    timedOut: boolean;
+  }): Promise<{
+    finished: boolean;
+    session: BotDojoSession;
+    summary?: {
+      won: boolean;
+      playerScore: number;
+      opponentScore: number;
+      bestSplitMs: number;
+      avgAccuracyPct: number;
+    };
+    serverNow: number;
+  }> {
+    return fetchJson(
+      '/api/dojo/round/finish',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      },
+      3
+    );
+  },
+  abandonDojo(): Promise<{ ok: boolean }> {
+    return fetchJson<{ ok: boolean }>('/api/dojo/abandon', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
   },
   getCupWatch(
     matchId: string,
@@ -675,6 +825,15 @@ export const apiClient = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ dayKey, ruleId }),
+    });
+  },
+  markVoiceFeatureExplainerSeen(
+    featureId: string
+  ): Promise<{ ok: boolean; persisted: boolean }> {
+    return fetchJson('/api/voice/feature-explainer-seen', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ featureId }),
     });
   },
 };

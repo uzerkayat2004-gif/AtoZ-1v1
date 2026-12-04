@@ -4,6 +4,7 @@ import {
   SoundEngine,
   type VoiceCategory,
 } from '../src/client/engine/soundEngine';
+import { VOICE_DUCK_GAIN_MULTIPLIER } from '../src/shared/audioScheduler';
 
 type MockAudioBuffer = {
   length: number;
@@ -114,6 +115,10 @@ class MockAudioContext {
     return src;
   }
 
+  async suspend(): Promise<void> {
+    this.state = 'suspended';
+  }
+
   async resume(): Promise<void> {
     this.resumeCalls += 1;
     this.state = 'running';
@@ -200,7 +205,7 @@ describe('soundEngine WebView audio routing, sequencing, ducking & lobby music',
         } else if (url.includes('music/lose')) {
           kind = 2;
           durCs = 12; // 120ms sting
-        } else if (url.includes('music/lobby')) {
+        } else if (url.includes('audio/music/')) {
           kind = 3;
           durCs = 40;
         } else if (url.includes('audio/voice/')) {
@@ -230,13 +235,15 @@ describe('soundEngine WebView audio routing, sequencing, ducking & lobby music',
     );
   });
 
-  it('defaults musicVolume to 0.35 and keeps voice/captions ON, master mute OFF, offset 0', () => {
+  it('defaults musicVolume to 0.35, chill-lofi track, battleMusicInMatches false, voice/captions ON, mute OFF', () => {
     const engine = new SoundEngine();
     expect(engine.getMix()).toEqual({
       sfxVolume: 0.85,
       voiceVolume: 0.9,
       musicVolume: 0.35,
       musicEnabled: true,
+      musicTrackId: 'chill-lofi',
+      battleMusicInMatches: false,
       masterMuted: false,
       voiceEnabled: true,
       captionsEnabled: true,
@@ -244,14 +251,17 @@ describe('soundEngine WebView audio routing, sequencing, ducking & lobby music',
     });
   });
 
-  it('preloads voice manifest and clips immediately on unlockFromGesture', async () => {
+  it('preloads stings, SFX and voice manifest on unlockFromGesture without eagerly fetching unselected BGM loops', async () => {
     const engine = new SoundEngine();
     engine.unlockFromGesture();
     await flushMicrotasks(12);
 
     expect(fetchedUrls).toContain('https://atoz.devvit.net/webview/build-42/audio/voice/manifest.json');
-    expect(fetchedUrls).toContain('https://atoz.devvit.net/webview/build-42/audio/music/lobby.mp3');
+    expect(fetchedUrls).toContain('https://atoz.devvit.net/webview/build-42/audio/music/win.mp3');
     expect(fetchedUrls).toContain('https://atoz.devvit.net/webview/build-42/audio/voice/roast_solo_fail/1.mp3');
+    // Unselected BGM loops stay unloaded until selected/started lazily
+    expect(fetchedUrls.some((u) => u.includes('chill-lofi.mp3'))).toBe(false);
+    expect(fetchedUrls.some((u) => u.includes('synthwave-drive.mp3'))).toBe(false);
     expect(contexts[0]?.decodedCount).toBeGreaterThanOrEqual(6);
   });
 
@@ -316,7 +326,7 @@ describe('soundEngine WebView audio routing, sequencing, ducking & lobby music',
     expect(secondRes.category).toBe('roast_lost_player');
   });
 
-  it('enforces autoplay for lobby loop, fades off for race, and ducks music to 20% during voice', async () => {
+  it('enforces autoplay for lobby loop, lazily loads chill-lofi, fades off for race, and ducks music to 25% during voice', async () => {
     vi.spyOn(console, 'info').mockImplementation(() => undefined);
     const engine = new SoundEngine();
 
@@ -325,28 +335,29 @@ describe('soundEngine WebView audio routing, sequencing, ducking & lobby music',
     await flushMicrotasks(6);
     expect(contexts).toHaveLength(0);
 
-    // First tap unlocks & starts looping lobby track
+    // First tap unlocks & lazily starts looping selected default track (chill-lofi)
     engine.unlockFromGesture();
     await new Promise((r) => setTimeout(r, 40));
     const ctx = contexts[0]!;
     const lobbySrc = ctx.startedSources.find((s) => s.kind === 'lobby');
     expect(lobbySrc).toBeDefined();
     expect(lobbySrc?.loop).toBe(true);
+    expect(fetchedUrls.some((u) => u.includes('chill-lofi.mp3'))).toBe(true);
 
-    // Playing a voice line ducks music by 60% (to 40% of 0.35 = 0.14) and restores on end
-    const lobbyGain = ctx.gains[3]!;
+    // Playing a voice line ducks music smoothly to 25% (0.35 * 0.25 = 0.0875) and restores on end
+    const lobbyGain = ctx.gains[4]!;
     const playPromise = engine.playVoiceLine('hype_win');
     await flushMicrotasks(6);
     expect(engine.isVoiceDuckingMusic()).toBe(true);
     const duckCalls = lobbyGain.gain.setTargetAtTime.mock.calls.map((c) => Number(c[0]));
-    expect(duckCalls.some((v) => Math.abs(v - 0.35 * 0.4) < 0.005)).toBe(true);
+    expect(duckCalls.some((v) => Math.abs(v - 0.35 * VOICE_DUCK_GAIN_MULTIPLIER) < 0.005)).toBe(true);
 
     await playPromise;
     expect(engine.isVoiceDuckingMusic()).toBe(false);
     const afterRestore = lobbyGain.gain.setTargetAtTime.mock.calls.at(-1)?.[0] as number;
     expect(Math.abs(afterRestore - 0.35)).toBeLessThan(0.005);
 
-    // Entering countdown/race stops lobby music cleanly
+    // Entering countdown/race stops lobby music cleanly (unless Battle Mode is enabled)
     engine.setLobbyMusicWanted(false, 20);
     await new Promise((r) => setTimeout(r, 50));
     expect(ctx.stoppedSources).toBeGreaterThanOrEqual(1);

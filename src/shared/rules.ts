@@ -47,6 +47,7 @@ export type RuleDefinition = {
   pressureShrink?: boolean | undefined;
   mixedBo7?: boolean | undefined;
   voiceCharacter?: 'gremlin' | undefined;
+  changesTyping: boolean;
 };
 
 export type LockedDailySchedule = {
@@ -88,6 +89,31 @@ export function resolveRuleIdByModeAndLegacyKind(
   legacyKind: string
 ): string | undefined {
   return RULE_REGISTRY.find((r) => r.mode === mode && r.legacyKind === legacyKind)?.ruleId;
+}
+
+/**
+ * Hard challenges that change WHAT you type or the order (`changesTyping = true`)
+ * run as 1 round (Bo1) in 1v1 daily matches. Plain A-Z and penalty-only rules
+ * keep their default format (Best of 3 / Best of 5).
+ */
+export function resolveDaily1v1SeriesFormat(
+  rules: readonly (Pick<RuleDefinition, 'changesTyping'> | undefined | null)[],
+  defaultFormat: 1 | 3 | 5 | 7 = 3
+): 1 | 3 | 5 | 7 {
+  if (rules.some((r) => Boolean(r?.changesTyping))) {
+    return 1;
+  }
+  return defaultFormat;
+}
+
+export function formatSeriesFormatLabel(seriesFormat: 1 | 3 | 5 | 7): string {
+  if (seriesFormat === 1) return '1 round';
+  return `Best of ${seriesFormat}`;
+}
+
+export function formatSeriesFormatShort(seriesFormat: 1 | 3 | 5 | 7): string {
+  if (seriesFormat === 1) return '1 round';
+  return `Bo${seriesFormat}`;
 }
 
 const BO7_ROUND_SEQUENCE_KINDS: readonly RuleSequenceKind[] = [

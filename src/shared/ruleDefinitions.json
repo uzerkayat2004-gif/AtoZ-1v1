@@ -11,7 +11,8 @@
     "runs": 1,
     "letterCount": 26,
     "limitMs": 10000,
-    "parMs": 11000
+    "parMs": 11000,
+    "changesTyping": false
   },
   {
     "ruleId": "solo:classic-sprint",
@@ -25,7 +26,8 @@
     "runs": 1,
     "letterCount": 26,
     "limitMs": 20000,
-    "parMs": 11000
+    "parMs": 11000,
+    "changesTyping": false
   },
   {
     "ruleId": "solo:reverse",
@@ -39,7 +41,8 @@
     "runs": 1,
     "letterCount": 26,
     "limitMs": 20000,
-    "parMs": 14000
+    "parMs": 14000,
+    "changesTyping": true
   },
   {
     "ruleId": "solo:every-other",
@@ -53,7 +56,8 @@
     "runs": 1,
     "letterCount": 13,
     "limitMs": 15000,
-    "parMs": 8000
+    "parMs": 8000,
+    "changesTyping": true
   },
   {
     "ruleId": "solo:double-vowels",
@@ -67,7 +71,8 @@
     "runs": 1,
     "letterCount": 31,
     "limitMs": 24000,
-    "parMs": 14000
+    "parMs": 14000,
+    "changesTyping": true
   },
   {
     "ruleId": "solo:no-mistakes",
@@ -82,7 +87,8 @@
     "letterCount": 26,
     "limitMs": 22000,
     "parMs": 12000,
-    "suddenDeath": true
+    "suddenDeath": true,
+    "changesTyping": false
   },
   {
     "ruleId": "solo:blind-after-5",
@@ -97,7 +103,8 @@
     "letterCount": 26,
     "limitMs": 30000,
     "parMs": 26000,
-    "blindAfterIndex": 5
+    "blindAfterIndex": 5,
+    "changesTyping": true
   },
   {
     "ruleId": "solo:random-letters",
@@ -111,7 +118,8 @@
     "runs": 1,
     "letterCount": 26,
     "limitMs": 25000,
-    "parMs": 16000
+    "parMs": 16000,
+    "changesTyping": true
   },
   {
     "ruleId": "solo:speed-ladder",
@@ -125,7 +133,8 @@
     "runs": 1,
     "letterCount": 39,
     "limitMs": 26000,
-    "parMs": 16500
+    "parMs": 16500,
+    "changesTyping": true
   },
   {
     "ruleId": "solo:triple-run",
@@ -139,7 +148,8 @@
     "runs": 3,
     "letterCount": 78,
     "limitMs": 30000,
-    "parMs": 30000
+    "parMs": 30000,
+    "changesTyping": true
   },
   {
     "ruleId": "solo:alphabet-sandwich",
@@ -153,7 +163,8 @@
     "runs": 1,
     "letterCount": 26,
     "limitMs": 28000,
-    "parMs": 17000
+    "parMs": 17000,
+    "changesTyping": true
   },
   {
     "ruleId": "solo:skip-two",
@@ -167,7 +178,8 @@
     "runs": 1,
     "letterCount": 9,
     "limitMs": 14000,
-    "parMs": 7000
+    "parMs": 7000,
+    "changesTyping": true
   },
   {
     "ruleId": "solo:capitals-only",
@@ -182,7 +194,8 @@
     "letterCount": 26,
     "limitMs": 25000,
     "parMs": 13500,
-    "requireShift": true
+    "requireShift": true,
+    "changesTyping": true
   },
   {
     "ruleId": "solo:typo-tax",
@@ -197,7 +210,8 @@
     "letterCount": 26,
     "limitMs": 24000,
     "parMs": 12000,
-    "typoTaxMs": 500
+    "typoTaxMs": 500,
+    "changesTyping": false
   },
   {
     "ruleId": "solo:memory-flash",
@@ -212,7 +226,8 @@
     "letterCount": 26,
     "limitMs": 35000,
     "parMs": 22000,
-    "memoryFlashMs": 3000
+    "memoryFlashMs": 3000,
+    "changesTyping": true
   },
   {
     "ruleId": "solo:countdown-sprint",
@@ -227,7 +242,8 @@
     "letterCount": 104,
     "limitMs": 10000,
     "parMs": 10000,
-    "countdownSprint": true
+    "countdownSprint": true,
+    "changesTyping": false
   },
   {
     "ruleId": "duel:random-letters",
@@ -242,7 +258,8 @@
     "letterCount": 26,
     "limitMs": 30000,
     "parMs": 16000,
-    "seriesFormat": 3
+    "seriesFormat": 3,
+    "changesTyping": true
   },
   {
     "ruleId": "duel:mirror-duel",
@@ -258,7 +275,8 @@
     "limitMs": 45000,
     "parMs": 30000,
     "seriesFormat": 3,
-    "mirrored": true
+    "mirrored": true,
+    "changesTyping": true
   },
   {
     "ruleId": "duel:sudden-death",
@@ -274,7 +292,8 @@
     "limitMs": 30000,
     "parMs": 12000,
     "seriesFormat": 3,
-    "suddenDeath": true
+    "suddenDeath": true,
+    "changesTyping": false
   },
   {
     "ruleId": "duel:handicap",
@@ -290,7 +309,8 @@
     "limitMs": 30000,
     "parMs": 11000,
     "seriesFormat": 3,
-    "handicapEnabled": true
+    "handicapEnabled": true,
+    "changesTyping": false
   },
   {
     "ruleId": "duel:relay",
@@ -305,7 +325,8 @@
     "letterCount": 52,
     "limitMs": 55000,
     "parMs": 25000,
-    "seriesFormat": 3
+    "seriesFormat": 3,
+    "changesTyping": true
   },
   {
     "ruleId": "duel:first-to-3",
@@ -320,7 +341,8 @@
     "letterCount": 26,
     "limitMs": 30000,
     "parMs": 11000,
-    "seriesFormat": 5
+    "seriesFormat": 5,
+    "changesTyping": false
   },
   {
     "ruleId": "duel:tug-of-war",
@@ -336,7 +358,8 @@
     "limitMs": 30000,
     "parMs": 11000,
     "seriesFormat": 3,
-    "tugOfWar": true
+    "tugOfWar": true,
+    "changesTyping": false
   },
   {
     "ruleId": "duel:steal",
@@ -352,7 +375,8 @@
     "limitMs": 30000,
     "parMs": 12000,
     "seriesFormat": 3,
-    "stealOnMistake": true
+    "stealOnMistake": true,
+    "changesTyping": false
   },
   {
     "ruleId": "duel:pressure",
@@ -368,7 +392,8 @@
     "limitMs": 30000,
     "parMs": 12000,
     "seriesFormat": 3,
-    "pressureShrink": true
+    "pressureShrink": true,
+    "changesTyping": false
   },
   {
     "ruleId": "duel:bo7-mixed",
@@ -384,7 +409,8 @@
     "limitMs": 35000,
     "parMs": 14000,
     "seriesFormat": 7,
-    "mixedBo7": true
+    "mixedBo7": true,
+    "changesTyping": false
   },
   {
     "ruleId": "duel:ranked",
@@ -399,7 +425,8 @@
     "letterCount": 26,
     "limitMs": 30000,
     "parMs": 11000,
-    "seriesFormat": 3
+    "seriesFormat": 3,
+    "changesTyping": false
   },
   {
     "ruleId": "twist:reverse",
@@ -413,7 +440,8 @@
     "runs": 1,
     "letterCount": 26,
     "limitMs": 30000,
-    "parMs": 14000
+    "parMs": 14000,
+    "changesTyping": true
   },
   {
     "ruleId": "twist:skip",
@@ -427,7 +455,8 @@
     "runs": 1,
     "letterCount": 13,
     "limitMs": 25000,
-    "parMs": 8000
+    "parMs": 8000,
+    "changesTyping": true
   },
   {
     "ruleId": "twist:sudden-death",
@@ -442,7 +471,8 @@
     "letterCount": 26,
     "limitMs": 30000,
     "parMs": 12000,
-    "suddenDeath": true
+    "suddenDeath": true,
+    "changesTyping": false
   },
   {
     "ruleId": "twist:vowel-free",
@@ -456,7 +486,8 @@
     "runs": 1,
     "letterCount": 21,
     "limitMs": 30000,
-    "parMs": 12000
+    "parMs": 12000,
+    "changesTyping": true
   },
   {
     "ruleId": "twist:blackout",
@@ -472,7 +503,8 @@
     "limitMs": 45000,
     "parMs": 28000,
     "clickOnly": true,
-    "blackoutAfterMs": 3000
+    "blackoutAfterMs": 3000,
+    "changesTyping": true
   },
   {
     "ruleId": "twist:mirror",
@@ -488,7 +520,8 @@
     "limitMs": 45000,
     "parMs": 30000,
     "clickOnly": true,
-    "mirrored": true
+    "mirrored": true,
+    "changesTyping": true
   },
   {
     "ruleId": "twist:double-vowels",
@@ -502,7 +535,8 @@
     "runs": 1,
     "letterCount": 31,
     "limitMs": 35000,
-    "parMs": 14000
+    "parMs": 14000,
+    "changesTyping": true
   },
   {
     "ruleId": "twist:blind-5",
@@ -517,7 +551,8 @@
     "letterCount": 26,
     "limitMs": 45000,
     "parMs": 26000,
-    "blindAfterIndex": 5
+    "blindAfterIndex": 5,
+    "changesTyping": true
   },
   {
     "ruleId": "twist:shuffled-sprint",
@@ -531,7 +566,8 @@
     "runs": 1,
     "letterCount": 26,
     "limitMs": 35000,
-    "parMs": 16000
+    "parMs": 16000,
+    "changesTyping": true
   },
   {
     "ruleId": "twist:half-reverse",
@@ -545,7 +581,8 @@
     "runs": 1,
     "letterCount": 26,
     "limitMs": 35000,
-    "parMs": 15000
+    "parMs": 15000,
+    "changesTyping": true
   },
   {
     "ruleId": "troll:gremlin",
@@ -560,7 +597,8 @@
     "letterCount": 26,
     "limitMs": 40000,
     "parMs": 13500,
-    "voiceCharacter": "gremlin"
+    "voiceCharacter": "gremlin",
+    "changesTyping": false
   },
   {
     "ruleId": "cup:daily",
@@ -575,7 +613,8 @@
     "letterCount": 26,
     "limitMs": 30000,
     "parMs": 11000,
-    "seriesFormat": 3
+    "seriesFormat": 3,
+    "changesTyping": false
   },
   {
     "ruleId": "custom:classic",
@@ -589,7 +628,8 @@
     "runs": 1,
     "letterCount": 26,
     "limitMs": 30000,
-    "parMs": 11000
+    "parMs": 11000,
+    "changesTyping": false
   },
   {
     "ruleId": "custom:reverse",
@@ -603,7 +643,8 @@
     "runs": 1,
     "letterCount": 26,
     "limitMs": 30000,
-    "parMs": 14000
+    "parMs": 14000,
+    "changesTyping": true
   },
   {
     "ruleId": "custom:skip",
@@ -617,7 +658,8 @@
     "runs": 1,
     "letterCount": 13,
     "limitMs": 25000,
-    "parMs": 8000
+    "parMs": 8000,
+    "changesTyping": true
   },
   {
     "ruleId": "custom:vowel-free",
@@ -631,7 +673,8 @@
     "runs": 1,
     "letterCount": 21,
     "limitMs": 30000,
-    "parMs": 12000
+    "parMs": 12000,
+    "changesTyping": true
   },
   {
     "ruleId": "custom:blackout",
@@ -647,7 +690,8 @@
     "limitMs": 45000,
     "parMs": 28000,
     "clickOnly": true,
-    "blackoutImmediate": true
+    "blackoutImmediate": true,
+    "changesTyping": true
   },
   {
     "ruleId": "custom:mirror",
@@ -663,7 +707,8 @@
     "limitMs": 45000,
     "parMs": 30000,
     "clickOnly": true,
-    "mirrored": true
+    "mirrored": true,
+    "changesTyping": true
   },
   {
     "ruleId": "custom:sudden-death",
@@ -678,6 +723,7 @@
     "letterCount": 26,
     "limitMs": 30000,
     "parMs": 12000,
-    "suddenDeath": true
+    "suddenDeath": true,
+    "changesTyping": false
   }
 ]

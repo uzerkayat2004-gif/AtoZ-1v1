@@ -31,8 +31,9 @@ import {
   getTwistSpecByRuleId,
 } from '../../shared/twists';
 import { getRuleById } from '../../shared/rules';
+import { isValidMusicTrackId, type MusicTrackId } from '../../shared/musicTracks';
 import { sanitizeFriendTauntConfig } from '../../shared/taunts';
-import { validateKeyLog } from '../../shared/validation';
+import { describeValidationRejection, validateKeyLog } from '../../shared/validation';
 import type {
   BoardTabId,
   ChallengeSuggestRequest,
@@ -52,13 +53,28 @@ import type {
   TwistStartResponse,
 } from '../../shared/types';
 import {
+  abandonActiveCupSession,
+  getActiveCupSessionForInit,
   getCupMatchWatchData,
   getCupSummaryForInit,
   getCupTournamentView,
   joinTodaysCup,
+  markCupMatchReady,
   startCupMatchSession,
+  startCupRoundCountdown,
   submitCupMatchFinish,
+  submitCupRoundFinish,
+  syncCupMatchSessionState,
 } from '../core/cupEngine';
+import {
+  abandonBotDojoSession,
+  getActiveDojoSessionForInit,
+  markBotDojoReady,
+  startBotDojoRoundCountdown,
+  startBotDojoSession,
+  submitBotDojoRoundFinish,
+  syncBotDojoSession,
+} from '../core/dojoEngine';
 import {
   forfeitActiveMatch,
   fetchSyncedMatchState,
@@ -132,7 +148,15 @@ import { v14Routes } from './v14Routes';
 export const api = new Hono();
 api.route('/', v14Routes);
 
+function isEvergreenDemoPost(postData: unknown): boolean {
+  if (!postData || typeof postData !== 'object') return false;
+  if ('demoPost' in postData && postData.demoPost === true) return true;
+  if ('evergreen' in postData && postData.evergreen === true) return true;
+  return false;
+}
+
 function readDayKeyFromPostData(postData: unknown): string | null {
+  if (isEvergreenDemoPost(postData)) return null;
   if (!postData || typeof postData !== 'object') return null;
   if ('dayKey' in postData && typeof postData.dayKey === 'string' && isValidDayKey(postData.dayKey)) {
     return postData.dayKey;
@@ -195,8 +219,9 @@ api.get('/init', async (c) => {
     userAgent: c.req.header('user-agent'),
   });
 
+  const evergreenDemoPost = isEvergreenDemoPost(context.postData);
   let postDayKey = readDayKeyFromPostData(context.postData);
-  if (!postDayKey && postId) {
+  if (!evergreenDemoPost && !postDayKey && postId) {
     const storedDay = await redis.get(REDIS_KEYS.postDay(postId));
     if (storedDay && isValidDayKey(storedDay)) {
       postDayKey = storedDay;
@@ -239,6 +264,9 @@ api.get('/init', async (c) => {
     activity,
     rankedStanding,
     customChallenge,
+    activeMatch,
+    activeCupSession,
+    activeDojoSession,
   ] = await Promise.all([
     getOrAssignPostNumber(todayKey, false),
     activePostDayKey === todayKey
@@ -260,6 +288,23 @@ api.get('/init', async (c) => {
           dayKey: todayKey,
           nowMs,
         })
+      : Promise.resolve(null),
+    viewerId && !isPastDayPost && !customChallengeId
+      ? (async () => {
+          const mid = await redis.get(REDIS_KEYS.userMatch(viewerId));
+          if (!mid) return null;
+          const synced = await fetchSyncedMatchState(mid, viewerId);
+          if (!synced || synced.status === 'finished' || synced.status === 'cancelled') {
+            return null;
+          }
+          return synced;
+        })()
+      : Promise.resolve(null),
+    viewerId && !isPastDayPost && !customChallengeId
+      ? getActiveCupSessionForInit(viewerId, todayKey, nowMs)
+      : Promise.resolve(null),
+    viewerId && !isPastDayPost && !customChallengeId
+      ? getActiveDojoSessionForInit(viewerId, nowMs)
       : Promise.resolve(null),
   ]);
 
@@ -321,6 +366,9 @@ api.get('/init', async (c) => {
     customChallenge,
     postedResultToday: Boolean(postedCommentLock),
     voiceState,
+    activeMatch,
+    activeCupSession,
+    activeDojoSession,
     boards,
   };
 
@@ -393,21 +441,41 @@ api.post('/profile/preferences', async (c) => {
   const body = await c.req.json<{
     showRankFlair?: boolean;
     challengeLeadAlerts?: boolean;
+    musicTrackId?: MusicTrackId;
+    musicVolume?: number;
+    musicEnabled?: boolean;
+    battleMusicInMatches?: boolean;
   }>();
+  const hasShowRankFlair = typeof body.showRankFlair === 'boolean';
+  const hasLeadAlerts = typeof body.challengeLeadAlerts === 'boolean';
+  const hasMusicTrack = isValidMusicTrackId(body.musicTrackId);
+  const hasMusicVolume =
+    typeof body.musicVolume === 'number' && Number.isFinite(body.musicVolume);
+  const hasMusicEnabled = typeof body.musicEnabled === 'boolean';
+  const hasBattleMusic = typeof body.battleMusicInMatches === 'boolean';
+
   if (
-    typeof body.showRankFlair !== 'boolean' &&
-    typeof body.challengeLeadAlerts !== 'boolean'
+    !hasShowRankFlair &&
+    !hasLeadAlerts &&
+    !hasMusicTrack &&
+    !hasMusicVolume &&
+    !hasMusicEnabled &&
+    !hasBattleMusic
   ) {
     return c.json({ error: 'Invalid preferences payload.' }, 400);
   }
   const updated = await updatePlayerPreferences({
     userId: player.userId,
-    ...(typeof body.showRankFlair === 'boolean' ? { showRankFlair: body.showRankFlair } : {}),
-    ...(typeof body.challengeLeadAlerts === 'boolean'
-      ? { challengeLeadAlerts: body.challengeLeadAlerts }
+    ...(hasShowRankFlair ? { showRankFlair: body.showRankFlair } : {}),
+    ...(hasLeadAlerts ? { challengeLeadAlerts: body.challengeLeadAlerts } : {}),
+    ...(hasMusicTrack ? { musicTrackId: body.musicTrackId } : {}),
+    ...(hasMusicVolume
+      ? { musicVolume: Math.max(0, Math.min(1, Number(body.musicVolume))) }
       : {}),
+    ...(hasMusicEnabled ? { musicEnabled: body.musicEnabled } : {}),
+    ...(hasBattleMusic ? { battleMusicInMatches: body.battleMusicInMatches } : {}),
   });
-  if (typeof body.showRankFlair === 'boolean') {
+  if (hasShowRankFlair) {
     await syncUserRankedAndCupFlair(player.userId).catch(() => false);
   }
   return c.json({ profile: updated }, 200);
@@ -566,6 +634,9 @@ api.post('/solo/finish', async (c) => {
   const soloSuddenDeathFailed = Boolean(token.suddenDeath && keyLog.some((e) => !e[2]));
   const allowIncomplete = Boolean(body.timedOut || soloSuddenDeathFailed || token.countdownSprint);
 
+  const requiredMistakeStunMs =
+    token.typoTaxMs && token.typoTaxMs > 0 ? 0 : undefined;
+
   const validation = validateKeyLog({
     keyLog,
     expectedLength: token.sequence.length,
@@ -573,12 +644,22 @@ api.post('/solo/finish', async (c) => {
     serverNowMs: nowMs,
     falseStarted: Boolean(body.falseStarted),
     allowIncomplete,
+    mistakeStunMs: requiredMistakeStunMs,
     maxWallClockLagMs: 12_000,
     maxKeyTimestampMs: token.limitMs ? token.limitMs + 2_000 : undefined,
   });
 
   if (!validation.valid) {
-    return c.json({ error: `Validation rejected: ${validation.reason}`, reason: validation.reason }, 400);
+    console.warn(
+      `[solo-finish] REJECTED user=${player.username} userId=${player.userId} mode=${token.mode} dayKey=${token.dayKey} ruleId=${token.ruleId} reason=${validation.reason} keyCount=${keyLog.length}`
+    );
+    return c.json(
+      {
+        error: describeValidationRejection(validation.reason),
+        reason: validation.reason,
+      },
+      400
+    );
   }
 
   const typoPenaltyMs =
@@ -714,6 +795,8 @@ api.post('/solo/finish', async (c) => {
   const beatenStats = countBeatenGhosts(effectiveTimeMs, evalRes.completed, raceGhosts);
 
   let isOfficialFirstFinish = false;
+  let improvedToday = false;
+  let officialBestTimeMs: number | null = null;
   let isPractice = token.isPractice;
   let isNewPb = false;
   let rank: number | null = null;
@@ -736,66 +819,63 @@ api.post('/solo/finish', async (c) => {
         });
       }
 
-      const existingDone = await redis.get(REDIS_KEYS.soloDone(token.dayKey, player.userId));
-      if (!existingDone) {
-        const boardRes = await recordSoloDailyBoardEntry({
+      const boardRes = await recordSoloDailyBoardEntry({
+        userId: player.userId,
+        dayKey: token.dayKey,
+        timeMs: effectiveTimeMs,
+        unverified: effectiveFlaggedUnverified,
+        nowMs,
+      });
+      isOfficialFirstFinish = boardRes.isFirstFinish;
+      improvedToday = boardRes.improved;
+      officialBestTimeMs = boardRes.bestTimeMs;
+      isPractice = !boardRes.recorded;
+      if (boardRes.improved && !boardRes.isFirstFinish) {
+        isNewPb = true;
+      }
+      rank = boardRes.rank;
+      totalPlayers = boardRes.totalPlayers;
+      percentileFaster =
+        rank !== null ? computePercentileFaster(rank, totalPlayers) : null;
+
+      console.info(
+        `[solo-finish] SAVED user=${player.username} userId=${player.userId} dayKey=${token.dayKey} ruleId=${token.ruleId} timeMs=${effectiveTimeMs} rawMs=${validation.timeMs} mistakes=${validation.mistakesInLog} recorded=${boardRes.recorded} improved=${boardRes.improved} first=${boardRes.isFirstFinish} bestMs=${boardRes.bestTimeMs} rank=${String(rank)}/${totalPlayers} unverified=${effectiveFlaggedUnverified}`
+      );
+
+      if (boardRes.recorded && effectiveFlaggedUnverified) {
+        await recordFlaggedRun({
+          id: createRandomId('flag'),
           userId: player.userId,
+          username: player.username,
+          mode: 'solo-daily',
           dayKey: token.dayKey,
           timeMs: effectiveTimeMs,
-          unverified: effectiveFlaggedUnverified,
-          nowMs,
+          equivalent26Ms: validation.equivalent26Ms ?? effectiveTimeMs,
+          letterCount: token.sequence.length,
+          scoreValue: effectiveTimeMs,
+          boardKey: REDIS_KEYS.lbSolo(token.dayKey),
+          lockKey: REDIS_KEYS.soloDone(token.dayKey, player.userId),
+          createdAt: nowMs,
+          status: 'pending',
         });
-        isOfficialFirstFinish = boardRes.recorded;
-        isPractice = !boardRes.recorded;
-        rank = boardRes.rank;
-        totalPlayers = boardRes.totalPlayers;
-        percentileFaster =
-          rank !== null ? computePercentileFaster(rank, totalPlayers) : null;
-
-        if (boardRes.recorded) {
-          if (effectiveFlaggedUnverified && effectiveTimeMs !== null) {
-            await recordFlaggedRun({
-              id: createRandomId('flag'),
-              userId: player.userId,
-              username: player.username,
-              mode: 'solo-daily',
-              dayKey: token.dayKey,
-              timeMs: effectiveTimeMs,
-              equivalent26Ms: validation.equivalent26Ms ?? effectiveTimeMs,
-              letterCount: token.sequence.length,
-              scoreValue: effectiveTimeMs,
-              boardKey: REDIS_KEYS.lbSolo(token.dayKey),
-              lockKey: REDIS_KEYS.soloDone(token.dayKey, player.userId),
-              createdAt: nowMs,
-              status: 'pending',
-            });
-          } else {
-            const yesterdayKey = getYesterdayDayKey(token.dayKey);
-            const streakRes = await applyDailyCompletionStreak(
-              player.userId,
-              token.dayKey,
-              yesterdayKey
-            );
-            await updateFlairAfterDailyCompletion({
-              userId: player.userId,
-              username: player.username,
-              dayKey: token.dayKey,
-              streak: streakRes.streak,
-            });
-          }
-        }
-      } else {
-        isPractice = true;
-        const [ascRank, total] = await Promise.all([
-          redis.zRank(REDIS_KEYS.lbSolo(token.dayKey), player.userId),
-          redis.zCard(REDIS_KEYS.lbSolo(token.dayKey)),
-        ]);
-        rank = ascRank !== undefined ? ascRank + 1 : null;
-        totalPlayers = total;
-        percentileFaster =
-          rank !== null ? computePercentileFaster(rank, totalPlayers) : null;
+      } else if (boardRes.isFirstFinish && !effectiveFlaggedUnverified) {
+        const yesterdayKey = getYesterdayDayKey(token.dayKey);
+        const streakRes = await applyDailyCompletionStreak(
+          player.userId,
+          token.dayKey,
+          yesterdayKey
+        );
+        await updateFlairAfterDailyCompletion({
+          userId: player.userId,
+          username: player.username,
+          dayKey: token.dayKey,
+          streak: streakRes.streak,
+        });
       }
     } else {
+      console.info(
+        `[solo-finish] NOT_PASSED user=${player.username} userId=${player.userId} dayKey=${token.dayKey} ruleId=${token.ruleId} timeMs=${String(effectiveTimeMs)} limitMs=${String(token.limitMs)} completed=${evalRes.completed}`
+      );
       const existingDone = await redis.get(REDIS_KEYS.soloDone(token.dayKey, player.userId));
       if (existingDone) {
         isPractice = true;
@@ -884,11 +964,17 @@ api.post('/solo/finish', async (c) => {
     atMs: nowMs,
   });
 
-  const [updatedProfile, shareLocked] = await Promise.all([
+  const [updatedProfile, shareLocked, updatedBoard] = await Promise.all([
     getProfile(player.userId),
     token.mode === 'solo-daily'
       ? redis.get(REDIS_KEYS.shareLock(token.dayKey, 'solo-daily', player.userId))
       : Promise.resolve(undefined),
+    fetchBoard(
+      token.mode === 'solo-daily' ? 'today-solo' : 'sprint',
+      player.userId,
+      token.dayKey,
+      getUtcMonthKey(token.dayKey)
+    ).catch(() => undefined),
   ]);
 
   const finalProfile = updatedProfile ?? {
@@ -915,7 +1001,7 @@ api.post('/solo/finish', async (c) => {
 
   const response: SoloFinishResponse = {
     accepted: true,
-    unverified: validation.flaggedUnverified,
+    unverified: effectiveFlaggedUnverified,
     timeMs: effectiveTimeMs,
     completed: evalRes.completed,
     passed: token.mode === 'sprint' ? validation.completed : evalRes.passed,
@@ -935,14 +1021,21 @@ api.post('/solo/finish', async (c) => {
     ghostsTotal: beatenStats.total,
     enteredTop5Today:
       token.mode === 'solo-daily' &&
-      isOfficialFirstFinish &&
+      !effectiveFlaggedUnverified &&
+      (isOfficialFirstFinish || improvedToday) &&
       rank !== null &&
       rank <= 5,
     tookRank1Today:
-      token.mode === 'solo-daily' && isOfficialFirstFinish && rank === 1,
+      token.mode === 'solo-daily' &&
+      !effectiveFlaggedUnverified &&
+      (isOfficialFirstFinish || improvedToday) &&
+      rank === 1,
+    improvedToday,
+    officialBestTimeMs,
+    ...(updatedBoard ? { updatedBoard } : {}),
     canShare:
       token.mode === 'solo-daily' &&
-      !validation.flaggedUnverified &&
+      !effectiveFlaggedUnverified &&
       !shareLocked &&
       Boolean(await redis.get(REDIS_KEYS.soloDone(token.dayKey, player.userId))),
     sharedToday: Boolean(shareLocked),
@@ -1562,6 +1655,268 @@ api.post('/cup/match/finish', async (c) => {
     return c.json({ error: res.error }, 400);
   }
   return c.json(res.response, 200);
+});
+
+api.get('/cup/match/state', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) {
+    return c.json({ error: 'Log in required.' }, 401);
+  }
+  const rawDayKey = c.req.query('dayKey');
+  const matchId = c.req.query('matchId');
+  if (!matchId) {
+    return c.json({ error: 'Missing matchId.' }, 400);
+  }
+  const dayKey = rawDayKey && isValidDayKey(rawDayKey) ? rawDayKey : getUtcDayKey();
+  const res = await syncCupMatchSessionState(dayKey, matchId, player.userId, Date.now());
+  if (!res.ok) {
+    return c.json({ error: res.error }, 404);
+  }
+  c.header('Cache-Control', 'no-store, no-cache, must-revalidate');
+  return c.json({ session: res.session, serverNow: Date.now() }, 200);
+});
+
+api.post('/cup/match/round/start', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) {
+    return c.json({ error: 'Log in required.' }, 401);
+  }
+  const body = await c.req.json<{ dayKey?: string; matchId?: string; round?: number }>();
+  if (!body.matchId || typeof body.round !== 'number') {
+    return c.json({ error: 'Missing Cup round parameters.' }, 400);
+  }
+  const dayKey = body.dayKey && isValidDayKey(body.dayKey) ? body.dayKey : getUtcDayKey();
+  const res = await startCupRoundCountdown({
+    dayKey,
+    matchId: body.matchId,
+    round: body.round,
+    userId: player.userId,
+    nowMs: Date.now(),
+  });
+  if (!res.ok) {
+    return c.json({ error: res.error }, 400);
+  }
+  return c.json({ session: res.session, serverNow: Date.now() }, 200);
+});
+
+api.post('/cup/match/ready', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) {
+    return c.json({ error: 'Log in required.' }, 401);
+  }
+  const body = await c.req.json<{ dayKey?: string; matchId?: string }>();
+  if (!body.matchId) {
+    return c.json({ error: 'Missing matchId.' }, 400);
+  }
+  const dayKey = body.dayKey && isValidDayKey(body.dayKey) ? body.dayKey : getUtcDayKey();
+  const res = await markCupMatchReady({
+    dayKey,
+    matchId: body.matchId,
+    userId: player.userId,
+    nowMs: Date.now(),
+  });
+  if (!res.ok) {
+    return c.json({ error: res.error }, 400);
+  }
+  return c.json({ session: res.session, serverNow: Date.now() }, 200);
+});
+
+api.post('/cup/match/round/finish', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) {
+    return c.json({ error: 'Log in required.' }, 401);
+  }
+  const profile = await getProfile(player.userId);
+  if (!profile) {
+    return c.json({ error: 'Player profile not found.' }, 404);
+  }
+  const body = await c.req.json<{
+    dayKey?: string;
+    matchId?: string;
+    round?: number;
+    keyLog?: KeyLogEntry[];
+    falseStarted?: boolean;
+    timedOut?: boolean;
+    practiceGuideUsed?: boolean;
+  }>();
+  if (!body.matchId || typeof body.round !== 'number' || !Array.isArray(body.keyLog)) {
+    return c.json({ error: 'Invalid Cup round payload.' }, 400);
+  }
+  const dayKey = body.dayKey && isValidDayKey(body.dayKey) ? body.dayKey : getUtcDayKey();
+  const res = await submitCupRoundFinish({
+    dayKey,
+    matchId: body.matchId,
+    round: body.round,
+    keyLog: body.keyLog,
+    falseStarted: Boolean(body.falseStarted),
+    timedOut: Boolean(body.timedOut),
+    practiceGuideUsed: Boolean(body.practiceGuideUsed),
+    profile,
+    nowMs: Date.now(),
+  });
+  if (!res.ok) {
+    return c.json({ error: res.error }, 400);
+  }
+  return c.json(
+    {
+      finished: res.finished,
+      session: res.session,
+      finishResponse: res.finishResponse,
+      serverNow: Date.now(),
+    },
+    200
+  );
+});
+
+api.post('/cup/match/abandon', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) {
+    return c.json({ ok: true }, 200);
+  }
+  await abandonActiveCupSession(player.userId);
+  return c.json({ ok: true }, 200);
+});
+
+api.post('/dojo/start', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) {
+    return c.json({ error: 'Log in required.' }, 401);
+  }
+  const allowed = await checkRateLimit({
+    scope: 'dojo-start',
+    subject: player.userId,
+    maxCount: 30,
+    windowSec: 600,
+  });
+  if (!allowed) {
+    return c.json({ error: 'Too many Dojo starts. Please wait a moment.' }, 429);
+  }
+  const body = await c.req.json<{
+    botId?: string;
+    sequenceMode?: 'classic' | 'reverse' | 'shuffled';
+    seriesFormat?: 3 | 5;
+  }>();
+  if (!body.botId) {
+    return c.json({ error: 'Missing botId.' }, 400);
+  }
+  const seqMode =
+    body.sequenceMode === 'reverse' || body.sequenceMode === 'shuffled'
+      ? body.sequenceMode
+      : 'classic';
+  const fmt = body.seriesFormat === 5 ? 5 : 3;
+  const session = await startBotDojoSession({
+    userId: player.userId,
+    botId: body.botId,
+    sequenceMode: seqMode,
+    seriesFormat: fmt,
+    nowMs: Date.now(),
+  });
+  return c.json({ session, serverNow: Date.now() }, 200);
+});
+
+api.get('/dojo/state', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) {
+    return c.json({ error: 'Log in required.' }, 401);
+  }
+  const dojoId = c.req.query('dojoId');
+  if (!dojoId) {
+    return c.json({ error: 'Missing dojoId.' }, 400);
+  }
+  const res = await syncBotDojoSession(player.userId, dojoId, Date.now());
+  if (!res.ok) {
+    return c.json({ error: res.error }, 404);
+  }
+  c.header('Cache-Control', 'no-store, no-cache, must-revalidate');
+  return c.json({ session: res.session, serverNow: Date.now() }, 200);
+});
+
+api.post('/dojo/round/start', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) {
+    return c.json({ error: 'Log in required.' }, 401);
+  }
+  const body = await c.req.json<{ dojoId?: string; round?: number }>();
+  if (!body.dojoId || typeof body.round !== 'number') {
+    return c.json({ error: 'Missing Dojo round parameters.' }, 400);
+  }
+  const res = await startBotDojoRoundCountdown({
+    userId: player.userId,
+    dojoId: body.dojoId,
+    round: body.round,
+    nowMs: Date.now(),
+  });
+  if (!res.ok) {
+    return c.json({ error: res.error }, 400);
+  }
+  return c.json({ session: res.session, serverNow: Date.now() }, 200);
+});
+
+api.post('/dojo/ready', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) {
+    return c.json({ error: 'Log in required.' }, 401);
+  }
+  const body = await c.req.json<{ dojoId?: string }>();
+  if (!body.dojoId) {
+    return c.json({ error: 'Missing dojoId.' }, 400);
+  }
+  const res = await markBotDojoReady({
+    userId: player.userId,
+    dojoId: body.dojoId,
+    nowMs: Date.now(),
+  });
+  if (!res.ok) {
+    return c.json({ error: res.error }, 400);
+  }
+  return c.json({ session: res.session, serverNow: Date.now() }, 200);
+});
+
+api.post('/dojo/round/finish', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) {
+    return c.json({ error: 'Log in required.' }, 401);
+  }
+  const body = await c.req.json<{
+    dojoId?: string;
+    round?: number;
+    keyLog?: KeyLogEntry[];
+    falseStarted?: boolean;
+    timedOut?: boolean;
+  }>();
+  if (!body.dojoId || typeof body.round !== 'number' || !Array.isArray(body.keyLog)) {
+    return c.json({ error: 'Invalid Dojo round payload.' }, 400);
+  }
+  const res = await submitBotDojoRoundFinish({
+    userId: player.userId,
+    dojoId: body.dojoId,
+    round: body.round,
+    keyLog: body.keyLog,
+    falseStarted: Boolean(body.falseStarted),
+    timedOut: Boolean(body.timedOut),
+    nowMs: Date.now(),
+  });
+  if (!res.ok) {
+    return c.json({ error: res.error }, 400);
+  }
+  return c.json(
+    {
+      finished: res.finished,
+      session: res.session,
+      summary: res.summary,
+      serverNow: Date.now(),
+    },
+    200
+  );
+});
+
+api.post('/dojo/abandon', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) {
+    return c.json({ ok: true }, 200);
+  }
+  await abandonBotDojoSession(player.userId);
+  return c.json({ ok: true }, 200);
 });
 
 api.get('/cup/watch', async (c) => {

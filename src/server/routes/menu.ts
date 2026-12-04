@@ -2,6 +2,8 @@ import { Hono } from 'hono';
 import { context, reddit } from '@devvit/web/server';
 import type { UiResponse } from '@devvit/web/shared';
 import { formatMs } from '../../shared/typingEngine';
+import { runDailyPostJob } from '../core/dailyPostJob';
+import { createDemoPost, pinTodaysDailyPost } from '../core/post';
 import { listPendingFlaggedRuns } from '../core/redisStore';
 
 export const menu = new Hono();
@@ -74,5 +76,92 @@ menu.post('/flagged-runs', async (c) => {
   } catch (error) {
     console.error('Error listing flagged runs:', error);
     return c.json<UiResponse>({ showToast: 'Failed to load flagged runs.' }, 400);
+  }
+});
+
+menu.post('/create-today', async (c) => {
+  try {
+    if (!(await isCurrentUserModerator())) {
+      return c.json<UiResponse>({ showToast: 'Moderator permissions required.' }, 403);
+    }
+    const { post: result } = await runDailyPostJob();
+    const postSlug = result.postId.replace(/^t3_/, '');
+    const sub = context.subredditName?.trim();
+    const response: UiResponse = {
+      showToast: {
+        appearance: 'success',
+        text: result.created
+          ? `Created ${result.postTitle}`
+          : `Today's post already exists (${result.dayKey})`,
+      },
+      ...(sub ? { navigateTo: `https://reddit.com/r/${sub}/comments/${postSlug}` } : {}),
+    };
+    return c.json<UiResponse>(response, 200);
+  } catch (error) {
+    console.error('[daily-post] Error in /internal/menu/create-today:', error);
+    return c.json<UiResponse>({ showToast: "Failed to create today's daily post." }, 400);
+  }
+});
+
+menu.post('/create-demo', async (c) => {
+  try {
+    if (!(await isCurrentUserModerator())) {
+      return c.json<UiResponse>({ showToast: 'Moderator permissions required.' }, 403);
+    }
+    const result = await createDemoPost();
+    const postSlug = result.postId.replace(/^t3_/, '');
+    const sub = context.subredditName?.trim();
+    const response: UiResponse = {
+      showToast: {
+        appearance: 'success',
+        text: 'Created evergreen AtoZ demo post!',
+      },
+      ...(sub ? { navigateTo: `https://reddit.com/r/${sub}/comments/${postSlug}` } : {}),
+    };
+    return c.json<UiResponse>(response, 200);
+  } catch (error) {
+    console.error('[demo-post] Error in /internal/menu/create-demo:', error);
+    return c.json<UiResponse>({ showToast: 'Failed to create demo post.' }, 400);
+  }
+});
+
+menu.post('/pin-today', async (c) => {
+  try {
+    if (!(await isCurrentUserModerator())) {
+      return c.json<UiResponse>({ showToast: 'Moderator permissions required.' }, 403);
+    }
+
+    const result = await pinTodaysDailyPost();
+    if (!result.found) {
+      return c.json<UiResponse>(
+        {
+          showToast: `No AtoZ daily post found for ${result.dayKey}. Run "AtoZ: create today's post" first.`,
+        },
+        200
+      );
+    }
+
+    if (!result.pinned) {
+      return c.json<UiResponse>(
+        {
+          showToast: `Could not pin today's post (${result.dayKey}): ${result.error ?? 'unknown error'}`,
+        },
+        200
+      );
+    }
+
+    const postSlug = result.postId.replace(/^t3_/, '');
+    const sub = context.subredditName?.trim();
+    const response: UiResponse = {
+      showToast: {
+        appearance: 'success',
+        text: `Pinned today's AtoZ post (${result.dayKey}) to slot 1.`,
+      },
+      ...(sub ? { navigateTo: `https://reddit.com/r/${sub}/comments/${postSlug}` } : {}),
+    };
+    return c.json<UiResponse>(response, 200);
+  } catch (error) {
+    console.error('[daily-pin] Error in /internal/menu/pin-today:', error);
+    return c.json<UiResponse>({ showToast: "Failed to pin today's AtoZ post." }, 400);
   }
 });

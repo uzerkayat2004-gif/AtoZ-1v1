@@ -3,7 +3,7 @@
  * Keeping every gameplay threshold here makes tuning trivial without code hunts.
  */
 
-export const APP_VERSION = '0.0.26';
+export const APP_VERSION = '0.0.37';
 
 /**
  * Dev-only override for UTC day testing (e.g. '2026-11-30'). Keep null in production.
@@ -206,6 +206,7 @@ export const MATCH_EMOTES: readonly MatchEmote[] = ['😂', '🔥', '😤', '�
 export const LIVE_MATCH_CONFIG = {
   readyTimeoutMs: 30000,
   friendReadyTimeoutMs: 60000,
+  interRoundBreakMs: 30000,
   readyCountdownMs: 5000,
   countdownMs: 3000,
   nextRoundDelayMs: 3000,

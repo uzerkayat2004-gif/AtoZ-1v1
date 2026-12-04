@@ -1,3 +1,5 @@
+import type { MusicTrackId } from './musicTracks';
+
 export type SequenceMode = 'classic' | 'reverse' | 'shuffled';
 
 export type SeriesFormat = 1 | 3 | 5 | 7;
@@ -90,6 +92,8 @@ export type GameSettings = {
   voiceVolume: number;
   musicVolume: number;
   musicEnabled: boolean;
+  musicTrackId?: MusicTrackId | undefined;
+  battleMusicInMatches?: boolean | undefined;
   masterMuted: boolean;
   voiceEnabled: boolean;
   captionsEnabled: boolean;
@@ -111,6 +115,8 @@ export type SoloChallengeSpec = {
   name: string;
   description: string;
   sequenceMode: SequenceMode;
+  sequenceKind?: string | undefined;
+  changesTyping?: boolean | undefined;
   runs: number;
   letterCount: number;
   limitMs: number;
@@ -130,6 +136,8 @@ export type DuelChallengeSpec = {
   name: string;
   description: string;
   sequenceMode: SequenceMode;
+  sequenceKind?: string | undefined;
+  changesTyping?: boolean | undefined;
   seriesFormat: SeriesFormat;
   runs: number;
   letterCount: number;
@@ -220,6 +228,10 @@ export type PlayerProfile = {
   bossBadges?: string[] | undefined;
   showRankFlair?: boolean | undefined;
   challengeLeadAlerts?: boolean | undefined;
+  musicTrackId?: MusicTrackId | undefined;
+  musicVolume?: number | undefined;
+  musicEnabled?: boolean | undefined;
+  battleMusicInMatches?: boolean | undefined;
   cupChampUntil?: number | undefined;
   letterStats: Record<string, { totalMs: number; count: number }>;
   createdAt: number;
@@ -485,6 +497,16 @@ export type CupTournamentView = {
   grandFinalMatchId: string | null;
 };
 
+export type CupSessionPhase = 'ready' | 'countdown' | 'racing' | 'round-break' | 'finished';
+
+export type CupRoundResultSummary = {
+  roundNumber: number;
+  playerTimeMs: number | null;
+  ghostTimeMs: number;
+  won: boolean;
+  playerAccuracyPct: number;
+};
+
 export type CupStartMatchResponse = {
   cupDayKey: string;
   match: CupMatch;
@@ -498,6 +520,46 @@ export type CupStartMatchResponse = {
   }>;
   limitMs: number;
   seriesFormat: 3 | 5;
+  sessionStatus?: CupSessionPhase | undefined;
+  currentRound?: number | undefined;
+  playerScore?: number | undefined;
+  opponentScore?: number | undefined;
+  breakDeadlineAt?: number | undefined;
+  roundStartAt?: number | undefined;
+  readyBy?: Record<string, boolean> | undefined;
+  roundResults?: CupRoundResultSummary[] | undefined;
+  completedRounds?: Array<{
+    roundNumber: number;
+    keyLog: KeyLogEntry[];
+    falseStarted: boolean;
+    timedOut: boolean;
+  }> | undefined;
+};
+
+export type BotDojoRoundResult = {
+  roundNumber: number;
+  playerTimeMs: number | null;
+  botTimeMs: number;
+  won: boolean;
+  playerAccuracyPct: number;
+};
+
+export type BotDojoSession = {
+  dojoId: string;
+  bot: BotPreset;
+  sequenceMode: SequenceMode;
+  seriesFormat: SeriesFormat;
+  currentRound: number;
+  playerScore: number;
+  botScore: number;
+  sequence: string[];
+  limitMs: number;
+  status: 'ready' | 'countdown' | 'racing' | 'round-break' | 'finished';
+  breakDeadlineAt: number;
+  roundStartAt: number;
+  readyBy: Record<string, boolean>;
+  roundResults: BotDojoRoundResult[];
+  botSchedule: BotRoundSchedule;
 };
 
 export type CupFinishMatchRequest = {
@@ -954,6 +1016,7 @@ export type VoiceSessionState = {
   announcerArchetype: string;
   welcomeSeen: boolean;
   seenExplainersToday: Record<string, boolean>;
+  seenFeatureExplainers?: Record<string, boolean> | undefined;
 };
 
 export type DevvitClientPlatform = 'android-app' | 'ios-app' | 'shreddit-web' | 'unknown';
@@ -987,6 +1050,9 @@ export type InitPayload = {
   customChallenge?: CustomChallengeView | null | undefined;
   postedResultToday?: boolean | undefined;
   voiceState?: VoiceSessionState | undefined;
+  activeMatch?: MatchState | null | undefined;
+  activeCupSession?: CupStartMatchResponse | null | undefined;
+  activeDojoSession?: BotDojoSession | null | undefined;
   boards: Record<BoardTabId, LeaderboardResponse>;
 };
 
@@ -998,6 +1064,7 @@ export type RaceStartRequest = {
 export type RaceStartResponse = {
   raceId: string;
   ruleId: string;
+  ruleIds?: string[] | undefined;
   explainerClipId: string;
   mode: 'solo-daily' | 'sprint';
   dayKey: string;
@@ -1052,6 +1119,9 @@ export type SoloFinishResponse = {
   ghostsTotal: number;
   enteredTop5Today?: boolean | undefined;
   tookRank1Today?: boolean | undefined;
+  improvedToday?: boolean | undefined;
+  officialBestTimeMs?: number | null | undefined;
+  updatedBoard?: LeaderboardResponse | undefined;
   canShare: boolean;
   sharedToday: boolean;
   profile: PlayerProfile;
@@ -1123,6 +1193,7 @@ export type EloChangeSummary = {
 export type MatchState = {
   matchId: string;
   ruleId: string;
+  ruleIds?: string[] | undefined;
   explainerClipId: string;
   dayKey: string;
   postNumber?: number | undefined;
@@ -1231,6 +1302,7 @@ export type RealtimeMatchEvent =
       serverStartAt: number;
       roundLimitMs: number;
       runs: number;
+      match?: MatchState | undefined;
     }
   | { type: 'progress'; matchId: string; round: number; userId: string; index: number }
   | {

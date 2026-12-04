@@ -313,7 +313,7 @@ async function tryPairHuman(selfMeta: QueueMeta, nowMs: number): Promise<MatchSt
     const lockedSchedule =
       selfMeta.queue === 'duel-daily' ? await getOrLockDailySchedule(selfMeta.dayKey) : null;
     const duelSpecOverride = lockedSchedule
-      ? getDuelChallengeByRuleId(lockedSchedule.duelRuleId)
+      ? getDuelChallengeByRuleId(lockedSchedule.duelRuleId, lockedSchedule.soloRuleId)
       : undefined;
 
     const matchId = createRandomId('m');
@@ -393,7 +393,7 @@ async function spawnSmartBotMatch(selfMeta: QueueMeta, nowMs: number): Promise<M
   const lockedSchedule =
     selfMeta.queue === 'duel-daily' ? await getOrLockDailySchedule(selfMeta.dayKey) : null;
   const duelSpecOverride = lockedSchedule
-    ? getDuelChallengeByRuleId(lockedSchedule.duelRuleId)
+    ? getDuelChallengeByRuleId(lockedSchedule.duelRuleId, lockedSchedule.soloRuleId)
     : undefined;
 
   const match = buildInitialMatchState({

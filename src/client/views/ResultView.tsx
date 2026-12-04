@@ -536,6 +536,8 @@ export function ResultView({
           lostTug: !won && Boolean(match.tugOfWar),
           wonSteal: won && Boolean(match.stealOnMistake),
           lostSteal: !won && Boolean(match.stealOnMistake),
+          matchWon: won,
+          matchLost: !won,
           wonDuel: won,
           closeLoss: closeMatchLoss,
           lostToBot: !won && !closeMatchLoss && oppP.isBot,
@@ -929,14 +931,24 @@ export function ResultView({
                 )}
                 <span className="text-ink-3">·</span>
                 <span className="text-ink-2">{data.accuracyPct}% acc</span>
-                {mode === 'solo-daily' && data.isOfficialFirstFinish && (
+                {mode === 'solo-daily' && data.isOfficialFirstFinish && !data.unverified && (
                   <span className="rounded-full bg-win/15 px-2.5 py-0.5 text-win">
                     Official time locked in
                   </span>
                 )}
+                {mode === 'solo-daily' &&
+                  data.improvedToday &&
+                  !data.isOfficialFirstFinish &&
+                  !data.unverified && (
+                    <span className="rounded-full bg-win/15 px-2.5 py-0.5 text-win">
+                      New best today!
+                    </span>
+                  )}
                 {mode === 'solo-daily' && data.isPractice && (
                   <span className="rounded-full bg-black/8 px-2.5 py-0.5 text-ink-2 dark:bg-white/10">
-                    Practice
+                    {typeof data.officialBestTimeMs === 'number'
+                      ? `Best today stays ${formatMs(data.officialBestTimeMs)}`
+                      : 'Practice'}
                   </span>
                 )}
                 {data.isNewPb && (
@@ -2277,13 +2289,22 @@ export function ResultView({
       <div className="glass-bezel w-full">
         <div className="glass-chamber dot-matrix space-y-4 p-5 text-center sm:p-6">
           <div className="space-y-2">
-            <div
-              className={`inline-flex items-center gap-1.5 font-mono text-xs font-extrabold uppercase tracking-wider ${
+            <h1
+              className={`inline-flex items-center justify-center gap-2 font-mono text-2xl font-black uppercase tracking-tight sm:text-3xl ${
                 won ? 'text-win' : 'text-danger'
               }`}
+              data-testid="match-result-headline"
             >
-              {won && <Crown className="h-3.5 w-3.5 text-amber-500" />}
-              {won ? 'Victory' : 'Defeat'} · {selfScore}–{oppScore}
+              {won && <Crown className="h-6 w-6 shrink-0 text-amber-500" />}
+              {won ? 'YOU WIN THE MATCH' : 'YOU LOST THE MATCH'}
+            </h1>
+            <div className="flex items-center justify-center gap-2 font-mono text-xs font-extrabold text-ink-2">
+              <span>
+                {selfScore}–{oppScore}
+              </span>
+              <span className="rounded-full bg-black/6 px-2 py-0.5 text-[10px] font-bold text-ink-2 dark:bg-white/10">
+                {match.seriesFormat === 1 ? '1 round' : `Bo${match.seriesFormat}`}
+              </span>
             </div>
 
             <div className="flex flex-wrap items-center justify-center gap-3">

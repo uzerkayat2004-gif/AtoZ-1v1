@@ -96,7 +96,7 @@ describe('AtoZ v0.0.16 — Frame-accurate audio scheduler math', () => {
     expect(clampAudioOffsetMs(Number.NaN)).toBe(0);
     expect(resolveOutputLatencySec({ outputLatency: 0.04, baseLatency: 0.01 })).toBeCloseTo(0.04, 4);
     expect(resolveOutputLatencySec({ outputLatency: 0, baseLatency: 0.012 })).toBeCloseTo(0.012, 4);
-    expect(VOICE_DUCK_GAIN_MULTIPLIER).toBe(0.4);
+    expect(VOICE_DUCK_GAIN_MULTIPLIER).toBe(0.25);
     expect(VOICE_CANCEL_FADE_SEC).toBe(0.03);
   });
 

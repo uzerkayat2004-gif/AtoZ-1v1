@@ -16,9 +16,19 @@ import { readCustomChallengeIdFromPostData } from '../shared/challengeRouting';
 import { resolveInitialAppLanding } from '../shared/navigation';
 import { generateSequence } from '../shared/sequences';
 import { getViewerCupCeremonyOutcome, type CupCeremonyOutcome } from '../shared/cup';
+import {
+  persistFeatureExplainerSeenLocal,
+  readSeenFeatureExplainers,
+  resolveFeatureExplainerInteraction,
+  type FeatureExplainerDefinition,
+  type FeatureExplainerId,
+} from '../shared/featureExplainers';
 import { RULE_REGISTRY } from '../shared/rules';
+import { DEFAULT_MUSIC_TRACK_ID, type MusicTrackId } from '../shared/musicTracks';
+import { getDailyAnnouncerForDay } from '../shared/voices';
 import { isMobileBrowserOutsideRedditApp } from '../shared/shareLinks';
 import type {
+  BotDojoSession,
   BotPreset,
   CupFinishMatchResponse,
   CupMatch,
@@ -26,6 +36,7 @@ import type {
   CustomChallengeView,
   FriendRoom,
   FriendTauntConfig,
+  GameSettings,
   GhostRun,
   InitPayload,
   KeyLogEntry,
@@ -47,6 +58,7 @@ import { CountryPickerModal } from './components/CountryPickerModal';
 import { type CreateCustomChallengeSubmitParams } from './components/CreateCustomChallengeModal';
 import { CupCeremonyModal } from './components/CupCeremonyModal';
 import { CustomChallengeViewPanel } from './components/CustomChallengeView';
+import { FeatureExplainerCard } from './components/FeatureExplainerCard';
 import { MyChallengesView } from './components/MyChallengesView';
 import { OpenInRedditAppCard } from './components/OpenInRedditAppCard';
 import { FriendDuelModal, QueueOverlay } from './components/QueueAndFriendModal';
@@ -56,6 +68,7 @@ import { TopAudioControls } from './components/TopAudioControls';
 import { apiClient, syncServerClock } from './engine/apiClient';
 import { soundEngine, type ActiveVoiceCaption } from './engine/soundEngine';
 import { useUiPrefs } from './hooks/useUiPrefs';
+import { resolveRuntimeSubredditName } from './utils/subreddit';
 import {
   ArenaView,
   type ArenaSession,
@@ -80,6 +93,7 @@ type LaunchIntent = {
   startTwist?: boolean;
   cupAction?: 'join' | 'watch-final';
   inviteRoomCode?: string;
+  inviteFriendAutoCreate?: boolean;
   customChallengeId?: string;
   autoStartChallenge?: boolean;
   autoJoinChallenge?: boolean;
@@ -170,14 +184,49 @@ export function App() {
     setAudioProfile,
     settings,
     updateSetting,
+    selectMusicTrack,
     toggleMusic,
+    hydrateServerMusicPrefs,
     firstRaceHintSeen,
     dismissFirstRaceHint,
   } = useUiPrefs();
 
+  const userTouchedMusicRef = useRef(false);
+  const musicSyncTimerRef = useRef<number | null>(null);
+
+  const handleUpdateSetting = useCallback(
+    <K extends keyof GameSettings>(key: K, value: GameSettings[K]) => {
+      if (
+        key === 'musicVolume' ||
+        key === 'musicEnabled' ||
+        key === 'musicTrackId' ||
+        key === 'battleMusicInMatches'
+      ) {
+        userTouchedMusicRef.current = true;
+      }
+      updateSetting(key, value);
+    },
+    [updateSetting]
+  );
+
+  const handleSelectMusicTrack = useCallback(
+    (trackId: MusicTrackId) => {
+      userTouchedMusicRef.current = true;
+      selectMusicTrack(trackId);
+    },
+    [selectMusicTrack]
+  );
+
+  const handleToggleMusic = useCallback(() => {
+    userTouchedMusicRef.current = true;
+    toggleMusic();
+  }, [toggleMusic]);
+
   const toggleSound = useCallback(() => {
-    updateSetting('masterMuted', !settings.masterMuted);
-  }, [settings.masterMuted, updateSetting]);
+    handleUpdateSetting('masterMuted', !settings.masterMuted);
+  }, [handleUpdateSetting, settings.masterMuted]);
+
+  const isMusicUiEnabled = settings.musicEnabled && settings.musicTrackId !== 'off';
 
   const [initialLaunchIntent] = useState<LaunchIntent | null>(() => consumeLaunchIntent());
   const [homeTab, setHomeTab] = useState<ShellNavTab>(() =>
@@ -198,11 +247,28 @@ export function App() {
   const screenHistoryRef = useRef<ScreenState[]>([]);
 
   useEffect(() => {
-    if (screen.kind === 'home') {
-      soundEngine.cancelResultSequence();
-      soundEngine.setLobbyMusicWanted(true, 450);
+    if (screen.kind !== 'arena') {
+      if (screen.kind === 'home') {
+        soundEngine.cancelResultSequence();
+      }
+      soundEngine.setMusicContext('menu', screen.kind === 'result' ? 600 : 450);
     }
   }, [screen.kind]);
+
+  useEffect(() => {
+    const onVis = () => {
+      soundEngine.handleVisibilityChange(document.visibilityState === 'hidden');
+    };
+    const onHide = () => {
+      soundEngine.handleVisibilityChange(true);
+    };
+    document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('pagehide', onHide);
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('pagehide', onHide);
+    };
+  }, []);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [countryPickerOpen, setCountryPickerOpen] = useState(false);
   const [pendingRankedQueue, setPendingRankedQueue] = useState(false);
@@ -210,6 +276,7 @@ export function App() {
   const [voiceCaption, setVoiceCaption] = useState<ActiveVoiceCaption | null>(null);
   const [initialUrlTokens] = useState(() => readInitialUrlAndShareTokens());
   const [friendOpen, setFriendOpen] = useState(false);
+  const [autoCreateFriendRoom, setAutoCreateFriendRoom] = useState(false);
   const [refreshingBoards, setRefreshingBoards] = useState(false);
   const [lastDojo, setLastDojo] = useState<{
     bot: BotPreset;
@@ -238,6 +305,13 @@ export function App() {
     dayKey: string;
     outcome: CupCeremonyOutcome;
   } | null>(null);
+  const [localSeenFeatureExplainers, setLocalSeenFeatureExplainers] = useState<
+    Partial<Record<string, boolean>>
+  >({});
+  const [activeFeatureExplainer, setActiveFeatureExplainer] = useState<{
+    feature: FeatureExplainerDefinition;
+    onContinue?: (() => void) | undefined;
+  } | null>(null);
 
   const navigateScreen = useCallback((next: ScreenState, pushCurrent = true) => {
     setScreen((prev) => {
@@ -255,8 +329,10 @@ export function App() {
     setPendingRankedQueue(false);
     setActiveQueue(null);
     setFriendOpen(false);
+    setAutoCreateFriendRoom(false);
     setOfflineFriendOffer(null);
     setCupCeremony(null);
+    setActiveFeatureExplainer(null);
     setHomeTab('today');
     setScreen({ kind: 'home' });
   }, []);
@@ -322,6 +398,96 @@ export function App() {
     },
     [init?.postDayKey]
   );
+
+  const handleMarkFeatureExplainerSeen = useCallback(
+    (featureId: FeatureExplainerId) => {
+      const userId = init?.profile?.userId ?? null;
+      setLocalSeenFeatureExplainers((prev) => ({ ...prev, [featureId]: true }));
+      persistFeatureExplainerSeenLocal(
+        featureId,
+        typeof window !== 'undefined' ? window.localStorage : null,
+        userId
+      );
+      if (userId) {
+        void apiClient.markVoiceFeatureExplainerSeen(featureId).catch(() => undefined);
+      }
+      setInit((prev) =>
+        prev?.voiceState
+          ? {
+              ...prev,
+              voiceState: {
+                ...prev.voiceState,
+                seenFeatureExplainers: {
+                  ...prev.voiceState.seenFeatureExplainers,
+                  [featureId]: true,
+                },
+              },
+            }
+          : prev
+      );
+    },
+    [init?.profile?.userId]
+  );
+
+  const handleTriggerFeature = useCallback(
+    (featureId: FeatureExplainerId, onContinue: () => void) => {
+      const seenMap = readSeenFeatureExplainers({
+        serverSeen: init?.voiceState?.seenFeatureExplainers,
+        localSeen: localSeenFeatureExplainers,
+        storage: typeof window !== 'undefined' ? window.localStorage : null,
+        userId: init?.profile?.userId ?? null,
+      });
+      const decision = resolveFeatureExplainerInteraction({
+        featureId,
+        seenMap,
+        soundMuted: settings.masterMuted,
+        isReplay: false,
+      });
+      if (!decision.showCard) {
+        onContinue();
+        return;
+      }
+      if (decision.markSeen) {
+        handleMarkFeatureExplainerSeen(featureId);
+      }
+      setActiveFeatureExplainer({ feature: decision.feature, onContinue });
+      if (decision.playAudio) {
+        soundEngine.unlockFromGesture();
+        void soundEngine.playFeatureExplainer(featureId, { suppressCaption: true });
+      }
+    },
+    [
+      handleMarkFeatureExplainerSeen,
+      init?.profile?.userId,
+      init?.voiceState?.seenFeatureExplainers,
+      localSeenFeatureExplainers,
+      settings.masterMuted,
+    ]
+  );
+
+  const handleReplayFeatureExplainer = useCallback(
+    (featureId: FeatureExplainerId) => {
+      const decision = resolveFeatureExplainerInteraction({
+        featureId,
+        seenMap: {},
+        soundMuted: settings.masterMuted,
+        isReplay: true,
+      });
+      setActiveFeatureExplainer({ feature: decision.feature });
+      if (decision.playAudio) {
+        soundEngine.unlockFromGesture();
+        void soundEngine.playFeatureExplainer(featureId, { suppressCaption: true });
+      }
+    },
+    [settings.masterMuted]
+  );
+
+  const handleDismissFeatureExplainer = useCallback(() => {
+    soundEngine.stopActiveVoice();
+    const nextAction = activeFeatureExplainer?.onContinue;
+    setActiveFeatureExplainer(null);
+    nextAction?.();
+  }, [activeFeatureExplainer]);
 
   // Preload & decode ALL audio upfront on first mount so races never lazy-load
   useEffect(() => {
@@ -447,6 +613,7 @@ export function App() {
         if (!active) return;
         setLoadError(null);
         setInit(data);
+        hydrateServerMusicPrefs(data.profile);
         void refreshCup(data.postDayKey).then((cupView) => {
           if (
             active &&
@@ -581,6 +748,54 @@ export function App() {
           return;
         }
 
+        // Restore active multi-round session (Live 1v1, Daily Cup, or Bot Dojo) if page reloaded mid-break/match
+        const hasSpecificIntent = Boolean(
+          initialLaunchIntent?.playToday ||
+            initialLaunchIntent?.inviteRoomCode ||
+            initialLaunchIntent?.autoStartSolo ||
+            initialLaunchIntent?.startTwist ||
+            initialLaunchIntent?.openChallengesHub ||
+            initialLaunchIntent?.cupAction
+        );
+        if (landing.screen === 'home' && !hasSpecificIntent && !autoLaunchRanRef.current && data.profile) {
+          if (data.activeMatch && data.activeMatch.status !== 'finished' && data.activeMatch.status !== 'cancelled') {
+            autoLaunchRanRef.current = true;
+            setScreen({
+              kind: 'arena',
+              session: { kind: 'live-match', match: data.activeMatch, viewer: data.profile },
+            });
+            return;
+          }
+          if (data.activeCupSession && data.activeCupSession.sessionStatus !== 'finished') {
+            autoLaunchRanRef.current = true;
+            setScreen({
+              kind: 'arena',
+              session: { kind: 'cup-match', cupSession: data.activeCupSession, viewer: data.profile },
+            });
+            return;
+          }
+          if (data.activeDojoSession && data.activeDojoSession.status !== 'finished') {
+            autoLaunchRanRef.current = true;
+            setLastDojo({
+              bot: data.activeDojoSession.bot,
+              sequenceMode: data.activeDojoSession.sequenceMode,
+              seriesFormat: data.activeDojoSession.seriesFormat,
+            });
+            setScreen({
+              kind: 'arena',
+              session: {
+                kind: 'bot-dojo',
+                bot: data.activeDojoSession.bot,
+                sequenceMode: data.activeDojoSession.sequenceMode,
+                seriesFormat: data.activeDojoSession.seriesFormat,
+                dojoSession: data.activeDojoSession,
+                viewer: data.profile,
+              },
+            });
+            return;
+          }
+        }
+
         if (landing.screen === 'home' && initialLaunchIntent?.playToday && !autoLaunchRanRef.current) {
           autoLaunchRanRef.current = true;
           setHomeTab('today');
@@ -678,11 +893,27 @@ export function App() {
         }
 
         if (
+          initialLaunchIntent?.inviteFriendAutoCreate &&
+          !autoLaunchRanRef.current
+        ) {
+          autoLaunchRanRef.current = true;
+          soundEngine.unlockFromGesture();
+          if (data.profile) {
+            setAutoCreateFriendRoom(true);
+            setFriendOpen(true);
+          } else {
+            handleRequireLogin();
+          }
+          return;
+        }
+
+        if (
           initialLaunchIntent?.autoStartSolo &&
           !data.isPastDayPost &&
           !autoLaunchRanRef.current
         ) {
           autoLaunchRanRef.current = true;
+          soundEngine.unlockFromGesture();
           if (data.profile) {
             void apiClient
               .startRace({ mode: 'solo-daily' })
@@ -734,6 +965,7 @@ export function App() {
     };
   }, [
     handleRequireLogin,
+    hydrateServerMusicPrefs,
     initialLaunchIntent?.autoJoinChallenge,
     initialLaunchIntent?.autoStartChallenge,
     initialLaunchIntent?.autoStartSolo,
@@ -751,6 +983,38 @@ export function App() {
     postDataChallengeId,
     refreshCup,
   ]);
+
+  useEffect(() => {
+    if (!userTouchedMusicRef.current || !init?.profile) return;
+    if (musicSyncTimerRef.current !== null) {
+      window.clearTimeout(musicSyncTimerRef.current);
+    }
+    musicSyncTimerRef.current = window.setTimeout(() => {
+      musicSyncTimerRef.current = null;
+      void apiClient
+        .updatePreferences({
+          musicTrackId: settings.musicTrackId ?? DEFAULT_MUSIC_TRACK_ID,
+          musicVolume: settings.musicVolume,
+          musicEnabled: settings.musicEnabled,
+          battleMusicInMatches: Boolean(settings.battleMusicInMatches),
+        })
+        .catch(() => undefined);
+    }, 200);
+  }, [
+    init?.profile,
+    settings.battleMusicInMatches,
+    settings.musicEnabled,
+    settings.musicTrackId,
+    settings.musicVolume,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      if (musicSyncTimerRef.current !== null) {
+        window.clearTimeout(musicSyncTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const onFocus = () => {
@@ -1040,6 +1304,37 @@ export function App() {
 
   const handleSoloComplete = useCallback(
     (data: SoloFinishResponse, race: RaceStartResponse, keyLog: KeyLogEntry[]) => {
+      // Immediately patch in-game board & viewer solo status from the finish response
+      // so Top 3 and Rankings reflect the new run right away without waiting for a reload.
+      setInit((prev) => {
+        if (!prev) return prev;
+        const boardTab = race.mode === 'solo-daily' ? 'today-solo' : 'sprint';
+        const nextBoards = data.updatedBoard
+          ? { ...prev.boards, [boardTab]: data.updatedBoard }
+          : prev.boards;
+        const nextSoloStatus =
+          race.mode === 'solo-daily' && data.passed && !data.unverified
+            ? {
+                ...prev.soloStatus,
+                completed: true,
+                officialTimeMs:
+                  typeof data.officialBestTimeMs === 'number'
+                    ? data.officialBestTimeMs
+                    : (data.timeMs ?? prev.soloStatus.officialTimeMs),
+                passed: true,
+                unverified: false,
+                rank: data.rank ?? prev.soloStatus.rank,
+                totalPlayers: Math.max(data.totalPlayers, prev.soloStatus.totalPlayers),
+                percentileFaster: data.percentileFaster ?? prev.soloStatus.percentileFaster,
+              }
+            : prev.soloStatus;
+        return {
+          ...prev,
+          profile: data.profile ?? prev.profile,
+          boards: nextBoards,
+          soloStatus: nextSoloStatus,
+        };
+      });
       setResultSeq((s) => s + 1);
       setScreen({
         kind: 'result',
@@ -1148,9 +1443,23 @@ export function App() {
   }, [handleRequireLogin, init]);
 
   const handleStartBotDojo = useCallback(
-    (bot: BotPreset, sequenceMode: SequenceMode, seriesFormat: SeriesFormat) => {
+    async (bot: BotPreset, sequenceMode: SequenceMode, seriesFormat: SeriesFormat) => {
       setLastDojo({ bot, sequenceMode, seriesFormat });
       const fallbackViewer = init?.profile ?? createGuestProfile();
+      let dojoSession: BotDojoSession | null = null;
+      if (init?.profile) {
+        try {
+          await syncServerClock();
+          const res = await apiClient.startDojo({
+            botId: bot.id,
+            sequenceMode,
+            seriesFormat,
+          });
+          dojoSession = res.session;
+        } catch {
+          dojoSession = null;
+        }
+      }
       setScreen({
         kind: 'arena',
         session: {
@@ -1158,6 +1467,7 @@ export function App() {
           bot,
           sequenceMode,
           seriesFormat,
+          dojoSession,
           viewer: fallbackViewer,
         },
       });
@@ -1250,6 +1560,51 @@ export function App() {
     }
   }, [init]);
 
+  // Keep in-game leaderboards fresh when returning to the tab and every 30s while visible on Home
+  const initPostDayKey = init?.postDayKey ?? null;
+  useEffect(() => {
+    if (!initPostDayKey || screen.kind !== 'home') return;
+    let active = true;
+    let inFlight = false;
+    let lastRefreshAt = 0;
+
+    const silentRefresh = () => {
+      if (!active || inFlight) return;
+      const now = Date.now();
+      if (now - lastRefreshAt < 2000) return;
+      inFlight = true;
+      lastRefreshAt = now;
+      void apiClient
+        .getBoards(initPostDayKey)
+        .then((freshBoards) => {
+          if (!active) return;
+          setInit((prev) => (prev ? { ...prev, boards: freshBoards } : prev));
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          inFlight = false;
+        });
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') silentRefresh();
+    };
+    const onFocus = () => silentRefresh();
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', onFocus);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') silentRefresh();
+    }, 30_000);
+
+    return () => {
+      active = false;
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', onFocus);
+      window.clearInterval(timer);
+    };
+  }, [initPostDayKey, screen.kind]);
+
   const handlePlayTodayNavigation = useCallback(() => {
     if (!init) return;
     if (init.todayPostId && init.todayPostId !== init.postId) {
@@ -1290,12 +1645,14 @@ export function App() {
 
   if (loadError && !init) {
     const mobileBrowserOutsideApp = isMobileBrowserOutsideRedditApp();
+    const resolvedSubreddit = resolveRuntimeSubredditName();
     return (
       <div className="dot-matrix flex min-h-dvh flex-col items-center justify-center gap-3 bg-[var(--color-bg)] p-4 text-center text-ink">
         {mobileBrowserOutsideApp ? (
           <div className="w-full max-w-md space-y-3">
             <OpenInRedditAppCard
-              postUrl="https://www.reddit.com/r/atoz_1v1_dev/"
+              postUrl={`https://www.reddit.com/r/${resolvedSubreddit}/`}
+              subredditName={resolvedSubreddit}
               subtitle={loadError}
             />
             <button type="button" onClick={() => void refreshInit()} className="btn btn-secondary btn-sm">
@@ -1348,14 +1705,17 @@ export function App() {
         <AmbientAlphabetBg theme={theme} hidden={!settings.showAmbientBg} dimmed />
       )}
 
-      {/* Voice / Explainer / Roast / Hype Caption Speech Bubble (with Skip when skippable) */}
+      {/* Voice / Explainer / Roast / Hype Caption Banner (in-flow so it never covers cards or buttons) */}
       {voiceCaption && settings.captionsEnabled && (
         <div
-          className={`pointer-events-none fixed left-1/2 z-50 w-full max-w-md -translate-x-1/2 px-3 ${
-            screen.kind === 'arena' ? 'bottom-56 sm:bottom-auto sm:top-3' : 'top-3'
-          }`}
+          className={
+            screen.kind === 'arena'
+              ? 'pointer-events-none fixed bottom-2 left-1/2 z-50 w-full max-w-md -translate-x-1/2 px-3 sm:bottom-4'
+              : 'sticky top-0 z-40 mx-auto w-full max-w-4xl px-3 pt-2'
+          }
+          data-testid="voice-caption-banner"
         >
-          <div className="pointer-events-auto flex items-center gap-2 rounded-2xl border border-accent/35 bg-[var(--color-surface)]/95 px-3.5 py-2 text-xs font-bold text-ink shadow-xl backdrop-blur-md">
+          <div className="pointer-events-auto flex items-center gap-2 rounded-2xl border border-accent/40 bg-[var(--color-surface)]/98 px-3.5 py-2 text-xs font-bold text-ink shadow-md backdrop-blur-md">
             <MessageSquareQuote className="h-4 w-4 shrink-0 text-accent" />
             <div className="min-w-0 flex-1 leading-snug">
               {voiceCaption.characterName && (
@@ -1395,8 +1755,8 @@ export function App() {
             }}
             theme={theme}
             onToggleTheme={toggleTheme}
-            musicEnabled={settings.musicEnabled}
-            onToggleMusic={toggleMusic}
+            musicEnabled={isMusicUiEnabled}
+            onToggleMusic={handleToggleMusic}
             soundMuted={settings.masterMuted}
             onToggleSound={toggleSound}
             onOpenSettings={() => setSettingsOpen(true)}
@@ -1417,12 +1777,14 @@ export function App() {
             }}
             onOpenMyChallenges={openChallengesHub}
             onStartSprint={() => void launchSoloRace('sprint')}
-            onStartBotDojo={handleStartBotDojo}
+            onStartBotDojo={(bot, seqMode, fmt) => void handleStartBotDojo(bot, seqMode, fmt)}
             onOpenFinalBoards={
               init.isPastDayPost ? () => navigateScreen({ kind: 'final-boards' }) : undefined
             }
             onPlayTodayPost={init.isPastDayPost ? handlePlayTodayNavigation : undefined}
             onRequireLogin={handleRequireLogin}
+            onTriggerFeature={handleTriggerFeature}
+            onReplayFeatureExplainer={handleReplayFeatureExplainer}
           />
         )}
 
@@ -1430,8 +1792,8 @@ export function App() {
           <div className="mx-auto w-full max-w-3xl pb-8" data-testid="final-boards-screen">
             <div className="flex items-center justify-end px-3 pt-2 sm:px-6">
               <TopAudioControls
-                musicEnabled={settings.musicEnabled}
-                onToggleMusic={toggleMusic}
+                musicEnabled={isMusicUiEnabled}
+                onToggleMusic={handleToggleMusic}
                 soundMuted={settings.masterMuted}
                 onToggleSound={toggleSound}
                 compact
@@ -1476,8 +1838,8 @@ export function App() {
             refreshSeq={hubRefreshSeq}
             subredditName={init.subredditName}
             todayPostUrl={init.todayPostUrl}
-            musicEnabled={settings.musicEnabled}
-            onToggleMusic={toggleMusic}
+            musicEnabled={isMusicUiEnabled}
+            onToggleMusic={handleToggleMusic}
             soundMuted={settings.masterMuted}
             onToggleSound={toggleSound}
             onOpenChallenge={(challengeId) => void handleOpenChallengeFromMyList(challengeId)}
@@ -1504,8 +1866,8 @@ export function App() {
             initialFocusResults={screen.focusResults}
             subredditName={init.subredditName}
             todayPostUrl={init.todayPostUrl}
-            musicEnabled={settings.musicEnabled}
-            onToggleMusic={toggleMusic}
+            musicEnabled={isMusicUiEnabled}
+            onToggleMusic={handleToggleMusic}
             soundMuted={settings.masterMuted}
             onToggleSound={toggleSound}
             onUpdateView={(nextView) =>
@@ -1561,8 +1923,8 @@ export function App() {
             onToggleTheme={toggleTheme}
             audioProfile={audioProfile}
             onChangeAudio={setAudioProfile}
-            musicEnabled={settings.musicEnabled}
-            onToggleMusic={toggleMusic}
+            musicEnabled={isMusicUiEnabled}
+            onToggleMusic={handleToggleMusic}
             soundMuted={settings.masterMuted}
             onToggleSound={toggleSound}
             dailySoloKind={init.daily.solo.kind}
@@ -1633,8 +1995,8 @@ export function App() {
                 }}
                 rightSlot={
                   <TopAudioControls
-                    musicEnabled={settings.musicEnabled}
-                    onToggleMusic={toggleMusic}
+                    musicEnabled={isMusicUiEnabled}
+                    onToggleMusic={handleToggleMusic}
                     soundMuted={settings.masterMuted}
                     onToggleSound={toggleSound}
                     compact
@@ -1662,7 +2024,11 @@ export function App() {
                     void launchSoloRace(screen.payload.mode);
                   } else if (screen.payload.kind === 'dojo') {
                     if (lastDojo) {
-                      handleStartBotDojo(lastDojo.bot, lastDojo.sequenceMode, lastDojo.seriesFormat);
+                      void handleStartBotDojo(
+                        lastDojo.bot,
+                        lastDojo.sequenceMode,
+                        lastDojo.seriesFormat
+                      );
                     } else {
                       setScreen({ kind: 'home' });
                     }
@@ -1743,10 +2109,15 @@ export function App() {
             open={showFriendDialog}
             userId={init.profile.userId}
             initialJoinCode={sharedRoomCode}
+            autoCreate={autoCreateFriendRoom}
             todayPostUrl={init.todayPostUrl}
             subredditName={init.subredditName}
-            onMatched={(m) => void handleLiveMatchFound(m)}
+            onMatched={(m) => {
+              setAutoCreateFriendRoom(false);
+              void handleLiveMatchFound(m);
+            }}
             onRecordGhostForRoom={(room: FriendRoom) => {
+              setAutoCreateFriendRoom(false);
               void startFriendGhostRace(
                 {
                   code: room.code,
@@ -1758,6 +2129,7 @@ export function App() {
             }}
             onClose={() => {
               setFriendOpen(false);
+              setAutoCreateFriendRoom(false);
               setSharedRoomCode(undefined);
             }}
             onHome={goHomeScreen}
@@ -1840,6 +2212,15 @@ export function App() {
         </>
       )}
 
+      <FeatureExplainerCard
+        feature={activeFeatureExplainer?.feature ?? null}
+        announcerName={
+          init.voiceState?.announcerName ?? getDailyAnnouncerForDay(init.postDayKey).name
+        }
+        soundMuted={settings.masterMuted}
+        onDismiss={handleDismissFeatureExplainer}
+      />
+
       <CupCeremonyModal
         open={Boolean(cupCeremony)}
         dayKey={cupCeremony?.dayKey ?? init.postDayKey}
@@ -1860,7 +2241,8 @@ export function App() {
         audioProfile={audioProfile}
         onChangeAudio={setAudioProfile}
         settings={settings}
-        onUpdateSetting={updateSetting}
+        onUpdateSetting={handleUpdateSetting}
+        onSelectMusicTrack={handleSelectMusicTrack}
         profile={init.profile}
         onOpenCountryPicker={() => setCountryPickerOpen(true)}
         onToggleShowRankFlair={(next) => {

@@ -15,6 +15,7 @@ import {
 } from '../../shared/elo';
 import {
   advanceReadyAndCountdownState,
+  createInterRoundBreakState,
   markPlayerReadyInState,
   resolveForfeitState,
 } from '../../shared/readyStateMachine';
@@ -111,7 +112,7 @@ function createBotSubmission(
   };
 }
 
-function advanceClockOnMatch(
+export function advanceClockOnMatch(
   state: InternalMatchState,
   nowMs: number
 ): { next: InternalMatchState; events: TransitionOutput['events']; finalizedNow: boolean; forfeitedBy?: string } {
@@ -131,6 +132,48 @@ function advanceClockOnMatch(
     return { next: match, events, finalizedNow: false };
   }
 
+  // Detect opponent leaving / disconnecting during the inter-round break
+  if (match.status === 'round-over' && match.roundStartAt <= 0) {
+    for (const p of match.players) {
+      if (p.isBot) continue;
+      const lastSeen = Math.max(
+        match.createdAt,
+        match.lastHeartbeatAt[p.userId] ?? 0,
+        match.lastProgressAt[p.userId] ?? 0
+      );
+      const silentFor = nowMs - lastSeen;
+      if (silentFor >= LIVE_MATCH_CONFIG.matchDisconnectForfeitMs) {
+        const opp = match.players.find((x) => x.userId !== p.userId);
+        const oppAlive =
+          Boolean(opp?.isBot) ||
+          (opp
+            ? nowMs -
+                Math.max(
+                  match.createdAt,
+                  match.lastHeartbeatAt[opp.userId] ?? 0,
+                  match.lastProgressAt[opp.userId] ?? 0
+                ) <
+              LIVE_MATCH_CONFIG.matchDisconnectForfeitMs
+            : false);
+        if (opp && oppAlive) {
+          match.status = 'finished';
+          match.winnerUserId = opp.userId;
+          match.reason = 'opponent-disconnected';
+          match.updatedAt = nowMs;
+          events.push({ type: 'opponent_left', userId: p.userId });
+          events.push({ type: 'match_result' });
+          return {
+            next: match,
+            events,
+            finalizedNow: !match.rewardsApplied,
+            forfeitedBy: p.userId,
+          };
+        }
+      }
+    }
+  }
+
+  const prevStatus = match.status;
   const phaseRes = advanceReadyAndCountdownState({
     state: {
       status: match.status,
@@ -150,7 +193,10 @@ function advanceClockOnMatch(
     return { next: match, events, finalizedNow: true };
   }
 
-  if (match.status === 'ready-check' && phaseRes.status === 'countdown') {
+  if (
+    (prevStatus === 'ready-check' || prevStatus === 'round-over') &&
+    phaseRes.status === 'countdown'
+  ) {
     match.status = 'countdown';
     match.roundStartAt = phaseRes.roundStartAt;
     for (const pid of match.playerIds) {
@@ -305,18 +351,30 @@ function advanceClockOnMatch(
             runs: match.runs,
           });
 
-    match.status = 'round-over';
+    const breakState = createInterRoundBreakState({
+      playerIds: match.playerIds,
+      botUserIds: match.players.filter((p) => p.isBot).map((p) => p.userId),
+      nowMs,
+      breakDurationMs: LIVE_MATCH_CONFIG.interRoundBreakMs,
+    });
+
+    match.status = breakState.status;
+    match.readyBy = breakState.readyBy;
+    match.readyDeadlineAt = breakState.readyDeadlineAt;
     match.currentRound = nextRound;
     match.roundSeed = nextRoundSeed;
     match.sequence = nextSeq;
     match.letterCount = nextSeq.length;
     match.submissions = {};
     match.lastProgressIndex = { [p0.userId]: 0, [p1.userId]: 0 };
-    match.roundStartAt =
-      nowMs + LIVE_MATCH_CONFIG.nextRoundDelayMs + LIVE_MATCH_CONFIG.countdownMs;
+    match.roundStartAt = 0;
     match.lastHeartbeatAt = {
-      [p0.userId]: match.roundStartAt,
-      [p1.userId]: match.roundStartAt,
+      [p0.userId]: nowMs,
+      [p1.userId]: nowMs,
+    };
+    match.lastProgressAt = {
+      [p0.userId]: nowMs,
+      [p1.userId]: nowMs,
     };
 
     if (p1.isBot) {
@@ -427,6 +485,7 @@ async function emitMatchEvents(out: TransitionOutput): Promise<void> {
         serverStartAt: out.match.roundStartAt,
         roundLimitMs: out.match.roundLimitMs,
         runs: out.match.runs,
+        match: sanitizeMatchForClient(out.match),
       });
     } else if (ev.type === 'opponent_left') {
       await realtime.send(channel, {
@@ -1164,11 +1223,18 @@ export async function markMatchPlayerReady(
       status: nextPhase.status,
       readyBy: nextPhase.readyBy,
       roundStartAt: nextPhase.roundStartAt,
+      lastHeartbeatAt: {
+        ...current.lastHeartbeatAt,
+        [userId]: Math.max(current.lastHeartbeatAt[userId] ?? 0, nowMs),
+      },
       updatedAt: nowMs,
     };
 
     const events: TransitionOutput['events'] = [{ type: 'player_ready', userId }];
-    if (current.status === 'ready-check' && nextPhase.status === 'countdown') {
+    if (
+      (current.status === 'ready-check' || current.status === 'round-over') &&
+      nextPhase.status === 'countdown'
+    ) {
       for (const pid of updated.playerIds) {
         updated.lastHeartbeatAt[pid] = nextPhase.roundStartAt;
         updated.lastProgressAt[pid] = nextPhase.roundStartAt;

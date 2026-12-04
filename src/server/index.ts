@@ -2,11 +2,12 @@ import { Hono } from 'hono';
 import { serve } from '@hono/node-server';
 import type { UiResponse } from '@devvit/web/shared';
 import { type TaskResponse, context, createServer, getServerPort, redis } from '@devvit/web/server';
-import { getUtcDayKey, getYesterdayDayKey } from '../shared/calendar';
+import { getUtcDayKey } from '../shared/calendar';
 import { syncCupStateForDay } from './core/cupEngine';
-import { ensureTodaysDailyPost, getOrAssignPostNumber } from './core/post';
+import { runDailyPostJob } from './core/dailyPostJob';
+import { getOrAssignPostNumber } from './core/post';
 import { updatePinnedResultsComment } from './core/redditHelpers';
-import { REDIS_KEYS, applyRankedDecaySweep } from './core/redisStore';
+import { REDIS_KEYS } from './core/redisStore';
 import { api } from './routes/api';
 import { forms } from './routes/forms';
 import { menu } from './routes/menu';
@@ -16,29 +17,23 @@ const app = new Hono();
 const internal = new Hono();
 
 /**
- * Shared idempotent handler for BOTH the daily UTC 00:00 cron task
- * and the moderator "AtoZ: create today's post" menu action.
+ * Idempotent scheduler handler for BOTH the 00:00 UTC daily-post cron
+ * and the 00:15 UTC daily-post-backup cron.
+ * Creates today's post FIRST, then runs cup sync and ranked decay in isolated try/catch blocks.
  */
 internal.post('/daily-post', async (c) => {
-  let isSchedulerTask = false;
+  let isSchedulerTask = true;
   try {
     const rawBody = await c.req.json<Record<string, unknown>>();
-    if (rawBody && typeof rawBody['name'] === 'string' && 'data' in rawBody) {
-      isSchedulerTask = true;
+    if (rawBody && !('name' in rawBody) && !('data' in rawBody) && 'location' in rawBody) {
+      isSchedulerTask = false;
     }
   } catch {
-    // Empty or non-JSON body treated cleanly
+    // Empty or non-JSON body treated cleanly as scheduler call
   }
 
   try {
-    const nowMs = Date.now();
-    const todayKey = getUtcDayKey(nowMs);
-    await syncCupStateForDay(getYesterdayDayKey(todayKey), nowMs).catch((err) => {
-      console.warn('[cup] Yesterday cup finalization error:', err);
-    });
-    const result = await ensureTodaysDailyPost();
-    await syncCupStateForDay(result.dayKey, nowMs).catch(() => undefined);
-    await applyRankedDecaySweep().catch(() => 0);
+    const { post: result } = await runDailyPostJob();
     if (isSchedulerTask) {
       return c.json<TaskResponse>({}, 200);
     }
@@ -57,7 +52,7 @@ internal.post('/daily-post', async (c) => {
       200
     );
   } catch (error) {
-    console.error(`Error in /internal/daily-post:`, error);
+    console.error(`[daily-post] Error in /internal/daily-post:`, error);
     if (isSchedulerTask) {
       return c.json<TaskResponse>({}, 500);
     }

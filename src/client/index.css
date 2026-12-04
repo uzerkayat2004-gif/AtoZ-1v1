@@ -1,6 +1,22 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
+@font-face {
+  font-family: "Outfit";
+  font-style: normal;
+  font-weight: 400 800;
+  font-display: swap;
+  src: url("/fonts/outfit-latin.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Geist Mono";
+  font-style: normal;
+  font-weight: 500 800;
+  font-display: swap;
+  src: url("/fonts/geist-mono-latin.woff2") format("woff2");
+}
+
 /*
  * AtoZ 1v1 — Dual-Mode Design System
  * Light Mode: Bright Daylight Pearl + Creamy Tactile Controls
@@ -853,13 +869,129 @@ html.dark {
     combo-flame-pop 1.2s ease-in-out 0.75s infinite alternate;
 }
 
+@keyframes round-result-pop {
+  0% { transform: scale(0.84) translateY(10px); opacity: 0; }
+  55% { transform: scale(1.03) translateY(-2px); opacity: 1; }
+  100% { transform: scale(1) translateY(0); opacity: 1; }
+}
+
+.animate-round-pop {
+  animation: round-result-pop 0.32s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* GPU-only (transform + opacity) fixed-size letter strip — zero layout shift, never blank */
+.splash-letter-tile {
+  position: relative;
+  box-sizing: border-box;
+  background-color: rgba(91, 76, 255, 0.08);
+  border-color: rgba(91, 76, 255, 0.16);
+  color: var(--color-ink-2);
+}
+
+html.dark .splash-letter-tile {
+  background-color: rgba(255, 246, 235, 0.06);
+  border-color: rgba(255, 246, 235, 0.12);
+  color: var(--color-ink-2);
+}
+
+.splash-letter-lit {
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: #5B4CFF;
+  border: 1px solid #8F84FF;
+  color: #FFFFFF;
+  opacity: 0;
+  transform: translate3d(0, 0, 0);
+  will-change: transform, opacity;
+  animation: splash-strip-pulse var(--strip-dur, 4.8s) ease-in-out infinite;
+  animation-delay: var(--strip-delay, 0s);
+}
+
+html.dark .splash-letter-lit {
+  background-color: #EBA87B;
+  border-color: #FFF3E6;
+  color: #1C120B;
+}
+
+@keyframes splash-strip-pulse {
+  0%, 100% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0);
+  }
+  6%, 16% {
+    opacity: 1;
+    transform: translate3d(0, -1.5px, 0);
+  }
+  26% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes splash-bg-drift {
+  0% { transform: translate3d(0, 0, 0) rotate(var(--drift-rot, 0deg)); }
+  50% { transform: translate3d(var(--drift-x, 12px), var(--drift-y, -14px), 0) rotate(calc(var(--drift-rot, 0deg) + 6deg)); }
+  100% { transform: translate3d(0, 0, 0) rotate(var(--drift-rot, 0deg)); }
+}
+
+.splash-bg-letter {
+  animation: splash-bg-drift var(--drift-dur, 14s) ease-in-out infinite;
+  animation-delay: var(--drift-delay, 0s);
+}
+
+@media (max-height: 620px) {
+  .today-desktop-topbar {
+    padding-top: 4px !important;
+    padding-bottom: 4px !important;
+  }
+  .today-main-scroll {
+    padding-top: 6px !important;
+  }
+  .today-clean-stack {
+    gap: 6px !important;
+  }
+  .today-podium-bezel {
+    padding: 4px !important;
+    border-radius: 18px !important;
+  }
+  .today-podium-chamber {
+    padding: 8px 10px !important;
+    border-radius: 14px !important;
+    gap: 6px !important;
+  }
+  .today-podium-col-box {
+    padding: 6px 8px !important;
+  }
+  .today-podium-body {
+    height: 128px !important;
+  }
+  .today-podium-rank1 {
+    padding: 5px 8px !important;
+  }
+  .today-podium-runner {
+    padding-top: 3px !important;
+    padding-bottom: 3px !important;
+  }
+  .today-podium-you {
+    padding-top: 4px !important;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-key-shake,
   .animate-key-flash,
   .animate-pb-shake,
   .animate-elo-shake,
   .animate-combo-flame,
-  .animate-crown-pop {
+  .animate-crown-pop,
+  .animate-round-pop,
+  .splash-letter-tile,
+  .splash-letter-lit,
+  .splash-bg-letter {
     animation: none !important;
   }
 }

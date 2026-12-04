@@ -32,6 +32,7 @@ type BoardsViewProps = {
   onHome?: (() => void) | undefined;
   archiveDateLabel?: string | undefined;
   onPlayToday?: (() => void) | undefined;
+  onExplain?: (() => void) | undefined;
 };
 
 function rowAccent(rank: number, isCurrentUser: boolean): string {
@@ -116,11 +117,12 @@ function LeaderboardRowCard({
                 {formatPlacementLabel(totalGames)}
               </span>
             )}
+            <span className="text-ink-3" aria-hidden="true">·</span>
           </>
         )}
 
         <span className="shrink-0 whitespace-nowrap font-mono text-xs font-extrabold text-ink sm:text-sm">
-          {isRanked ? `${row.rating}` : row.displayValue}
+          {isRanked ? `${row.rating} Elo` : row.displayValue}
         </span>
       </div>
     </div>
@@ -189,15 +191,15 @@ function RankedPodium({ rows }: { rows: LeaderboardRow[] }) {
               #{rankNum}
             </span>
 
-            {/* 3. Flag + Avatar + Name on one horizontal line */}
-            <div className="flex w-full min-w-0 items-center justify-center gap-1.5">
+            {/* 3. Flag + Avatar + Name (full username without ellipsis) */}
+            <div className="flex w-full min-w-0 flex-wrap items-center justify-center gap-1">
               <CountryFlag code={player.countryCode} size="podium" />
               <AvatarCircle
                 username={player.username}
                 snoovatarUrl={player.snoovatarUrl}
                 size="xs"
               />
-              <span className="min-w-0 truncate text-xs font-bold text-ink">
+              <span className="min-w-0 max-w-full break-all text-center text-[11px] font-bold leading-tight text-ink sm:break-words sm:text-xs">
                 u/{player.username}
               </span>
             </div>
@@ -226,6 +228,7 @@ export function BoardsView({
   onHome,
   archiveDateLabel,
   onPlayToday,
+  onExplain,
 }: BoardsViewProps) {
   const [topTab, setTopTab] = useState<TopTab>(initialTab);
   const [dailySub, setDailySub] = useState<'today-solo' | 'today-1v1' | 'today-twist' | 'today-troll'>('today-solo');
@@ -354,6 +357,18 @@ export function BoardsView({
             <h1 className="text-lg font-extrabold tracking-tight text-ink sm:text-xl">
               {archiveDateLabel ? `Final Boards · ${archiveDateLabel}` : 'Rankings'}
             </h1>
+            {onExplain && !archiveDateLabel && (
+              <button
+                type="button"
+                onClick={onExplain}
+                className="subtile inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-full text-xs font-extrabold text-ink-2 transition hover:border-accent hover:text-accent"
+                aria-label="What is Rankings?"
+                title="What is Rankings?"
+                data-testid="rankings-view-help-btn"
+              >
+                ?
+              </button>
+            )}
           </div>
         </div>
 
@@ -447,14 +462,15 @@ export function BoardsView({
                 className="card space-y-1.5 rounded-2xl p-3"
                 onClick={() => setDailySub(box.id)}
               >
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
                   <span
                     className={`inline-flex items-center gap-1.5 font-mono text-[11px] font-extrabold uppercase tracking-wider ${box.accentClass}`}
                   >
                     <Icon className="h-3.5 w-3.5" />
                     {box.label}
                   </span>
-                  <span className="font-mono text-[10px] font-semibold text-ink-3">
+                  <span className="sr-only"> · </span>
+                  <span className="rounded-full border border-line bg-black/4 px-2 py-0.5 font-mono text-[10px] font-bold text-ink-2 dark:bg-white/6">
                     {boards[box.id].totalPlayers} played
                   </span>
                 </div>
@@ -467,9 +483,9 @@ export function BoardsView({
                     {box.rows.map((row) => (
                       <div
                         key={row.userId}
-                        className="subtile flex items-center justify-between gap-2 rounded-xl px-2.5 py-1 text-xs"
+                        className="subtile flex items-start justify-between gap-2 rounded-xl px-2.5 py-1 text-xs"
                       >
-                        <div className="flex min-w-0 items-center gap-1.5">
+                        <div className="flex min-w-0 flex-1 items-center gap-1.5">
                           <span className="w-5 shrink-0 font-mono font-extrabold text-amber-500">
                             #{row.rank}
                           </span>
@@ -478,7 +494,7 @@ export function BoardsView({
                             snoovatarUrl={row.snoovatarUrl}
                             size="xs"
                           />
-                          <span className="min-w-0 truncate font-bold text-ink">
+                          <span className="min-w-0 flex-1 break-words text-[11px] font-bold leading-tight text-ink sm:text-xs">
                             u/{row.username}
                           </span>
                         </div>
@@ -495,12 +511,13 @@ export function BoardsView({
 
           {/* Cup Top 3 */}
           <div className="card space-y-1.5 rounded-2xl p-3">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
               <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-amber-600 dark:text-amber-300">
                 <Trophy className="h-3.5 w-3.5" />
                 Cup Top 3
               </span>
-              <span className="font-mono text-[10px] font-semibold text-ink-3">
+              <span className="sr-only"> · </span>
+              <span className="rounded-full border border-line bg-black/4 px-2 py-0.5 font-mono text-[10px] font-bold text-ink-2 dark:bg-white/6">
                 {cupSummary?.phaseLabel ?? 'Daily Cup'}
               </span>
             </div>
@@ -513,9 +530,9 @@ export function BoardsView({
                 {(cupSummary?.topPodium ?? []).slice(0, 3).map((entry, idx) => (
                   <div
                     key={`${entry.userId}-${idx}`}
-                    className="subtile flex items-center justify-between gap-2 rounded-xl px-2.5 py-1 text-xs"
+                    className="subtile flex items-start justify-between gap-2 rounded-xl px-2.5 py-1 text-xs"
                   >
-                    <div className="flex min-w-0 items-center gap-1.5">
+                    <div className="flex min-w-0 flex-1 items-center gap-1.5">
                       <span className="w-6 shrink-0 font-mono font-extrabold text-amber-500">
                         {entry.placeLabel}
                       </span>
@@ -524,7 +541,7 @@ export function BoardsView({
                         snoovatarUrl={entry.snoovatarUrl}
                         size="xs"
                       />
-                      <span className="min-w-0 truncate font-bold text-ink">
+                      <span className="min-w-0 flex-1 break-words text-[11px] font-bold leading-tight text-ink sm:text-xs">
                         {entry.isBot ? entry.username : `u/${entry.username}`}
                       </span>
                       {entry.isBot && (
