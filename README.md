@@ -2,99 +2,102 @@
 
 **Race the alphabet. Beat Reddit. Every day.**
 
-![AtoZ 1v1 hero banner showing Today's Top 3 podiums and Beat the Clock daily challenge](docs/images/hero-banner.png)
+![AtoZ 1v1 v0.0.37 desktop view showing Today's Top 3 1v1 and Solo switch and Beat your time card](docs/images/hero-banner.png)
 
 [![Built on Devvit Web](https://img.shields.io/badge/Built%20on-Devvit%20Web%200.15-FF4500?style=flat-square&logo=reddit&logoColor=white)](https://developers.reddit.com/)
 [![Reddit Game of the Day Hackathon 2026](https://img.shields.io/badge/Reddit%20Hackathon-Game%20of%20the%20Day%202026-5B4DFB?style=flat-square)](https://www.reddit.com/r/atoz_1v1_dev/)
-[![Version v0.0.26](https://img.shields.io/badge/Version-v0.0.26-10B981?style=flat-square)](#run-locally)
+[![Version v0.0.37](https://img.shields.io/badge/Version-v0.0.37-10B981?style=flat-square)](#run-locally)
 
 ---
 
 ## Play It
 
 - **Demo Subreddit:** [r/atoz_1v1_dev](https://www.reddit.com/r/atoz_1v1_dev/)
-- **Demo post:** `<ADD LINK>`
+- **Demo post:** DEMO_POST_LINK
 
 ---
 
 ## What is AtoZ 1v1?
 
-AtoZ 1v1 is a competitive alphabet speed-racing game that runs natively inside Reddit posts. Players race `A → Z` across daily challenges, live head-to-head 1v1s, boss battles, prank gauntlets, and subreddit tournaments on desktop keyboards or mobile tap tiles. Every reset crowns new daily champions right in the feed.
+AtoZ 1v1 is a competitive alphabet speed-racing game running natively inside Reddit posts on desktop and mobile. Players race `A -> Z` across rotating daily rules, live head-to-head Best-of-N duels, Boss twists, Gremlin prank sprints, 24-hour Cup brackets, Ranked Elo matchmaking, and Beat-the-Host custom challenge posts.
+
+Inside the Reddit feed, a fast, no-scroll 4-part preview card shows the animated tile strip, **Today's Top 3**, and one-tap **Play** / **1v1 a Friend** launch buttons before expanding into the full game.
 
 ---
 
 ## How to Play
 
-1. Open the post card and pick a mode (**Solo**, **1v1**, **Twist**, **Troll**, **Cup**, or a **Challenge**).
-2. Wait for the countdown (`GO!`) — typing early triggers a short false-start freeze.
-3. Type each letter strictly in order on your keyboard (desktop) or tap the tiles (mobile).
-4. Avoid typos: each miss triggers a brief stun and hurts your pace.
-5. Finish before the target clock, lock your time on the board, and share or challenge friends.
+1. Open the post card and tap **Play** (or pick a mode inside **Today** / **Modes**).
+2. First time playing a feature or today's rule? A short voice explainer plays with on-screen captions and a **Skip** / **Got it** button.
+3. Wait for `3 - 2 - 1 - GO!` — any keys pressed before `GO!` are ignored (`0` errors, `100%` accuracy) with a `"Too early!"` prompt (except **Daily Troll**'s Fake GO prank).
+4. Type each letter strictly in order on a physical keyboard (desktop) or tap the 3D QWERTY keys (mobile).
+5. Wrong letters after `GO!` cost accuracy and trigger a short stun; finish before the limit to lock your official rank and share your run.
 
 ---
 
 ## Daily Loop (00:00 UTC Reset)
 
-Everything resets automatically at **00:00 UTC** (shown in your local timezone in the header countdown):
+Everything resets automatically at **00:00 UTC** (displayed in your local timezone in the header countdown):
 
-- **Daily Challenges:** Each day locks a fresh set of rules across **Solo** (16 rotating rules), **1v1** (10 rotating rules), **Twist** (10 non-repeating rules against Daily Boss **AURA-9**), and **Daily Troll** (race **The Gremlin** through live pranks).
-- **Daily Cup:** A 24-hour bracket (`Joining` -> `Groups` -> `Playoffs` -> `Final`) with watchable round replays and human Champion rewards.
-- **Daily Streaks:** Finishing your first Solo, 1v1, Twist, or Troll run of the UTC day builds your daily streak (`🔥`) and unlocks streak flair.
-- **Daily Podiums & Boards:** Live **Today's Top 3** cards appear at the top of the Home and Rankings tabs alongside Full Top-100 boards, pinned personal ranks, and past-day **Final Boards** archives.
+- **Auto-Pinned Daily Post:** A scheduled job creates and auto-pins each UTC day's thread to sticky slot 1 at `00:00 UTC`, backed by a `00:15 UTC` retry and moderator menu actions (**Create today's AtoZ 1v1 post**, **Pin today's daily post**, **AtoZ: create demo post**).
+- **Big 1v1 / Solo Switch & Live Top 3:** On **Today**, a full-width `52px` segmented **1v1 / Solo** toggle sits right above **Today's Top 3** so players can inspect both daily podiums without hunting for small tabs. Scores update live as valid runs complete.
+- **Daily Modes (`46` Canonical Rules):**
+  - **Today's Solo (`16` rules):** Rotating challenges (`Beat the Clock`, `Reverse`, `Double Vowels`, `No Mistakes`, `Blind After 5`, `Speed Ladder`, `Triple Run`, etc.) with live PB/leader ghost bars.
+  - **Today's 1v1 (`10` rules):** Live Best-of-3, Best-of-5, Best-of-7 (including `Bo7 Mixed`), and `3-Win-Streak` duels with 30-second inter-round **Ready** breaks and a deterministic Smart Bot fallback if no human joins within `10s`.
+  - **Daily Twist (`10` rules):** Non-repeating rule modifiers facing Daily Boss **AURA-9**.
+  - **Daily Troll (`18` pranks):** Sprint against **The Gremlin** while dodging live keyboard/HUD pranks (`Fake GO`, `Rewind`, `Ice Freeze`, `Chaos Shuffle`, `Decoy Key`, and more).
+- **Daily Cup:** A 24-hour async bracket (`Joining` -> `Groups` -> `Playoffs` -> `Final`) with watchable round replays and human Champion rewards.
+- **Daily Streaks & Final Boards:** Completing your first daily run builds your streak (`🔥`) and optional streak flair. Older daily posts open read-only **Final Boards**, while an evergreen demo post (**AtoZ: create demo post**) always opens today's live board.
 
 ---
 
-## Game Modes
+## Game Modes & Features
 
-| Mode | What it is |
+| Mode / Feature | What it is |
 | --- | --- |
-| **Today's Solo** | Race today's featured alphabet rule (`16` rules in rotation) against the clock and top player ghosts. |
-| **Today's 1v1** | Live head-to-head Best-of-3, Best-of-5, Best-of-7, or 3-Win-Streak duels (`10` daily rules) with smart bot fallback if no rival joins in `10s`. |
-| **Daily Twist** | Daily no-repeat modifier (Reverse, Blackout, Mirror, Sudden Death, Vowel-Free, etc.) featuring Daily Boss **AURA-9**. |
-| **Daily Troll** | Sprint `A → Z` against **The Gremlin** while dodging `18` live pranks (Fake GO, Rewind, Ice Freeze, Chaos Shuffle, Decoy Key, and more). |
-| **Daily Cup** | Scheduled 24-hour UTC subreddit tournament across Groups and Playoffs with full round-by-round replay watching. |
-| **Ranked 1v1** | Competitive Best-of-3 `A → Z` Elo ladder (`Bronze` to `Grandmaster`) with World, Continent, and Country leaderboards. |
-| **Invite a Friend** | Generate a private 5-character lobby code for direct Bo3/Bo5 duels or async friend ghost races. |
-| **Challenges** | Create Ghost or Live custom challenges across `7` rules (`3` per day), shareable via dedicated challenge posts and 6-letter join codes. |
-| **Bot Dojo** | Practice anytime against `7` tiered AI opponents spanning Bronze to Grandmaster. |
-| **Solo Sprint** | Pure all-time `A → Z` personal-best speedrun leaderboard. |
+| **Today's Solo & 1v1** | Featured UTC daily rules paired with the `52px` **1v1 / Solo** Today's Top 3 switch and live Top-100 boards. |
+| **Ranked 1v1** | Placement (`5` matches) + Elo ladder (`Bronze` to `Grandmaster`) with World, Continent, and Country boards and `?` explainer support. |
+| **Invite a Friend** | Private 5-character room codes for direct Bo3/Bo5 live duels or async friend ghost races. |
+| **Challenges** | Create Ghost or Live custom challenges across `7` rules (`3` per day), each with a dedicated Reddit post, 6-letter join code, host editing/reopen, and **Beat the Host** alerts. |
+| **Bot Dojo** | Practice against `7` named tiered bots (`Rook_BRZ` up to `Apex_Zero`) with zero Elo or leaderboard impact. |
+| **Solo Sprint** | Pure all-time `A -> Z` speedrun personal-best board. |
+| **First-Tap Explainers & Music Picker** | Voice + caption explainers on your first tap of any of `8` core features (plus `?` buttons), paired with `6` selectable CC0 music tracks (`Chill Lo-fi` default, `Synthwave Drive`, `Arcade Chiptune`, `Focus Ambient`, `Battle Mode`, `Classic Lounge`), `Off`, and a **Battle Mode in matches** toggle with automatic voice ducking. |
 
 ---
 
 ## Reddit Features
 
-- **Reddit Identity & Flags:** Displays players' Reddit `u/` handles, cached Snoovatars, and selectable country flags across podiums, leaderboards, and challenge rosters.
-- **Direct Challenge Posts:** Every published custom challenge creates its own subreddit post (`r/<sub_name>/comments/<postId>/`) that opens straight into that challenge card on both splash and full views.
-- **Beat the Host:** Challenging and beating a host's time triggers a crown celebration, updates the card banner (`u/<winner> beat the host by ...`), shows gap deltas (`+0.772s`) and a `1h` `"New leader"` badge in standings, lets hosts hit **Take it back**, and posts max `1` official app comment mentioning `u/<host>` per lead change (opt-out toggle in **Settings**).
-- **Result Comments & `!challenge` Picks:** Players can post opt-in Wordle-style result summaries and `!challenge` suggestions to the pinned daily thread strictly as themselves (`runAs: USER`).
-- **Shareable Result Cards:** Generates 1080x1350 result card images for Copy Image, Download/Save, or Native Share.
-- **Profile Flair & Historical Archives:** Optional Ranked/Champion/Streak flair toggle in **Settings**, scheduled daily post creation, and read-only **Final Boards** on prior day posts.
+- **Reddit Identity & Flags:** Displays players' `u/` handles cleanly without clipping, paired with cached Snoovatars and selectable country flags across podiums, leaderboards, Career, and challenges.
+- **Direct Challenge Posts & Beat the Host:** Every custom challenge gets its own Reddit post opening directly to that card. Beating the host's time triggers a crown celebration, updates the leader banner (`u/<winner> beat the host by ...`), unlocks **Take it back**, and posts max `1` official alert comment per lead change (opt-out in **Settings**).
+- **Result Comments & `!challenge` Picks:** Players can post opt-in Wordle-style summaries and `!challenge` suggestions to the daily thread strictly under their own account (`runAs: USER`).
+- **Shareable Result Cards:** Exports 1080x1350 PNG result cards for Save Image, Copy Image, Copy Text, or Native Share.
+- **Moderation & Safety Tools:** Optional Ranked/Champion/Streak flair sync in **Settings**, moderator-only review queue for flagged sub-2.6s runs, and evergreen demo post creation menu item.
 
 ---
 
 ## Fair Play
 
-- **Server-Authorized Timing:** Starts are backed by single-use race tokens and server clock synchronization so submitted times cannot be forged client-side.
-- **Keystroke Verification:** Every run submits its timestamped key log to the server, validating letter order, mistake stuns, false starts, and human typing speeds.
-- **Moderator Review Queue:** Suspiciously fast sub-2.6s equivalent runs are held off public boards in a moderator-only review queue before counts or crowns apply.
-- **Unscored Practice:** The **Practice key guide** highlights upcoming keys only in practice — scored modes disable key-guide hints and never record runs made with hints enabled.
-- **Bot Isolation:** Dojo/queue filler bots never win Ranked Elo, Wins Today, or Daily Cup Champion titles.
+- **Server-Authorized Timing:** Starts require single-use server race tokens backed by multi-sample server clock synchronization.
+- **Keystroke Replay Validation:** Submissions replay timestamped keylogs server-side to check sequence order, mistake stuns, and typing pace limits.
+- **Moderator Review Queue:** Suspiciously fast equivalent runs are withheld from public podiums into a moderator-only queue pending review.
+- **Unscored Practice Hints:** Enabling the **Practice key guide** disables official ranking for that run.
+- **Bot Isolation:** Dojo and backfill bots never win Ranked Elo, Wins Today, or Daily Cup Champion crowns.
 
 ---
 
-## Screenshots
+## Screenshots (`v0.0.37`)
 
 | Home (`390x844`) | Race in Progress (`390x844`) | New Personal Best (`390x844`) |
 | :---: | :---: | :---: |
-| ![Home screen with Today's Top 3 podium and beat the clock card](docs/images/home-screen.png) | ![Solo Beat the Clock race in progress with live ghost lanes](docs/images/race-in-progress.png) | ![Solo result screen showing New Personal Best and share actions](docs/images/result-pb.png) |
+| ![Home screen with 1v1 and Solo toggle and Today's Top 3](docs/images/home-screen.png) | ![Classic Sprint race in progress with live ghost lanes](docs/images/race-in-progress.png) | ![Result screen showing New Personal Best and share actions](docs/images/result-pb.png) |
 
-| Live 1v1 Match (`390x844`) | Challenge · Beat the Host (`390x844`) | Ghost Race (`390x844`) |
+| Live 1v1 Match (`390x844`) | Challenge · Beat the Host (`390x844`) | Daily Cup (`390x844`) |
 | :---: | :---: | :---: |
-| ![Live head-to-head 1v1 Best-of-3 match with rival progress bar](docs/images/1v1-match.png) | ![Custom challenge card showing Beat the Host leader banner and Take it back button](docs/images/challenge-beat-host.png) | ![Ghost race against challenger target ghost pace bar](docs/images/ghost-race.png) |
+| ![Live head-to-head 1v1 Round 2 with opponent progress and emotes](docs/images/1v1-match.png) | ![Custom challenge card showing Beat the Host alert and Take it back](docs/images/challenge-beat-host.png) | ![Daily Cup async tournament screen](docs/images/cup-tournament.png) |
 
-**Daily Leaderboard with Podium (`1440x900`)**
-
-![Daily leaderboard desktop view with Top 3 podium cards across Solo, 1v1, Twist, and Cup](docs/images/leaderboard-podium.png)
+| Career (`390x844`) | Music Picker in Settings (`390x844`) | Rankings (`1280x800`) |
+| :---: | :---: | :---: |
+| ![Career screen with 14-Day Elo History and placement badge](docs/images/career-profile.png) | ![Settings modal showing 6-track Music Picker, Off option, and Battle Mode toggle](docs/images/settings-music.png) | ![Desktop Rankings tab showing Solo, 1v1, Twist, and Cup Top 3 podiums](docs/images/rankings-boards.png) |
 
 ---
 
@@ -103,8 +106,8 @@ Everything resets automatically at **00:00 UTC** (shown in your local timezone i
 - **Platform:** [Devvit Web 0.15](https://developers.reddit.com/) (`@devvit/web@0.15.6`)
 - **Frontend:** React 19, TypeScript, Vite 8, Tailwind CSS v4, Framer Motion, Lucide Icons, `flag-icons`
 - **Backend:** Hono, Devvit Redis, Devvit Realtime, Devvit Scheduler, Devvit Media & Reddit API
-- **Audio:** Procedural Web/Node DSP SFX & music (`scripts/generate-audio.mjs` + `ffmpeg`) and voiced cast sprites via **Deepgram Flux TTS v2** (`scripts/generate-voice.mjs`, `public/audio/voice/manifest.json`)
-- **Testing:** Vitest & Playwright
+- **Audio & Voice:** Original procedural CC0 music tracks (`assets/music/LICENSES.md`) and DSP SFX (`scripts/generate-audio.mjs` + `ffmpeg`); voices generated with Deepgram Aura/Flux TTS (`scripts/generate-voice.mjs`, `public/audio/voice/manifest.json`)
+- **Testing:** Vitest (`38` suites, `227` unit/integration tests) & Playwright
 
 ---
 
@@ -121,7 +124,7 @@ npm run test:types
 npm run lint
 npm run test:unit
 
-# 3. Verify audio clips & share links and build bundles
+# 3. Build splash, client, and server bundles (includes manifest & link checks)
 npm run build
 
 # 4. Run live in your Devvit test subreddit
@@ -133,18 +136,20 @@ npm run dev
 
 ## Project Timeline
 
-The hackathon submission period runs from **Nov 11, 2026 (12:00 PM PT)** to **Dec 8, 2026 (6:00 PM PT)**. This repository's git history starts on **Nov 29, 2026**, and every commit so far (Nov 29 – Dec 2, 2026) falls inside that period:
+All commits in this repository span **Nov 29, 2026 – Dec 4, 2026**:
 
-- **Nov 29, 2026 (`0b592a1` -> `264949d`):** Core typing engine, Devvit Web 0.15 architecture, Redis leaderboards, live matchmaking, Smart Bot, Daylight/Carbon UI, and initial test suite.
+- **Nov 29, 2026 (`4642690` -> `264949d`):** Core typing engine, Devvit Web 0.15 architecture, Redis leaderboards, live matchmaking, Smart Bot, Daylight/Carbon UI, and initial test suite.
 - **Nov 30, 2026 (`7c68177` -> `635c07e`):** Daily Cup tournament & match replays, Wordle comments & `!challenge` picks, Daily Twist + Boss, Daily Troll (The Gremlin), procedural SFX/music, and voiced cast sprites (`v0.0.10`–`v0.0.14`).
 - **Dec 1, 2026 (`9e1f82e` -> `713ebe2`):** 46 canonical rules, rule explainers, 18 Troll pranks, Custom Ghost & Live Challenges hub, join codes, share links, and legacy challenge backfill (`v0.0.15`–`v0.0.20`).
-- **Dec 2, 2026 (`406a10e` -> `v0.0.26`):** Direct challenge post opening, past-day Final Boards & navigation fixes, host challenge editing, Beat the Host celebrations/crown alerts, full pre-submission security/anti-cheat audit, and submission docs (`v0.0.21`–`v0.0.26`).
+- **Dec 2, 2026 (`406a10e` -> `1053886`):** Direct challenge posts, Final Boards & navigation fixes, host challenge editing, Beat-the-Host alerts, pre-submission security audit, 30s inter-round Ready breaks, and auto-pinned `00:00 UTC` daily post (`v0.0.21`–`v0.0.28`).
+- **Dec 3, 2026 (`47ac025` -> `af6b901`):** Clean 4-part no-scroll inline feed card + cron resilience (`v0.0.29`), first-tap feature explainers (`v0.0.30`), auto-play today's rule (`v0.0.31`), live best-score leaderboard fix & Bo7 Mixed validation (`v0.0.32`), and compact no-scroll splash sizing (`v0.0.33`–`v0.0.34`).
+- **Dec 4, 2026 (`a947f84` -> `v0.0.37`):** Big `52px` 1v1 / Solo switch above Today's Top 3 (`v0.0.35`), 6-track CC0 background music picker + Battle Mode + ducking (`v0.0.36`), full-name mobile typography fixes, countdown early-key ignore, evergreen demo post menu, updated docs, and refreshed screenshots (`v0.0.37`).
 
 ---
 
 ## Credits and Licences
 
-- **Repository License:** Existing `LICENSE` (`BSD-3-Clause`, Reddit Devvit starter copyright notice). **TODO:** Confirm final license choice before submission.
-- **Voice Cast (`public/audio/voice/`):** Generated via **Deepgram Flux TTS v2** (`scripts/generate-voice.mjs`, `manifest.json`) and processed with `ffmpeg`. **TODO:** Confirm voice TTS license terms & credit (note: if Gemini TTS was used for drafts or external assets, list attribution).
-- **Music & Sound Effects (`public/audio/sfx/`, `public/audio/music/`):** Original procedural DSP synthesis (`scripts/generate-audio.mjs`) encoded via `ffmpeg`. See [CREDITS.md](CREDITS.md). **TODO:** Confirm license text for original audio and `ffmpeg` credit if desired.
+- **Repository License:** `BSD-3-Clause` (`Copyright (c) 2026 Uzair Kayat` and `Copyright (c) 2025 Reddit Inc.`) — see [LICENSE](LICENSE).
+- **Voices (`public/audio/voice/`):** Voices generated with Deepgram Aura/Flux TTS (`scripts/generate-voice.mjs`, `public/audio/voice/manifest.json`) and processed with `ffmpeg`.
+- **Music & Sound Effects (`public/audio/music/`, `public/audio/sfx/`):** Original procedural music tracks (`CC0 1.0 Universal`, see [assets/music/LICENSES.md](assets/music/LICENSES.md)) and DSP sound effects ([CREDITS.md](CREDITS.md)), encoded with `ffmpeg`.
 - **Icons & UI Packages:** `lucide-react`, `flag-icons`, `framer-motion`, Tailwind CSS, React.

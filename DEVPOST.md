@@ -1,61 +1,61 @@
-# Devpost Draft — AtoZ 1v1
+# Devpost Draft — AtoZ 1v1 (v0.0.37)
 
 ## Tagline (max 200 characters)
-Race the alphabet in seconds inside any Reddit post. Compete in daily twists, boss fights, prank sprints, 24h Cups, live 1v1s, and custom Beat-the-Host challenges.
+Race the alphabet in seconds inside any Reddit post. Compete in daily rules, Boss twists, Gremlin pranks, 24h Cups, live 1v1s, Ranked Elo, and Beat-the-Host custom challenges.
 
 ---
 
 ## Inspiration
-We wanted a competitive skill game on Reddit that you could finish in ten seconds flat — right inside a post card without waiting through heavy downloads or long lobbies. Everyone knows the alphabet (`A` to `Z`), yet racing it backwards, with mirrored keys, invisible letters, or live interruptions turns a universal reflex into an addictive daily rivalry.
+We wanted a skill game on Reddit where a full match takes less than ten seconds and starts right inside the feed post. Everyone already knows `A` to `Z`, so flipping it backwards, hiding keys mid-run, switching rules each round, or adding live Gremlin pranks creates quick daily rivalries anyone can understand immediately.
 
 ---
 
 ## What it does
-AtoZ 1v1 is a native Devvit Web typing and speed-tapping game living directly inside Reddit posts. Players race across a shared **00:00 UTC daily reset** with rotating Solo challenges (16 rules), live head-to-head Best-of-N 1v1s (10 rules), Daily Twist vs Daily Boss **AURA-9**, Daily Troll gauntlets against **The Gremlin** (18 live keyboard/HUD pranks), and a 24-hour multi-round **Daily Cup** bracket.
+AtoZ 1v1 is a Devvit Web alphabet speed-racing game built directly inside Reddit posts. Around a shared **00:00 UTC daily reset**, players compete across **Today's Solo** (`16` rules), **Today's 1v1** (`10` rules across Best-of-3, Best-of-5, Best-of-7, and 3-Win-Streak), **Daily Twist** (`10` rules vs Daily Boss **AURA-9**), **Daily Troll** (`18` live pranks against **The Gremlin**), and a 24-hour **Daily Cup** bracket with watchable match replays.
 
-Beyond the daily feed, players can climb a global/continent/country **Ranked Elo** ladder, generate private 5-character Friend Duel lobbies, practice in the 7-tier Bot Dojo, or publish **Custom Challenges** — each getting its own Reddit post and 6-letter join code where challengers race to **Beat the Host** and steal the `#1` crown.
+Players can also toggle between **1v1** and **Solo** daily podiums from a full-width top switch, climb a global/continent/country **Ranked Elo** ladder, race friends with private 5-character room codes, warm up against 7 tiered bots in **Bot Dojo**, or publish **Custom Challenges** — each creating its own Reddit post with **Beat the Host** alerts and a `Take it back` rematch button.
 
 ---
 
 ## How we built it
-- **Devvit Web 0.15 + React 19 + Hono:** Interactive inline Splash (`splash.html`) and full expanded Arena (`game.html`) backed by Hono API endpoints, Vite 8, and Tailwind CSS v4.
-- **Redis + Scheduled Crons:** Sorted-set daily and global leaderboards (`Today's Solo/1v1/Twist/Troll`, `Sprint PBs`, `Wins`, `Ranked`), tournament bracket persistence, challenge backfill, and automated `00:00 UTC` daily post creation.
-- **Devvit Realtime + Smart Bots:** Live 1v1 countdown sync, live opponent cursor progress, and emotes over Devvit Realtime with a deterministic Smart Bot pacer after 10 seconds when matchmaking is quiet.
-- **Server-Side Anti-Cheat:** Single-use race tokens (`WATCH/MULTI/EXEC`), 3-sample server clock offset checks, full keystroke-log replay validation (order, stun delays, human speed floors), unscored Practice Key Guide enforcement, and a moderator review queue for sub-2.6s runs.
-- **Audio & Voice Pipeline:** Original procedural Node DSP sound effects and music loop paired with 9 voiced sprite sheets packed with exact millisecond offsets (`1,009` clips) and synced captions.
+- **Devvit Web 0.15 + React 19 + Hono:** A split inline feed card (`splash.html`) designed to fit Reddit's post height without scrolling, expanding into the full game (`game.html`) backed by Hono API endpoints, Vite 8, and Tailwind CSS v4.
+- **Redis + Scheduled Daily Crons:** Sorted-set daily and all-time leaderboards, tournament brackets, Ranked Elo ratings, custom challenge backfill, `00:00 UTC` auto-pinned daily post creation (`00:15 UTC` backup scheduler), and an evergreen moderator demo post (`AtoZ: create demo post`) that always serves today's live board.
+- **Devvit Realtime + Smart Bots:** Live countdown sync, opponent progress cursors, 30-second inter-round **Ready** breaks, and emotes over Devvit Realtime with deterministic Smart Bot backfill after 10 seconds when no rival queues.
+- **Server-Side Anti-Cheat:** Single-use race tokens (`WATCH/MULTI/EXEC`), 3-sample server clock offset checks, full keystroke replay validation (letter order, mistake stun timing, human speed floors), unscored Practice Key Guide enforcement, and a moderator queue for sub-2.6s equivalent runs.
+- **Audio & Voice Pipeline:** 6 selectable CC0 looping background tracks (plus an `Off` option and high-tempo Battle Mode toggle) with automatic ducking, original DSP sound effects, and `1,153` voiced lines across 9 sprites in `public/audio/voice/manifest.json` backing feature explainers and daily rule introductions (Voices generated with Deepgram Aura/Flux TTS).
 
 ---
 
 ## Challenges we ran into
-- **WebView audio & timing drift:** Mobile WebViews throttle timers and delay unprimed audio, so we built server clock offset sampling and Web Audio scheduling with silent-padding trims (`<=10ms`) to keep countdowns tight.
-- **Share links inside & outside Reddit:** Generic webview URLs returned 401 outside Reddit and mobile app WebViews lacked `"Reddit"` in user agents, so we moved sharing to real Reddit post permalinks (`comments/<postId>`) and switched client banner detection to Devvit's native `BridgeContext` signals.
-- **Timezone-sensitive UTC resets:** Daily reset labels formatted cleanly on IST machines while failing CI runners set to `UTC`, requiring explicit timezone-aware formatting and UTC CI tests.
+- **Inline feed height and bundle weight:** Keeping the post preview card under Reddit's inline post height on mobile and desktop without scrollbars required isolating `splash.html` from heavy in-game dependencies and reserving fixed row heights for Today's Top 3.
+- **WebView timing & audio sync:** Mobile WebViews throttle timers and delay unprimed audio, so we added multi-sample server clock offset sampling, audio-ducking ramps, and a Web Audio timing scheduler, plus safe handling so accidental taps during `3-2-1` countdowns show `"Too early!"` with `0` error penalties.
+- **Share links & UTC rollovers:** Replacing generic URLs with real Reddit post permalinks (`comments/<postId>`), detecting native clients via Devvit `BridgeContext` signals, and making reset countdown tests explicitly timezone-safe for `UTC` CI runners.
 
 ---
 
 ## Accomplishments we're proud of
-- Zero-install instant racing inside Reddit posts on both physical keyboards (desktop) and responsive tap keyboards (390px phones).
-- **46 canonical rules** spanning Solo, 1v1, Twist Bosses, Troll pranks, Daily Cup, and Custom Challenges, backed by **28 Vitest suites (161 tests)**.
-- **Beat the Host** custom challenge posts with ghost racing, crown animations, `Take it back` host replays, shareable 1080x1350 PNG result cards, and automatic post-comment host alerts.
+- Instant play inside Reddit posts across desktop physical keyboards and mobile touch keyboards (`360px`+ screens) with full, untruncated Reddit usernames.
+- **46 canonical rules** across Solo, 1v1, Twist Bosses, Troll pranks, Daily Cup, and Custom Challenges, backed by **38 Vitest suites (227 tests)**.
+- Dedicated **Beat the Host** custom challenge posts, shareable 1080x1350 PNG result cards, first-tap voice + caption feature explainers (`?` help buttons), and customizable music tracks.
 
 ---
 
 ## What we learned
-Devvit apps feel best when they lean into Reddit primitives — `u/` identities, dedicated user-created challenge posts, opt-in user-authored thread replies, and native flair — rather than bolted-on web menus. We also learned how essential server-side keylog replay validation is the moment a game has public rankings.
+Devvit apps fit Reddit best when core actions map to Reddit primitives — `u/` identity badges, dedicated challenge posts, user-authored `!challenge` thread replies, automatic daily post pinning, and evergreen demo posts — backed by strict server-side keylog replay validation for public leaderboards.
 
 ---
 
 ## What's next
-- Community-voted seasonal rule packs expanding daily `!challenge` submissions.
-- Live multi-player tournament watch parties and weekly subreddit vs subreddit speed ladders.
-- Additional accessibility keyboard layouts and custom color-blind prank visualizers.
+- Community-voted seasonal rule packs expanding daily `!challenge` picks.
+- Live multi-player tournament watch rooms and inter-subreddit weekly ladders.
+- Additional keyboard accessibility presets and high-contrast prank visualizers.
 
 ---
 
-## How it was significantly built or updated during the hackathon
-Every commit in this repository (`0b592a1` through `v0.0.26`) was created between **November 29, 2026** and **December 2, 2026** during the hackathon period — building the complete Devvit Web backend, Redis tournament/ranking architecture, 46 rules, Troll prank engine, audio/voice pipeline, Beat-the-Host challenge system, and pre-submission anti-cheat suite.
+## Built & updated during the hackathon
+Every commit in this repository (`4642690` through `v0.0.37`) was committed between **November 29, 2026** and **December 4, 2026** — building the typing engine, Devvit Web backend, Redis leaderboards and Daily Cup, 46 canonical rules, 18 Troll pranks, 6-track CC0 music system, voice explainer pipeline, Beat-the-Host challenge posts, clean no-scroll feed card, and test suite.
 
 ---
 
 ## Built with
-Devvit Web, React, TypeScript, Hono, Redis, Devvit Realtime, Devvit Scheduler, Vite, Tailwind CSS, Framer Motion, Deepgram Flux TTS, ffmpeg, Vitest, Playwright
+Devvit Web, React, TypeScript, Hono, Redis, Devvit Realtime, Devvit Scheduler, Vite, Tailwind CSS, Framer Motion, Voices generated with Deepgram Aura/Flux TTS, ffmpeg, Vitest, Playwright
