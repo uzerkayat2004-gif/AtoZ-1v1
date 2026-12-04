@@ -9,6 +9,7 @@ import {
 } from '../../shared/config';
 import { pickBossForDay } from '../../shared/bosses';
 import { CONTINENTS, getCountryByCode, isValidCountryCode } from '../../shared/countries';
+import { isValidMusicTrackId, type MusicTrackId } from '../../shared/musicTracks';
 import { computeInactivityDecay } from '../../shared/elo';
 import {
   buildBotGhostOffsets,
@@ -459,6 +460,16 @@ export async function getProfile(
     bossBadges,
     showRankFlair: raw['showRankFlair'] !== '0',
     challengeLeadAlerts: raw['challengeLeadAlerts'] !== '0',
+    ...(isValidMusicTrackId(raw['musicTrackId']) ? { musicTrackId: raw['musicTrackId'] } : {}),
+    ...(raw['musicVolume'] !== undefined && Number.isFinite(Number(raw['musicVolume']))
+      ? { musicVolume: Math.max(0, Math.min(1, Number(raw['musicVolume']))) }
+      : {}),
+    ...(raw['musicEnabled'] === '0' || raw['musicEnabled'] === '1'
+      ? { musicEnabled: raw['musicEnabled'] === '1' }
+      : {}),
+    ...(raw['battleMusicInMatches'] === '0' || raw['battleMusicInMatches'] === '1'
+      ? { battleMusicInMatches: raw['battleMusicInMatches'] === '1' }
+      : {}),
     cupChampUntil: parseIntOrDefault(raw['cupChampUntil'], 0),
     letterStats: parseLetterStats(raw['letterStats']),
     createdAt: parseIntOrDefault(raw['createdAt'], Date.now()),
@@ -1690,6 +1701,10 @@ export async function updatePlayerPreferences(params: {
   userId: string;
   showRankFlair?: boolean | undefined;
   challengeLeadAlerts?: boolean | undefined;
+  musicTrackId?: MusicTrackId | undefined;
+  musicVolume?: number | undefined;
+  musicEnabled?: boolean | undefined;
+  battleMusicInMatches?: boolean | undefined;
 }): Promise<PlayerProfile | null> {
   const fields: Record<string, string> = {};
   if (typeof params.showRankFlair === 'boolean') {
@@ -1697,6 +1712,18 @@ export async function updatePlayerPreferences(params: {
   }
   if (typeof params.challengeLeadAlerts === 'boolean') {
     fields['challengeLeadAlerts'] = params.challengeLeadAlerts ? '1' : '0';
+  }
+  if (isValidMusicTrackId(params.musicTrackId)) {
+    fields['musicTrackId'] = params.musicTrackId;
+  }
+  if (typeof params.musicVolume === 'number' && Number.isFinite(params.musicVolume)) {
+    fields['musicVolume'] = String(Math.max(0, Math.min(1, Number(params.musicVolume.toFixed(2)))));
+  }
+  if (typeof params.musicEnabled === 'boolean') {
+    fields['musicEnabled'] = params.musicEnabled ? '1' : '0';
+  }
+  if (typeof params.battleMusicInMatches === 'boolean') {
+    fields['battleMusicInMatches'] = params.battleMusicInMatches ? '1' : '0';
   }
   if (Object.keys(fields).length > 0) {
     await redis.hSet(REDIS_KEYS.profile(params.userId), fields);

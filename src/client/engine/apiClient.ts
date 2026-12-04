@@ -1,3 +1,4 @@
+import type { MusicTrackId } from '../../shared/musicTracks';
 import type {
   BoardTabId,
   BotDojoSession,
@@ -341,7 +342,16 @@ export const apiClient = {
     });
   },
   updatePreferences(
-    prefs: boolean | { showRankFlair?: boolean; challengeLeadAlerts?: boolean }
+    prefs:
+      | boolean
+      | {
+          showRankFlair?: boolean;
+          challengeLeadAlerts?: boolean;
+          musicTrackId?: MusicTrackId;
+          musicVolume?: number;
+          musicEnabled?: boolean;
+          battleMusicInMatches?: boolean;
+        }
   ): Promise<{ profile: PlayerProfile | null }> {
     const body = typeof prefs === 'boolean' ? { showRankFlair: prefs } : prefs;
     return fetchJson<{ profile: PlayerProfile | null }>('/api/profile/preferences', {

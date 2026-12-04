@@ -614,9 +614,11 @@ function ArenaRoundRunner({
     typingRef.current = typingState;
   }, [typingState]);
 
-  // Lobby music plays smoothly on READY screen, fades out on countdown and stays silent during race
+  // Lobby/Menu music plays smoothly on READY & Finished screens; in Countdown/Racing it switches to Battle Mode if enabled, else fades silent
   useEffect(() => {
-    soundEngine.setLobbyMusicWanted(typingState.phase === 'ready', 350);
+    const mode =
+      typingState.phase === 'ready' || typingState.phase === 'finished' ? 'menu' : 'battle';
+    soundEngine.setMusicContext(mode, typingState.phase === 'finished' ? 600 : 350);
   }, [typingState.phase]);
 
   const deadlineSyncFiredRef = useRef<number | null>(null);

@@ -31,6 +31,7 @@ import {
   getTwistSpecByRuleId,
 } from '../../shared/twists';
 import { getRuleById } from '../../shared/rules';
+import { isValidMusicTrackId, type MusicTrackId } from '../../shared/musicTracks';
 import { sanitizeFriendTauntConfig } from '../../shared/taunts';
 import { describeValidationRejection, validateKeyLog } from '../../shared/validation';
 import type {
@@ -431,21 +432,41 @@ api.post('/profile/preferences', async (c) => {
   const body = await c.req.json<{
     showRankFlair?: boolean;
     challengeLeadAlerts?: boolean;
+    musicTrackId?: MusicTrackId;
+    musicVolume?: number;
+    musicEnabled?: boolean;
+    battleMusicInMatches?: boolean;
   }>();
+  const hasShowRankFlair = typeof body.showRankFlair === 'boolean';
+  const hasLeadAlerts = typeof body.challengeLeadAlerts === 'boolean';
+  const hasMusicTrack = isValidMusicTrackId(body.musicTrackId);
+  const hasMusicVolume =
+    typeof body.musicVolume === 'number' && Number.isFinite(body.musicVolume);
+  const hasMusicEnabled = typeof body.musicEnabled === 'boolean';
+  const hasBattleMusic = typeof body.battleMusicInMatches === 'boolean';
+
   if (
-    typeof body.showRankFlair !== 'boolean' &&
-    typeof body.challengeLeadAlerts !== 'boolean'
+    !hasShowRankFlair &&
+    !hasLeadAlerts &&
+    !hasMusicTrack &&
+    !hasMusicVolume &&
+    !hasMusicEnabled &&
+    !hasBattleMusic
   ) {
     return c.json({ error: 'Invalid preferences payload.' }, 400);
   }
   const updated = await updatePlayerPreferences({
     userId: player.userId,
-    ...(typeof body.showRankFlair === 'boolean' ? { showRankFlair: body.showRankFlair } : {}),
-    ...(typeof body.challengeLeadAlerts === 'boolean'
-      ? { challengeLeadAlerts: body.challengeLeadAlerts }
+    ...(hasShowRankFlair ? { showRankFlair: body.showRankFlair } : {}),
+    ...(hasLeadAlerts ? { challengeLeadAlerts: body.challengeLeadAlerts } : {}),
+    ...(hasMusicTrack ? { musicTrackId: body.musicTrackId } : {}),
+    ...(hasMusicVolume
+      ? { musicVolume: Math.max(0, Math.min(1, Number(body.musicVolume))) }
       : {}),
+    ...(hasMusicEnabled ? { musicEnabled: body.musicEnabled } : {}),
+    ...(hasBattleMusic ? { battleMusicInMatches: body.battleMusicInMatches } : {}),
   });
-  if (typeof body.showRankFlair === 'boolean') {
+  if (hasShowRankFlair) {
     await syncUserRankedAndCupFlair(player.userId).catch(() => false);
   }
   return c.json({ profile: updated }, 200);

@@ -24,6 +24,7 @@ import {
   type FeatureExplainerId,
 } from '../shared/featureExplainers';
 import { RULE_REGISTRY } from '../shared/rules';
+import { DEFAULT_MUSIC_TRACK_ID, type MusicTrackId } from '../shared/musicTracks';
 import { getDailyAnnouncerForDay } from '../shared/voices';
 import { isMobileBrowserOutsideRedditApp } from '../shared/shareLinks';
 import type {
@@ -35,6 +36,7 @@ import type {
   CustomChallengeView,
   FriendRoom,
   FriendTauntConfig,
+  GameSettings,
   GhostRun,
   InitPayload,
   KeyLogEntry,
@@ -182,14 +184,49 @@ export function App() {
     setAudioProfile,
     settings,
     updateSetting,
+    selectMusicTrack,
     toggleMusic,
+    hydrateServerMusicPrefs,
     firstRaceHintSeen,
     dismissFirstRaceHint,
   } = useUiPrefs();
 
+  const userTouchedMusicRef = useRef(false);
+  const musicSyncTimerRef = useRef<number | null>(null);
+
+  const handleUpdateSetting = useCallback(
+    <K extends keyof GameSettings>(key: K, value: GameSettings[K]) => {
+      if (
+        key === 'musicVolume' ||
+        key === 'musicEnabled' ||
+        key === 'musicTrackId' ||
+        key === 'battleMusicInMatches'
+      ) {
+        userTouchedMusicRef.current = true;
+      }
+      updateSetting(key, value);
+    },
+    [updateSetting]
+  );
+
+  const handleSelectMusicTrack = useCallback(
+    (trackId: MusicTrackId) => {
+      userTouchedMusicRef.current = true;
+      selectMusicTrack(trackId);
+    },
+    [selectMusicTrack]
+  );
+
+  const handleToggleMusic = useCallback(() => {
+    userTouchedMusicRef.current = true;
+    toggleMusic();
+  }, [toggleMusic]);
+
   const toggleSound = useCallback(() => {
-    updateSetting('masterMuted', !settings.masterMuted);
-  }, [settings.masterMuted, updateSetting]);
+    handleUpdateSetting('masterMuted', !settings.masterMuted);
+  }, [handleUpdateSetting, settings.masterMuted]);
+
+  const isMusicUiEnabled = settings.musicEnabled && settings.musicTrackId !== 'off';
 
   const [initialLaunchIntent] = useState<LaunchIntent | null>(() => consumeLaunchIntent());
   const [homeTab, setHomeTab] = useState<ShellNavTab>(() =>
@@ -210,11 +247,28 @@ export function App() {
   const screenHistoryRef = useRef<ScreenState[]>([]);
 
   useEffect(() => {
-    if (screen.kind === 'home') {
-      soundEngine.cancelResultSequence();
-      soundEngine.setLobbyMusicWanted(true, 450);
+    if (screen.kind !== 'arena') {
+      if (screen.kind === 'home') {
+        soundEngine.cancelResultSequence();
+      }
+      soundEngine.setMusicContext('menu', screen.kind === 'result' ? 600 : 450);
     }
   }, [screen.kind]);
+
+  useEffect(() => {
+    const onVis = () => {
+      soundEngine.handleVisibilityChange(document.visibilityState === 'hidden');
+    };
+    const onHide = () => {
+      soundEngine.handleVisibilityChange(true);
+    };
+    document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('pagehide', onHide);
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('pagehide', onHide);
+    };
+  }, []);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [countryPickerOpen, setCountryPickerOpen] = useState(false);
   const [pendingRankedQueue, setPendingRankedQueue] = useState(false);
@@ -559,6 +613,7 @@ export function App() {
         if (!active) return;
         setLoadError(null);
         setInit(data);
+        hydrateServerMusicPrefs(data.profile);
         void refreshCup(data.postDayKey).then((cupView) => {
           if (
             active &&
@@ -910,6 +965,7 @@ export function App() {
     };
   }, [
     handleRequireLogin,
+    hydrateServerMusicPrefs,
     initialLaunchIntent?.autoJoinChallenge,
     initialLaunchIntent?.autoStartChallenge,
     initialLaunchIntent?.autoStartSolo,
@@ -927,6 +983,38 @@ export function App() {
     postDataChallengeId,
     refreshCup,
   ]);
+
+  useEffect(() => {
+    if (!userTouchedMusicRef.current || !init?.profile) return;
+    if (musicSyncTimerRef.current !== null) {
+      window.clearTimeout(musicSyncTimerRef.current);
+    }
+    musicSyncTimerRef.current = window.setTimeout(() => {
+      musicSyncTimerRef.current = null;
+      void apiClient
+        .updatePreferences({
+          musicTrackId: settings.musicTrackId ?? DEFAULT_MUSIC_TRACK_ID,
+          musicVolume: settings.musicVolume,
+          musicEnabled: settings.musicEnabled,
+          battleMusicInMatches: Boolean(settings.battleMusicInMatches),
+        })
+        .catch(() => undefined);
+    }, 200);
+  }, [
+    init?.profile,
+    settings.battleMusicInMatches,
+    settings.musicEnabled,
+    settings.musicTrackId,
+    settings.musicVolume,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      if (musicSyncTimerRef.current !== null) {
+        window.clearTimeout(musicSyncTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const onFocus = () => {
@@ -1664,8 +1752,8 @@ export function App() {
             }}
             theme={theme}
             onToggleTheme={toggleTheme}
-            musicEnabled={settings.musicEnabled}
-            onToggleMusic={toggleMusic}
+            musicEnabled={isMusicUiEnabled}
+            onToggleMusic={handleToggleMusic}
             soundMuted={settings.masterMuted}
             onToggleSound={toggleSound}
             onOpenSettings={() => setSettingsOpen(true)}
@@ -1701,8 +1789,8 @@ export function App() {
           <div className="mx-auto w-full max-w-3xl pb-8" data-testid="final-boards-screen">
             <div className="flex items-center justify-end px-3 pt-2 sm:px-6">
               <TopAudioControls
-                musicEnabled={settings.musicEnabled}
-                onToggleMusic={toggleMusic}
+                musicEnabled={isMusicUiEnabled}
+                onToggleMusic={handleToggleMusic}
                 soundMuted={settings.masterMuted}
                 onToggleSound={toggleSound}
                 compact
@@ -1747,8 +1835,8 @@ export function App() {
             refreshSeq={hubRefreshSeq}
             subredditName={init.subredditName}
             todayPostUrl={init.todayPostUrl}
-            musicEnabled={settings.musicEnabled}
-            onToggleMusic={toggleMusic}
+            musicEnabled={isMusicUiEnabled}
+            onToggleMusic={handleToggleMusic}
             soundMuted={settings.masterMuted}
             onToggleSound={toggleSound}
             onOpenChallenge={(challengeId) => void handleOpenChallengeFromMyList(challengeId)}
@@ -1775,8 +1863,8 @@ export function App() {
             initialFocusResults={screen.focusResults}
             subredditName={init.subredditName}
             todayPostUrl={init.todayPostUrl}
-            musicEnabled={settings.musicEnabled}
-            onToggleMusic={toggleMusic}
+            musicEnabled={isMusicUiEnabled}
+            onToggleMusic={handleToggleMusic}
             soundMuted={settings.masterMuted}
             onToggleSound={toggleSound}
             onUpdateView={(nextView) =>
@@ -1832,8 +1920,8 @@ export function App() {
             onToggleTheme={toggleTheme}
             audioProfile={audioProfile}
             onChangeAudio={setAudioProfile}
-            musicEnabled={settings.musicEnabled}
-            onToggleMusic={toggleMusic}
+            musicEnabled={isMusicUiEnabled}
+            onToggleMusic={handleToggleMusic}
             soundMuted={settings.masterMuted}
             onToggleSound={toggleSound}
             dailySoloKind={init.daily.solo.kind}
@@ -1904,8 +1992,8 @@ export function App() {
                 }}
                 rightSlot={
                   <TopAudioControls
-                    musicEnabled={settings.musicEnabled}
-                    onToggleMusic={toggleMusic}
+                    musicEnabled={isMusicUiEnabled}
+                    onToggleMusic={handleToggleMusic}
                     soundMuted={settings.masterMuted}
                     onToggleSound={toggleSound}
                     compact
@@ -2150,7 +2238,8 @@ export function App() {
         audioProfile={audioProfile}
         onChangeAudio={setAudioProfile}
         settings={settings}
-        onUpdateSetting={updateSetting}
+        onUpdateSetting={handleUpdateSetting}
+        onSelectMusicTrack={handleSelectMusicTrack}
         profile={init.profile}
         onOpenCountryPicker={() => setCountryPickerOpen(true)}
         onToggleShowRankFlair={(next) => {

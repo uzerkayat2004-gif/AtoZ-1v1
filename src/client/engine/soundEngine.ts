@@ -9,6 +9,15 @@ import {
   type CountdownSchedule,
 } from '../../shared/audioScheduler';
 import { getFeatureExplainerById } from '../../shared/featureExplainers';
+import {
+  BATTLE_MUSIC_TRACK_ID,
+  DEFAULT_MUSIC_TRACK_ID,
+  getMusicTrackSpec,
+  isPlayableMusicTrackId,
+  isValidMusicTrackId,
+  type MusicTrackId,
+  type PlayableMusicTrackId,
+} from '../../shared/musicTracks';
 import { getRuleById } from '../../shared/rules';
 import { getFriendTauntById } from '../../shared/taunts';
 import type { AudioProfile, GameSettings, TierName } from '../../shared/types';
@@ -89,6 +98,8 @@ type AudioMixSettings = Pick<
   'sfxVolume' | 'voiceVolume' | 'musicVolume' | 'masterMuted' | 'voiceEnabled' | 'captionsEnabled'
 > & {
   musicEnabled?: boolean | undefined;
+  musicTrackId?: MusicTrackId | undefined;
+  battleMusicInMatches?: boolean | undefined;
   audioOffsetMs?: number | undefined;
 };
 
@@ -97,6 +108,8 @@ const DEFAULT_MIX: AudioMixSettings = {
   voiceVolume: 0.9,
   musicVolume: 0.35,
   musicEnabled: true,
+  musicTrackId: DEFAULT_MUSIC_TRACK_ID,
+  battleMusicInMatches: false,
   masterMuted: false,
   voiceEnabled: true,
   captionsEnabled: true,
@@ -124,12 +137,13 @@ const SFX_FILES: Record<string, string> = {
   crowd_cheer: 'audio/sfx/crowd_cheer.mp3',
 };
 
-const MUSIC_FILES: Record<'win' | 'lose' | 'pb' | 'lobby', string> = {
+const STING_FILES: Record<'win' | 'lose' | 'pb', string> = {
   win: 'audio/music/win.mp3',
   lose: 'audio/music/lose.mp3',
   pb: 'audio/music/pb.mp3',
-  lobby: 'audio/music/lobby.mp3',
 };
+
+export type MusicContextMode = 'menu' | 'battle' | 'silent';
 
 const VOICE_MANIFEST_REL = 'audio/voice/manifest.json';
 
@@ -232,6 +246,50 @@ function trimSilentStart(ctx: AudioContext, buf: AudioBuffer, threshold = 0.003)
   return out;
 }
 
+/**
+ * Strips MP3 encoder priming/padding silence from loop edges and overlaps a 12ms
+ * equal-power splice from tail -> head so `AudioBufferSourceNode.loop = true`
+ * repeats cleanly with zero gap and zero click.
+ */
+export function prepareSeamlessLoopBuffer(
+  ctx: Pick<AudioContext, 'createBuffer'>,
+  buf: AudioBuffer,
+  threshold = 0.0012
+): AudioBuffer {
+  if (buf.numberOfChannels === 0 || buf.length < 4096) return buf;
+  const ch0 = buf.getChannelData(0);
+  const maxScan = Math.min(4800, Math.floor(buf.length / 6));
+
+  let start = 0;
+  while (start < maxScan && Math.abs(ch0[start] ?? 0) < threshold) {
+    start++;
+  }
+  let end = buf.length;
+  while (end - start > 4096 && buf.length - end < maxScan && Math.abs(ch0[end - 1] ?? 0) < threshold) {
+    end--;
+  }
+
+  const trimmedLen = end - start;
+  const overlap = Math.min(Math.floor(buf.sampleRate * 0.012), Math.floor(trimmedLen / 8));
+  if (overlap <= 0 || trimmedLen - overlap < 2048) return buf;
+
+  const outLen = trimmedLen - overlap;
+  const out = ctx.createBuffer(buf.numberOfChannels, outLen, buf.sampleRate);
+  for (let c = 0; c < buf.numberOfChannels; c++) {
+    const src = buf.getChannelData(c);
+    const dst = new Float32Array(outLen);
+    dst.set(src.subarray(start, start + outLen));
+    for (let i = 0; i < overlap; i++) {
+      const a = (i / overlap) * (Math.PI / 2);
+      const headWeight = Math.sin(a);
+      const tailWeight = Math.cos(a);
+      dst[i] = (src[start + i] ?? 0) * headWeight + (src[end - overlap + i] ?? 0) * tailWeight;
+    }
+    out.copyToChannel(dst, c, 0);
+  }
+  return out;
+}
+
 export class SoundEngine {
   private ctx: AudioContext | null = null;
   private sfxGain: GainNode | null = null;
@@ -239,9 +297,11 @@ export class SoundEngine {
   private countdownVoiceGain: GainNode | null = null;
   private musicGain: GainNode | null = null;
   private lobbyGain: GainNode | null = null;
+  private previewGain: GainNode | null = null;
 
   private sfxBuffers = new Map<string, AudioBuffer>();
   private musicBuffers = new Map<string, AudioBuffer>();
+  private musicFetchPromises = new Map<string, Promise<AudioBuffer | null>>();
   private voiceBuffers = new Map<string, AudioBuffer>();
   private fallbackClickBuf: AudioBuffer | null = null;
 
@@ -256,6 +316,12 @@ export class SoundEngine {
 
   private currentMusicSource: AudioBufferSourceNode | null = null;
   private currentLobbySource: AudioBufferSourceNode | null = null;
+  private currentLobbyTrackId: PlayableMusicTrackId | null = null;
+  private previewSource: AudioBufferSourceNode | null = null;
+  private previewTrackId: PlayableMusicTrackId | null = null;
+  private previewSeq = 0;
+  private previewTimer: ReturnType<typeof setTimeout> | null = null;
+  private previewListeners = new Set<(trackId: PlayableMusicTrackId | null) => void>();
   private currentVoiceSource: AudioBufferSourceNode | null = null;
   private currentVoiceNodeGain: GainNode | null = null;
   private scheduledCountdownPreGoSources: AudioBufferSourceNode[] = [];
@@ -267,9 +333,14 @@ export class SoundEngine {
   private audioReadyListeners = new Set<(ready: boolean) => void>();
 
   private lobbyWanted = false;
-  private lobbyStarting = false;
+  private musicContext: MusicContextMode = 'silent';
+  private lobbySwitchSeq = 0;
   private lobbyFadeTimer: ReturnType<typeof setTimeout> | null = null;
+  private tabHidden = false;
   private voiceDuckActive = false;
+  private countdownDuckActive = false;
+  private countdownDuckTimer: ReturnType<typeof setTimeout> | null = null;
+  private stingDuckActive = false;
   private voicePlaying = false;
 
   private voicePlaySeq = 0;
@@ -381,19 +452,38 @@ export class SoundEngine {
     );
   }
 
+  private isBgmAudible(): boolean {
+    return this.isMusicAudible() && this.mix.musicTrackId !== 'off';
+  }
+
+  private resolveDesiredPlayableTrackId(): PlayableMusicTrackId | null {
+    if (this.tabHidden || this.previewTrackId !== null || !this.isBgmAudible()) {
+      return null;
+    }
+    if (this.musicContext === 'menu') {
+      const selected = this.mix.musicTrackId ?? DEFAULT_MUSIC_TRACK_ID;
+      return isPlayableMusicTrackId(selected) ? selected : null;
+    }
+    if (this.musicContext === 'battle') {
+      return this.mix.battleMusicInMatches ? BATTLE_MUSIC_TRACK_ID : null;
+    }
+    return null;
+  }
+
   configureMix(mix: AudioMixSettings): void {
+    const resolvedTrackId: MusicTrackId = isValidMusicTrackId(mix.musicTrackId)
+      ? mix.musicTrackId
+      : this.mix.musicTrackId ?? DEFAULT_MUSIC_TRACK_ID;
     this.mix = {
       ...DEFAULT_MIX,
       ...mix,
       musicEnabled: mix.musicEnabled ?? true,
+      musicTrackId: resolvedTrackId,
+      battleMusicInMatches: mix.battleMusicInMatches ?? this.mix.battleMusicInMatches ?? false,
       audioOffsetMs: clampAudioOffsetMs(mix.audioOffsetMs ?? this.mix.audioOffsetMs ?? 0),
     };
     this.syncGains();
-    if (!this.isMusicAudible()) {
-      this.stopLobbyImmediate();
-    } else if (this.unlocked && this.lobbyWanted && !this.currentLobbySource) {
-      void this.ensureLobbyPlaying();
-    }
+    this.ensureDesiredMusicState(220);
   }
 
   getMix(): Readonly<AudioMixSettings> {
@@ -464,7 +554,30 @@ export class SoundEngine {
   }
 
   isVoiceDuckingMusic(): boolean {
-    return this.voiceDuckActive;
+    return this.voiceDuckActive || this.countdownDuckActive;
+  }
+
+  getPreviewTrackId(): PlayableMusicTrackId | null {
+    return this.previewTrackId;
+  }
+
+  subscribePreviewTrack(fn: (trackId: PlayableMusicTrackId | null) => void): () => void {
+    this.previewListeners.add(fn);
+    return () => {
+      this.previewListeners.delete(fn);
+    };
+  }
+
+  private setPreviewTrackId(trackId: PlayableMusicTrackId | null): void {
+    if (this.previewTrackId === trackId) return;
+    this.previewTrackId = trackId;
+    for (const fn of this.previewListeners) {
+      fn(trackId);
+    }
+  }
+
+  getActiveMusicTrackId(): PlayableMusicTrackId | null {
+    return this.currentLobbyTrackId;
   }
 
   subscribeCaptions(fn: (caption: ActiveVoiceCaption | null) => void): () => void {
@@ -515,7 +628,8 @@ export class SoundEngine {
 
   /**
    * Unlocks AudioContext synchronously on user tap/keypress and starts decoding
-   * all SFX, music (including lobby loop), and voice manifest clips immediately.
+   * SFX, lightweight result stings, and active voice manifest clips.
+   * Looping BGM tracks stay unloaded until needed/selected/previewed (lazy loading).
    */
   unlockFromGesture(): void {
     const wasUnlocked = this.unlocked;
@@ -526,8 +640,8 @@ export class SoundEngine {
     if (!this.sfxPreloading || !this.musicPreloading || !this.voicePreloading) {
       void this.preloadAllAudioReady();
     }
-    if (!wasUnlocked && this.lobbyWanted) {
-      void this.ensureLobbyPlaying();
+    if (!wasUnlocked || (this.lobbyWanted && !this.currentLobbySource)) {
+      this.ensureDesiredMusicState(450);
     }
   }
 
@@ -548,9 +662,23 @@ export class SoundEngine {
   }
 
   private getEffectiveMusicVolume(): number {
-    if (!this.isMusicAudible()) return 0;
+    if (!this.isBgmAudible() || this.tabHidden || this.previewTrackId !== null || this.stingDuckActive) {
+      return 0;
+    }
+    const base = Math.max(0, Math.min(1, this.mix.musicVolume));
+    return this.isVoiceDuckingMusic() ? base * VOICE_DUCK_GAIN_MULTIPLIER : base;
+  }
+
+  private getEffectiveStingVolume(): number {
+    if (!this.isMusicAudible() || this.tabHidden) return 0;
     const base = Math.max(0, Math.min(1, this.mix.musicVolume));
     return this.voiceDuckActive ? base * VOICE_DUCK_GAIN_MULTIPLIER : base;
+  }
+
+  private getPreviewGainVolume(): number {
+    if (this.mix.masterMuted || this.tabHidden || !this.previewTrackId) return 0;
+    const base = this.mix.musicVolume > 0.05 ? this.mix.musicVolume : 0.35;
+    return Math.max(0, Math.min(1, base));
   }
 
   private syncGains(): void {
@@ -577,11 +705,15 @@ export class SoundEngine {
       );
     }
     const musicEff = this.getEffectiveMusicVolume();
+    const stingEff = this.getEffectiveStingVolume();
     if (this.musicGain) {
-      this.musicGain.gain.setTargetAtTime(musicEff, now, 0.04);
+      this.musicGain.gain.setTargetAtTime(this.currentMusicSource ? stingEff : musicEff, now, 0.04);
     }
-    if (this.lobbyGain && this.lobbyWanted) {
+    if (this.lobbyGain && (this.lobbyWanted || this.currentLobbySource)) {
       this.lobbyGain.gain.setTargetAtTime(musicEff, now, 0.06);
+    }
+    if (this.previewGain && this.previewSource) {
+      this.previewGain.gain.setTargetAtTime(this.getPreviewGainVolume(), now, 0.04);
     }
   }
 
@@ -598,17 +730,20 @@ export class SoundEngine {
       this.countdownVoiceGain = this.ctx.createGain();
       this.musicGain = this.ctx.createGain();
       this.lobbyGain = this.ctx.createGain();
+      this.previewGain = this.ctx.createGain();
       this.sfxGain.connect(this.ctx.destination);
       this.voiceGain.connect(this.ctx.destination);
       this.countdownVoiceGain.connect(this.ctx.destination);
       this.musicGain.connect(this.ctx.destination);
       this.lobbyGain.connect(this.ctx.destination);
+      this.previewGain.connect(this.ctx.destination);
       this.lobbyGain.gain.setValueAtTime(0, this.ctx.currentTime);
+      this.previewGain.gain.setValueAtTime(0, this.ctx.currentTime);
       this.buildInstantFallbackClick(this.ctx);
       this.syncGains();
     }
 
-    if (this.ctx.state === 'suspended') {
+    if (this.ctx.state === 'suspended' && !this.tabHidden) {
       void this.ctx.resume().catch(() => undefined);
     }
     return this.ctx;
@@ -676,17 +811,42 @@ export class SoundEngine {
 
   private async preloadAllMusic(ctx: AudioContext): Promise<void> {
     await Promise.all(
-      Object.entries(MUSIC_FILES).map(async ([key, relPath]) => {
+      Object.entries(STING_FILES).map(async ([key, relPath]) => {
         if (this.musicBuffers.has(key)) return;
-        const res = await this.fetchDecodeBuffer(ctx, relPath, false);
+        const res = await this.fetchDecodeBuffer(ctx, relPath, true);
         if (res.buffer) {
           this.musicBuffers.set(key, res.buffer);
-          if (key === 'lobby' && this.lobbyWanted && !this.currentLobbySource) {
-            void this.ensureLobbyPlaying();
-          }
         }
       })
     );
+  }
+
+  private async loadBgmBuffer(
+    ctx: AudioContext,
+    trackId: PlayableMusicTrackId
+  ): Promise<AudioBuffer | null> {
+    const cached = this.musicBuffers.get(trackId);
+    if (cached) return cached;
+
+    const existingPromise = this.musicFetchPromises.get(trackId);
+    if (existingPromise) return existingPromise;
+
+    const spec = getMusicTrackSpec(trackId);
+    if (!spec) return null;
+
+    const loadPromise = this.fetchDecodeBuffer(ctx, spec.file, false)
+      .then((res) => {
+        if (!res.buffer) return null;
+        const seamless = prepareSeamlessLoopBuffer(ctx, res.buffer);
+        this.musicBuffers.set(trackId, seamless);
+        return seamless;
+      })
+      .finally(() => {
+        this.musicFetchPromises.delete(trackId);
+      });
+
+    this.musicFetchPromises.set(trackId, loadPromise);
+    return loadPromise;
   }
 
   private async preloadAllVoices(ctx: AudioContext): Promise<void> {
@@ -728,32 +888,100 @@ export class SoundEngine {
     }
   }
 
+  setMusicContext(mode: MusicContextMode, fadeMs = 420): void {
+    this.musicContext = mode;
+    this.lobbyWanted = mode !== 'silent';
+    this.ensureDesiredMusicState(fadeMs);
+  }
+
   setLobbyMusicWanted(wanted: boolean, fadeMs = 420): void {
-    this.lobbyWanted = wanted;
+    this.setMusicContext(wanted ? 'menu' : 'silent', fadeMs);
+  }
+
+  handleVisibilityChange(hidden: boolean): void {
+    if (this.tabHidden === hidden) return;
+    this.tabHidden = hidden;
+
+    if (hidden) {
+      if (this.previewTrackId !== null) {
+        this.stopMusicPreview(false);
+      }
+      this.stopLobbyImmediate();
+      if (
+        this.ctx &&
+        this.ctx.state === 'running' &&
+        typeof (this.ctx as { suspend?: (() => Promise<void>) | undefined }).suspend === 'function'
+      ) {
+        void (this.ctx as unknown as { suspend: () => Promise<void> }).suspend().catch(() => undefined);
+      }
+      return;
+    }
+
+    if (
+      this.ctx &&
+      this.ctx.state === 'suspended' &&
+      this.unlocked &&
+      typeof this.ctx.resume === 'function'
+    ) {
+      void this.ctx
+        .resume()
+        .then(() => {
+          this.syncGains();
+          this.ensureDesiredMusicState(350);
+        })
+        .catch(() => undefined);
+    } else {
+      this.syncGains();
+      this.ensureDesiredMusicState(350);
+    }
+  }
+
+  private ensureDesiredMusicState(fadeMs = 420): void {
     if (this.lobbyFadeTimer) {
       globalThis.clearTimeout(this.lobbyFadeTimer);
       this.lobbyFadeTimer = null;
     }
 
-    if (wanted) {
-      if (this.unlocked && this.isMusicAudible()) {
-        void this.ensureLobbyPlaying(fadeMs);
+    const desired = this.resolveDesiredPlayableTrackId();
+    if (!desired) {
+      this.lobbySwitchSeq += 1;
+      if (this.currentLobbySource) {
+        const shouldFade =
+          fadeMs > 0 &&
+          !this.tabHidden &&
+          !this.mix.masterMuted &&
+          this.previewTrackId === null &&
+          this.ctx !== null &&
+          this.lobbyGain !== null;
+        if (shouldFade && this.ctx && this.lobbyGain) {
+          const now = this.ctx.currentTime;
+          const tau = Math.max(0.03, fadeMs / 3500);
+          this.lobbyGain.gain.setTargetAtTime(0, now, tau);
+          this.lobbyFadeTimer = globalThis.setTimeout(() => {
+            if (!this.resolveDesiredPlayableTrackId()) {
+              this.stopLobbyImmediate();
+            }
+          }, fadeMs);
+        } else {
+          this.stopLobbyImmediate();
+        }
+      } else {
+        this.stopLobbyImmediate();
       }
       return;
     }
 
-    if (this.ctx && this.lobbyGain && this.currentLobbySource) {
-      const now = this.ctx.currentTime;
-      const tau = Math.max(0.03, fadeMs / 3500);
-      this.lobbyGain.gain.setTargetAtTime(0, now, tau);
-      this.lobbyFadeTimer = globalThis.setTimeout(() => {
-        if (!this.lobbyWanted) {
-          this.stopLobbyImmediate();
-        }
-      }, fadeMs);
-    } else {
-      this.stopLobbyImmediate();
+    if (this.currentLobbySource && this.currentLobbyTrackId === desired) {
+      this.syncGains();
+      return;
     }
+
+    if (!this.unlocked) return;
+
+    const mySeq = ++this.lobbySwitchSeq;
+    // Stop any previous track before starting the newly selected track so two loops never overlap.
+    this.stopLobbyImmediate();
+    void this.startLobbyTrack(desired, fadeMs, mySeq);
   }
 
   private stopLobbyImmediate(): void {
@@ -770,43 +998,127 @@ export class SoundEngine {
       // ignore stopped lobby source
     }
     this.currentLobbySource = null;
+    this.currentLobbyTrackId = null;
     if (this.ctx && this.lobbyGain) {
       this.lobbyGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.02);
     }
   }
 
-  private async ensureLobbyPlaying(fadeMs = 550): Promise<void> {
-    if (!this.unlocked || !this.lobbyWanted) return;
-    if (!this.isMusicAudible()) return;
-    if (this.currentLobbySource || this.lobbyStarting) return;
+  private async startLobbyTrack(
+    trackId: PlayableMusicTrackId,
+    fadeMs: number,
+    switchSeq: number
+  ): Promise<void> {
+    if (!this.unlocked || this.resolveDesiredPlayableTrackId() !== trackId) return;
+    if (switchSeq !== this.lobbySwitchSeq) return;
 
-    this.lobbyStarting = true;
-    try {
-      const ctx = await this.ensureResumedContext();
-      if (!ctx || !this.lobbyGain || !this.lobbyWanted || this.currentLobbySource) return;
+    const ctx = await this.ensureResumedContext();
+    if (
+      !ctx ||
+      !this.lobbyGain ||
+      switchSeq !== this.lobbySwitchSeq ||
+      this.resolveDesiredPlayableTrackId() !== trackId ||
+      this.currentLobbySource
+    ) {
+      return;
+    }
 
-      let buf = this.musicBuffers.get('lobby') ?? null;
-      if (!buf) {
-        const res = await this.fetchDecodeBuffer(ctx, MUSIC_FILES.lobby, false);
-        buf = res.buffer;
-        if (buf) this.musicBuffers.set('lobby', buf);
+    const buf = await this.loadBgmBuffer(ctx, trackId);
+    if (
+      !buf ||
+      !this.lobbyGain ||
+      switchSeq !== this.lobbySwitchSeq ||
+      this.resolveDesiredPlayableTrackId() !== trackId ||
+      this.currentLobbySource
+    ) {
+      return;
+    }
+
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.loop = true;
+    this.lobbyGain.gain.setValueAtTime(0.0001, ctx.currentTime);
+    src.connect(this.lobbyGain);
+    this.currentLobbySource = src;
+    this.currentLobbyTrackId = trackId;
+    src.start(0);
+    this.lobbyGain.gain.setTargetAtTime(
+      this.getEffectiveMusicVolume(),
+      ctx.currentTime,
+      Math.max(0.04, fadeMs / 3500)
+    );
+  }
+
+  async previewMusicTrack(trackId: PlayableMusicTrackId): Promise<boolean> {
+    this.unlockFromGesture();
+    this.stopMusicPreview(false);
+
+    const mySeq = ++this.previewSeq;
+    this.setPreviewTrackId(trackId);
+    // Pause looping BGM immediately so preview never overlaps active music.
+    this.lobbySwitchSeq += 1;
+    this.stopLobbyImmediate();
+
+    if (this.tabHidden || this.mix.masterMuted) {
+      this.setPreviewTrackId(null);
+      return false;
+    }
+
+    const ctx = await this.ensureResumedContext();
+    if (!ctx || !this.previewGain || mySeq !== this.previewSeq) {
+      if (mySeq === this.previewSeq) {
+        this.setPreviewTrackId(null);
       }
-      if (!buf || !this.lobbyWanted || !this.lobbyGain || this.currentLobbySource) return;
+      return false;
+    }
 
-      const src = ctx.createBufferSource();
-      src.buffer = buf;
-      src.loop = true;
-      this.lobbyGain.gain.setValueAtTime(0.0001, ctx.currentTime);
-      src.connect(this.lobbyGain);
-      this.currentLobbySource = src;
-      src.start(0);
-      this.lobbyGain.gain.setTargetAtTime(
-        this.getEffectiveMusicVolume(),
-        ctx.currentTime,
-        Math.max(0.04, fadeMs / 3500)
-      );
-    } finally {
-      this.lobbyStarting = false;
+    const buf = await this.loadBgmBuffer(ctx, trackId);
+    if (!buf || !this.previewGain || mySeq !== this.previewSeq || this.tabHidden || this.mix.masterMuted) {
+      if (mySeq === this.previewSeq) {
+        this.setPreviewTrackId(null);
+        this.ensureDesiredMusicState(300);
+      }
+      return false;
+    }
+
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.loop = true;
+    this.previewGain.gain.setValueAtTime(0.0001, ctx.currentTime);
+    src.connect(this.previewGain);
+    this.previewSource = src;
+    src.start(0);
+    this.previewGain.gain.setTargetAtTime(this.getPreviewGainVolume(), ctx.currentTime, 0.04);
+
+    this.previewTimer = globalThis.setTimeout(() => {
+      if (mySeq === this.previewSeq) {
+        this.stopMusicPreview(true);
+      }
+    }, 10_000);
+    return true;
+  }
+
+  stopMusicPreview(resumeDesiredBgm = true): void {
+    this.previewSeq += 1;
+    if (this.previewTimer) {
+      globalThis.clearTimeout(this.previewTimer);
+      this.previewTimer = null;
+    }
+    try {
+      if (this.previewSource) {
+        this.previewSource.stop();
+        this.previewSource.disconnect();
+      }
+    } catch {
+      // ignore stopped preview source
+    }
+    this.previewSource = null;
+    if (this.ctx && this.previewGain) {
+      this.previewGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.02);
+    }
+    this.setPreviewTrackId(null);
+    if (resumeDesiredBgm) {
+      this.ensureDesiredMusicState(300);
     }
   }
 
@@ -999,8 +1311,35 @@ export class SoundEngine {
     });
   }
 
+  private setCountdownDuck(durationMs: number): void {
+    if (this.countdownDuckTimer) {
+      globalThis.clearTimeout(this.countdownDuckTimer);
+      this.countdownDuckTimer = null;
+    }
+    this.countdownDuckActive = true;
+    this.syncGains();
+    this.countdownDuckTimer = globalThis.setTimeout(() => {
+      this.countdownDuckTimer = null;
+      this.countdownDuckActive = false;
+      this.syncGains();
+    }, Math.max(250, durationMs));
+  }
+
+  private clearCountdownDuck(): void {
+    if (this.countdownDuckTimer) {
+      globalThis.clearTimeout(this.countdownDuckTimer);
+      this.countdownDuckTimer = null;
+    }
+    if (this.countdownDuckActive) {
+      this.countdownDuckActive = false;
+      this.syncGains();
+    }
+  }
+
   playCountdownTick(stepRemaining: number, profile: AudioProfile): void {
     if (profile === 'mute' || this.mix.masterMuted) return;
+
+    this.setCountdownDuck(stepRemaining === 0 ? 1100 : 1400);
 
     const voiceCategory = COUNTDOWN_VOICE_MAP[stepRemaining];
     if (voiceCategory && this.mix.voiceEnabled) {
@@ -1111,6 +1450,7 @@ export class SoundEngine {
       }
     }
     if (!opts?.preserveGo) {
+      this.clearCountdownDuck();
       const goList = this.scheduledCountdownGoSources;
       this.scheduledCountdownGoSources = [];
       for (const src of goList) {
@@ -1158,6 +1498,11 @@ export class SoundEngine {
     if (params.profile === 'mute' || this.mix.masterMuted) {
       return { schedule, cancel: (opts) => this.cancelScheduledCountdown(opts) };
     }
+
+    const duckDurMs = Math.ceil(
+      Math.max(1.2, schedule.goAtAudioSec - ctx.currentTime + 1.1) * 1000
+    );
+    this.setCountdownDuck(duckDurMs);
 
     const rateMap: Record<number, number> = {
       5: 0.86,
@@ -1333,11 +1678,14 @@ export class SoundEngine {
 
     let buf = this.musicBuffers.get(kind) ?? null;
     if (!buf) {
-      const res = await this.fetchDecodeBuffer(ctx, MUSIC_FILES[kind], true);
+      const res = await this.fetchDecodeBuffer(ctx, STING_FILES[kind], true);
       buf = res.buffer;
       if (buf) this.musicBuffers.set(kind, buf);
     }
     if (!buf || !this.musicGain) return;
+
+    this.stingDuckActive = true;
+    this.syncGains();
 
     const src = ctx.createBufferSource();
     src.buffer = buf;
@@ -1349,23 +1697,28 @@ export class SoundEngine {
         ? Math.ceil(buf.duration * 1000) + 40
         : 2200;
 
-    await new Promise<void>((resolve) => {
-      let settled = false;
-      const done = () => {
-        if (settled) return;
-        settled = true;
-        if (this.currentMusicSource === src) {
-          this.currentMusicSource = null;
-        }
-        resolve();
-      };
-      const timer = globalThis.setTimeout(done, fallbackMs);
-      src.onended = () => {
-        globalThis.clearTimeout(timer);
-        done();
-      };
-      src.start(0);
-    });
+    try {
+      await new Promise<void>((resolve) => {
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          if (this.currentMusicSource === src) {
+            this.currentMusicSource = null;
+          }
+          resolve();
+        };
+        const timer = globalThis.setTimeout(done, fallbackMs);
+        src.onended = () => {
+          globalThis.clearTimeout(timer);
+          done();
+        };
+        src.start(0);
+      });
+    } finally {
+      this.stingDuckActive = false;
+      this.syncGains();
+    }
   }
 
   private async ensureVoiceManifestLoaded(): Promise<VoiceManifestEntry[]> {

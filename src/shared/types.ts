@@ -1,3 +1,5 @@
+import type { MusicTrackId } from './musicTracks';
+
 export type SequenceMode = 'classic' | 'reverse' | 'shuffled';
 
 export type SeriesFormat = 1 | 3 | 5 | 7;
@@ -90,6 +92,8 @@ export type GameSettings = {
   voiceVolume: number;
   musicVolume: number;
   musicEnabled: boolean;
+  musicTrackId?: MusicTrackId | undefined;
+  battleMusicInMatches?: boolean | undefined;
   masterMuted: boolean;
   voiceEnabled: boolean;
   captionsEnabled: boolean;
@@ -224,6 +228,10 @@ export type PlayerProfile = {
   bossBadges?: string[] | undefined;
   showRankFlair?: boolean | undefined;
   challengeLeadAlerts?: boolean | undefined;
+  musicTrackId?: MusicTrackId | undefined;
+  musicVolume?: number | undefined;
+  musicEnabled?: boolean | undefined;
+  battleMusicInMatches?: boolean | undefined;
   cupChampUntil?: number | undefined;
   letterStats: Record<string, { totalMs: number; count: number }>;
   createdAt: number;

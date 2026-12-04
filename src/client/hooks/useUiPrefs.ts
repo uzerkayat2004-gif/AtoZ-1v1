@@ -1,8 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
+import {
+  DEFAULT_MUSIC_TRACK_ID,
+  isPlayableMusicTrackId,
+  isValidMusicTrackId,
+  type MusicTrackId,
+} from '../../shared/musicTracks';
 import type {
   AudioProfile,
   GameSettings,
   KeyLayoutMode,
+  PlayerProfile,
   ThemeMode,
 } from '../../shared/types';
 import { soundEngine } from '../engine/soundEngine';
@@ -17,6 +24,8 @@ const KEYS = {
   settings: 'atoz:ui:settings',
   firstRaceHintSeen: 'atoz:ui:hintSeen',
   musicDefaultV8: 'atoz:ui:musicDefaultV8',
+  lastPlayableMusicTrack: 'atoz:ui:lastPlayableMusicTrack',
+  musicSavedLocally: 'atoz:ui:musicSavedLocally',
 };
 
 function readStorage(key: string): string | null {
@@ -70,6 +79,8 @@ export const DEFAULT_SETTINGS: GameSettings = {
   voiceVolume: 0.9,
   musicVolume: 0.35,
   musicEnabled: true,
+  musicTrackId: DEFAULT_MUSIC_TRACK_ID,
+  battleMusicInMatches: false,
   masterMuted: false,
   voiceEnabled: true,
   captionsEnabled: true,
@@ -85,7 +96,14 @@ function detectDefaultSettings(): GameSettings {
   }
   try {
     const parsed = JSON.parse(saved) as Partial<GameSettings>;
-    const merged = { ...DEFAULT_SETTINGS, ...parsed };
+    const merged: GameSettings = { ...DEFAULT_SETTINGS, ...parsed };
+    merged.musicTrackId = isValidMusicTrackId(parsed.musicTrackId)
+      ? parsed.musicTrackId
+      : DEFAULT_MUSIC_TRACK_ID;
+    merged.battleMusicInMatches = Boolean(parsed.battleMusicInMatches);
+    if (merged.musicTrackId === 'off') {
+      merged.musicEnabled = false;
+    }
     if (readStorage(KEYS.musicDefaultV8) !== '1') {
       if (typeof parsed.musicVolume !== 'number' || Math.abs(parsed.musicVolume - 0.75) < 0.01) {
         merged.musicVolume = 0.35;
@@ -119,6 +137,8 @@ export function useUiPrefs() {
       voiceVolume: settings.voiceVolume,
       musicVolume: settings.musicVolume,
       musicEnabled: settings.musicEnabled,
+      musicTrackId: settings.musicTrackId,
+      battleMusicInMatches: settings.battleMusicInMatches,
       masterMuted: settings.masterMuted,
       voiceEnabled: settings.voiceEnabled,
       captionsEnabled: settings.captionsEnabled,
@@ -126,9 +146,11 @@ export function useUiPrefs() {
     });
   }, [
     settings.audioOffsetMs,
+    settings.battleMusicInMatches,
     settings.captionsEnabled,
     settings.masterMuted,
     settings.musicEnabled,
+    settings.musicTrackId,
     settings.musicVolume,
     settings.sfxVolume,
     settings.voiceEnabled,
@@ -151,6 +173,15 @@ export function useUiPrefs() {
 
   const updateSetting = useCallback(
     <K extends keyof GameSettings>(key: K, value: GameSettings[K]) => {
+      if (
+        key === 'musicEnabled' ||
+        key === 'musicVolume' ||
+        key === 'musicTrackId' ||
+        key === 'battleMusicInMatches' ||
+        key === 'masterMuted'
+      ) {
+        writeStorage(KEYS.musicSavedLocally, '1');
+      }
       setSettingsState((prev) => {
         const next = { ...prev, [key]: value };
         writeStorage(KEYS.settings, JSON.stringify(next));
@@ -160,13 +191,79 @@ export function useUiPrefs() {
     []
   );
 
-  const toggleMusic = useCallback(() => {
+  const selectMusicTrack = useCallback((trackId: MusicTrackId) => {
+    writeStorage(KEYS.musicSavedLocally, '1');
+    const isOff = trackId === 'off';
+    if (!isOff && isPlayableMusicTrackId(trackId)) {
+      writeStorage(KEYS.lastPlayableMusicTrack, trackId);
+    }
     setSettingsState((prev) => {
-      const nextEnabled = !prev.musicEnabled;
+      const next: GameSettings = {
+        ...prev,
+        musicTrackId: trackId,
+        musicEnabled: !isOff,
+        musicVolume: !isOff && prev.musicVolume <= 0.01 ? 0.35 : prev.musicVolume,
+      };
+      writeStorage(KEYS.settings, JSON.stringify(next));
+      return next;
+    });
+  }, []);
+
+  const toggleMusic = useCallback(() => {
+    writeStorage(KEYS.musicSavedLocally, '1');
+    setSettingsState((prev) => {
+      const currentlyOn = prev.musicEnabled && prev.musicTrackId !== 'off';
+      const nextEnabled = !currentlyOn;
+      let nextTrackId: MusicTrackId = isValidMusicTrackId(prev.musicTrackId)
+        ? prev.musicTrackId
+        : DEFAULT_MUSIC_TRACK_ID;
+      if (currentlyOn && nextTrackId !== 'off' && isPlayableMusicTrackId(nextTrackId)) {
+        writeStorage(KEYS.lastPlayableMusicTrack, nextTrackId);
+      }
+      if (nextEnabled && nextTrackId === 'off') {
+        const savedPlayable = readStorage(KEYS.lastPlayableMusicTrack);
+        nextTrackId = isPlayableMusicTrackId(savedPlayable)
+          ? savedPlayable
+          : DEFAULT_MUSIC_TRACK_ID;
+      }
       const next: GameSettings = {
         ...prev,
         musicEnabled: nextEnabled,
+        musicTrackId: nextTrackId,
         musicVolume: nextEnabled && prev.musicVolume <= 0.01 ? 0.35 : prev.musicVolume,
+      };
+      writeStorage(KEYS.settings, JSON.stringify(next));
+      return next;
+    });
+  }, []);
+
+  const hydrateServerMusicPrefs = useCallback((profile: PlayerProfile | null | undefined) => {
+    if (!profile) return;
+    if (readStorage(KEYS.musicSavedLocally) === '1') return;
+    const hasServerPrefs =
+      profile.musicTrackId !== undefined ||
+      profile.musicVolume !== undefined ||
+      profile.musicEnabled !== undefined ||
+      profile.battleMusicInMatches !== undefined;
+    if (!hasServerPrefs) return;
+
+    setSettingsState((prev) => {
+      const nextTrack = isValidMusicTrackId(profile.musicTrackId)
+        ? profile.musicTrackId
+        : prev.musicTrackId ?? DEFAULT_MUSIC_TRACK_ID;
+      const nextEnabled =
+        nextTrack === 'off' ? false : (profile.musicEnabled ?? prev.musicEnabled);
+      const nextVol =
+        typeof profile.musicVolume === 'number' && Number.isFinite(profile.musicVolume)
+          ? Math.max(0, Math.min(1, profile.musicVolume))
+          : prev.musicVolume;
+      const nextBattle = profile.battleMusicInMatches ?? prev.battleMusicInMatches ?? false;
+      const next: GameSettings = {
+        ...prev,
+        musicTrackId: nextTrack,
+        musicEnabled: nextEnabled,
+        musicVolume: nextVol,
+        battleMusicInMatches: nextBattle,
       };
       writeStorage(KEYS.settings, JSON.stringify(next));
       return next;
@@ -187,7 +284,9 @@ export function useUiPrefs() {
     setKeyLayout,
     settings,
     updateSetting,
+    selectMusicTrack,
     toggleMusic,
+    hydrateServerMusicPrefs,
     firstRaceHintSeen,
     dismissFirstRaceHint,
   };

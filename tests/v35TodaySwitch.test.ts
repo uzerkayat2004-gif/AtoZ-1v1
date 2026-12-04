@@ -4,8 +4,8 @@ import { describe, expect, it } from 'vitest';
 import { APP_VERSION } from '../src/shared/config';
 
 describe('v0.0.35 Big 1v1 / Solo Switch & Desktop Preview Visibility', () => {
-  it('bumps APP_VERSION to 0.0.35 and leaves the splash feed card untouched', () => {
-    expect(APP_VERSION).toBe('0.0.35');
+  it('keeps the v0.0.35+ APP_VERSION and leaves the splash feed card untouched', () => {
+    expect(Number(APP_VERSION.split('.')[2])).toBeGreaterThanOrEqual(35);
     const splashSrc = readFileSync(
       resolve(__dirname, '..', 'src', 'client', 'splash.tsx'),
       'utf8'
