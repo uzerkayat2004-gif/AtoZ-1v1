@@ -943,6 +943,44 @@ html.dark .splash-letter-lit {
   animation-delay: var(--drift-delay, 0s);
 }
 
+@media (max-height: 620px) {
+  .today-desktop-topbar {
+    padding-top: 4px !important;
+    padding-bottom: 4px !important;
+  }
+  .today-main-scroll {
+    padding-top: 6px !important;
+  }
+  .today-clean-stack {
+    gap: 6px !important;
+  }
+  .today-podium-bezel {
+    padding: 4px !important;
+    border-radius: 18px !important;
+  }
+  .today-podium-chamber {
+    padding: 8px 10px !important;
+    border-radius: 14px !important;
+    gap: 6px !important;
+  }
+  .today-podium-col-box {
+    padding: 6px 8px !important;
+  }
+  .today-podium-body {
+    height: 128px !important;
+  }
+  .today-podium-rank1 {
+    padding: 5px 8px !important;
+  }
+  .today-podium-runner {
+    padding-top: 3px !important;
+    padding-bottom: 3px !important;
+  }
+  .today-podium-you {
+    padding-top: 4px !important;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-key-shake,
   .animate-key-flash,

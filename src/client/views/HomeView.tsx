@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -106,6 +106,20 @@ const NAV_ITEMS: Array<{ id: ShellNavTab; label: string; icon: typeof Swords }> 
   { id: 'career', label: 'Career', icon: Shield },
 ];
 
+const TODAY_PODIUM_STORAGE_KEY = 'atoz:ui:todayPodiumTab';
+
+function readStoredPodiumTab(): '1v1' | 'solo' {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(TODAY_PODIUM_STORAGE_KEY);
+      if (raw === '1v1' || raw === 'solo') return raw;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return '1v1';
+}
+
 export function HomeView({
   init,
   cup,
@@ -146,8 +160,38 @@ export function HomeView({
   const [tabHistory, setTabHistory] = useState<ShellNavTab[]>([]);
   const [dojoSeq, setDojoSeq] = useState<SequenceMode>('classic');
   const [dojoFmt, setDojoFmt] = useState<SeriesFormat>(3);
-  const [podiumTab, setPodiumTab] = useState<'1v1' | 'solo'>('1v1');
+  const [podiumTab, setPodiumTab] = useState<'1v1' | 'solo'>(readStoredPodiumTab);
+  const podium1v1Ref = useRef<HTMLButtonElement | null>(null);
+  const podiumSoloRef = useRef<HTMLButtonElement | null>(null);
   const [moreOpen, setMoreOpen] = useState(false);
+
+  const selectPodiumTab = (next: '1v1' | 'solo', focusTab = false) => {
+    setPodiumTab(next);
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem(TODAY_PODIUM_STORAGE_KEY, next);
+      }
+    } catch {
+      // ignore storage errors
+    }
+    if (focusTab) {
+      if (next === '1v1') podium1v1Ref.current?.focus();
+      else podiumSoloRef.current?.focus();
+    }
+  };
+
+  const handlePodiumSwitchKeyDown = (e: KeyboardEvent<HTMLButtonElement>) => {
+    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+      e.preventDefault();
+      selectPodiumTab(podiumTab === '1v1' ? 'solo' : '1v1', true);
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      selectPodiumTab('1v1', true);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      selectPodiumTab('solo', true);
+    }
+  };
   const [nowMs, setNowMs] = useState(() => getServerNowMs());
 
   useEffect(() => {
@@ -439,7 +483,7 @@ export function HomeView({
       <div className="flex min-w-0 flex-1 flex-col overflow-x-hidden sm:h-full">
         {/* Desktop Persistent Top Bar (>= 640px) — Music & Sound toggles always visible */}
         <div
-          className="hidden items-center justify-between gap-3 border-b border-line/60 px-6 py-2 sm:flex lg:px-8"
+          className="today-desktop-topbar hidden items-center justify-between gap-3 border-b border-line/60 px-6 py-2 sm:flex lg:px-8"
           data-testid="desktop-top-bar"
         >
           <div className="flex min-w-0 items-center gap-2 text-xs font-semibold text-ink-3">
@@ -480,7 +524,7 @@ export function HomeView({
         </div>
 
         {/* Main Content Area */}
-        <main className="min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-3 pt-3 pb-20 sm:px-6 sm:pt-4 sm:pb-0 lg:px-8">
+        <main className="today-main-scroll min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-3 pt-3 pb-20 sm:px-6 sm:pt-4 sm:pb-0 lg:px-8">
         {activeTab !== 'today' && (
           <div className="mx-auto mb-2.5 w-full max-w-3xl">
             <ScreenNavBar
@@ -492,7 +536,7 @@ export function HomeView({
         )}
         {/* TAB 1: TODAY (Default) — Clean single-column layout */}
         {activeTab === 'today' && (
-          <div className="mx-auto flex w-full max-w-3xl flex-col gap-3.5" data-testid="today-clean-layout">
+          <div className="today-clean-stack mx-auto flex w-full max-w-3xl flex-col gap-3.5" data-testid="today-clean-layout">
             {init.isPastDayPost && (
               <div
                 className="subtile flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-accent/25 px-3.5 py-2 text-xs"
@@ -550,13 +594,7 @@ export function HomeView({
               </span>
             </div>
 
-            {daily.communityAuthorUsername && (
-              <div className="inline-flex w-fit items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 font-mono text-[11px] font-extrabold text-amber-700 dark:text-amber-300">
-                💡 Today&apos;s challenge by u/{daily.communityAuthorUsername}
-              </div>
-            )}
-
-            {/* a) Today's Top 3 Podium FIRST — directly under compact header (1v1 & Solo up front) */}
+            {/* a) Big 1v1 / Solo Switch directly below "Resets 5:30 AM IST" + Today's Top 3 Podium */}
             {(() => {
               type PodiumDisplayRow = LeaderboardRow & { isBot?: boolean | undefined };
               const soloRows: PodiumDisplayRow[] = init.boards['today-solo']?.rows.slice(0, 3) ?? [];
@@ -587,7 +625,7 @@ export function HomeView({
                 },
               ];
 
-              const mobileActiveCol =
+              const activeCol =
                 mainColumns.find((col) => col.id === podiumTab) ?? mainColumns[0]!;
 
               const renderPodiumColumn = (col: (typeof mainColumns)[number]) => {
@@ -596,180 +634,209 @@ export function HomeView({
                 return (
                   <div
                     key={col.id}
-                    className="subtile flex min-w-0 flex-col justify-between gap-2 rounded-2xl p-3"
+                    className="subtile today-podium-col-box flex min-w-0 flex-col rounded-2xl p-2.5 sm:p-3"
                     data-testid={`today-podium-col-${col.id}`}
                   >
-                    <div className="flex items-center justify-between gap-1.5">
-                      <span className="font-mono text-xs font-extrabold uppercase tracking-wider text-accent">
-                        {col.title}
-                      </span>
-                      <span className="font-mono text-[10px] font-bold text-ink-3">Top 3</span>
-                    </div>
-
-                    {!first ? (
-                      <div className="flex flex-1 flex-col items-center justify-center gap-2 py-3 text-center">
-                        <p className="text-xs font-bold text-ink-2">No one yet. Be #1 today</p>
-                        <button
-                          type="button"
-                          onClick={col.onPlay}
-                          className="btn btn-primary btn-sm"
-                        >
-                          <Play className="h-3 w-3 fill-current" />
-                          {col.playLabel}
-                        </button>
-                      </div>
-                    ) : (
-                      <div className="space-y-1.5">
-                        {/* #1 Podium Centerpiece (visually larger with crown) */}
-                        <div className="rounded-xl border border-amber-400/45 bg-amber-500/10 p-2.5">
-                          <div className="flex items-center gap-2">
-                            <div className="relative shrink-0">
-                              <AvatarCircle
-                                username={first.username}
-                                snoovatarUrl={first.snoovatarUrl}
-                                isBot={Boolean(first.isBot)}
-                                size="md"
-                              />
-                              <span
-                                className="absolute -top-1.5 -right-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-amber-400 text-[10px] text-black shadow-xs"
-                                aria-label="Rank 1 crown"
-                              >
-                                <Crown className="h-2.5 w-2.5 fill-current" />
-                              </span>
-                            </div>
-                            <div className="min-w-0 flex-1">
-                              <div className="flex flex-wrap items-center gap-1">
-                                <span className="font-mono text-[10px] font-extrabold text-amber-600 dark:text-amber-300">
-                                  #1
+                    <div className="today-podium-body flex h-[168px] flex-col justify-between">
+                      {!first ? (
+                        <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center">
+                          <p className="text-xs font-bold text-ink-2">No one yet. Be #1 today</p>
+                          <button
+                            type="button"
+                            onClick={col.onPlay}
+                            className="btn btn-primary btn-sm"
+                          >
+                            <Play className="h-3 w-3 fill-current" />
+                            {col.playLabel}
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          {/* #1 Podium Centerpiece (visually larger with crown) */}
+                          <div className="today-podium-rank1 flex items-center rounded-xl border border-amber-400/45 bg-amber-500/10 p-2">
+                            <div className="flex min-w-0 flex-1 items-center gap-2">
+                              <div className="relative shrink-0">
+                                <AvatarCircle
+                                  username={first.username}
+                                  snoovatarUrl={first.snoovatarUrl}
+                                  isBot={Boolean(first.isBot)}
+                                  size="md"
+                                />
+                                <span
+                                  className="absolute -top-1.5 -right-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-amber-400 text-[10px] text-black shadow-xs"
+                                  aria-label="Rank 1 crown"
+                                >
+                                  <Crown className="h-2.5 w-2.5 fill-current" />
                                 </span>
-                                {!first.isBot && <CountryFlag code={first.countryCode} size="inline" />}
-                                <span className="break-all text-xs font-extrabold text-ink">
-                                  {first.isBot ? first.username : `u/${first.username}`}
-                                </span>
-                                {first.isBot && (
-                                  <span className="rounded bg-black/10 px-1 py-0.5 font-mono text-[9px] font-extrabold uppercase text-ink-2 dark:bg-white/15">
-                                    BOT
-                                  </span>
-                                )}
                               </div>
-                              <div className="mt-0.5 font-mono text-sm font-extrabold text-ink">
-                                {first.displayValue}
+                              <div className="min-w-0 flex-1">
+                                <div className="flex min-w-0 items-center gap-1">
+                                  <span className="shrink-0 font-mono text-[10px] font-extrabold text-amber-600 dark:text-amber-300">
+                                    #1
+                                  </span>
+                                  {!first.isBot && <CountryFlag code={first.countryCode} size="inline" />}
+                                  <span className="min-w-0 flex-1 truncate text-xs font-extrabold text-ink">
+                                    {first.isBot ? first.username : `u/${first.username}`}
+                                  </span>
+                                  {first.isBot && (
+                                    <span className="shrink-0 rounded bg-black/10 px-1 py-0.5 font-mono text-[9px] font-extrabold uppercase text-ink-2 dark:bg-white/15">
+                                      BOT
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="mt-0.5 font-mono text-sm font-extrabold leading-tight text-ink">
+                                  {first.displayValue}
+                                </div>
                               </div>
                             </div>
                           </div>
-                        </div>
 
-                        {/* #2 and #3 */}
-                        {[2, 3].map((slotRank, idx) => {
-                          const row = runners[idx];
-                          return (
-                            <div
-                              key={slotRank}
-                              className="flex items-center justify-between gap-2 rounded-lg bg-black/4 px-2 py-1.5 text-xs dark:bg-white/5"
-                            >
-                              {row ? (
-                                <>
-                                  <div className="flex min-w-0 items-center gap-1.5">
-                                    <span className="font-mono text-[10px] font-extrabold text-ink-3">
-                                      #{slotRank}
-                                    </span>
-                                    <AvatarCircle
-                                      username={row.username}
-                                      snoovatarUrl={row.snoovatarUrl}
-                                      isBot={Boolean(row.isBot)}
-                                      size="xs"
-                                    />
-                                    {!row.isBot && <CountryFlag code={row.countryCode} size="inline" />}
-                                    <span className="break-all text-[11px] font-bold text-ink">
-                                      {row.isBot ? row.username : `u/${row.username}`}
-                                    </span>
-                                    {row.isBot && (
-                                      <span className="rounded bg-black/10 px-1 py-0.5 font-mono text-[9px] font-extrabold uppercase text-ink-2 dark:bg-white/15">
-                                        BOT
+                          {/* #2 and #3 */}
+                          {[2, 3].map((slotRank, idx) => {
+                            const row = runners[idx];
+                            return (
+                              <div
+                                key={slotRank}
+                                className="today-podium-runner flex items-center justify-between gap-2 rounded-lg bg-black/4 px-2 py-1.5 text-xs dark:bg-white/5"
+                              >
+                                {row ? (
+                                  <>
+                                    <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                                      <span className="shrink-0 font-mono text-[10px] font-extrabold text-ink-3">
+                                        #{slotRank}
                                       </span>
-                                    )}
-                                  </div>
-                                  <span className="shrink-0 font-mono text-[11px] font-extrabold text-ink-2">
-                                    {row.displayValue}
+                                      <AvatarCircle
+                                        username={row.username}
+                                        snoovatarUrl={row.snoovatarUrl}
+                                        isBot={Boolean(row.isBot)}
+                                        size="xs"
+                                      />
+                                      {!row.isBot && <CountryFlag code={row.countryCode} size="inline" />}
+                                      <span className="min-w-0 flex-1 truncate text-[11px] font-bold text-ink">
+                                        {row.isBot ? row.username : `u/${row.username}`}
+                                      </span>
+                                      {row.isBot && (
+                                        <span className="shrink-0 rounded bg-black/10 px-1 py-0.5 font-mono text-[9px] font-extrabold uppercase text-ink-2 dark:bg-white/15">
+                                          BOT
+                                        </span>
+                                      )}
+                                    </div>
+                                    <span className="shrink-0 font-mono text-[11px] font-extrabold text-ink-2">
+                                      {row.displayValue}
+                                    </span>
+                                  </>
+                                ) : (
+                                  <span className="font-mono text-[10px] font-bold text-ink-3">
+                                    #{slotRank} · Open spot
                                   </span>
-                                </>
-                              ) : (
-                                <span className="font-mono text-[10px] font-bold text-ink-3">
-                                  #{slotRank} · Open spot
-                                </span>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
+                                )}
+                              </div>
+                            );
+                          })}
+                        </>
+                      )}
+                    </div>
                   </div>
                 );
               };
 
               return (
-                <section className="glass-bezel" data-testid="today-podium-section">
-                  <div className="glass-chamber dot-matrix space-y-3 p-3.5 sm:p-5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <Crown className="h-4 w-4 text-amber-500" />
-                        <h2 className="text-base font-extrabold tracking-tight text-ink sm:text-lg">
-                          Today&apos;s Top 3
-                        </h2>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-1.5">
+                <>
+                  {/* Prominent full-width 1v1 / Solo segmented switch directly below Resets line */}
+                  <div
+                    role="tablist"
+                    aria-label="Today's Top 3 board"
+                    data-testid="today-podium-switch"
+                    className="relative grid h-[52px] w-full shrink-0 grid-cols-2 rounded-2xl border border-black/15 bg-[#1B1A18] p-[2px] shadow-sm dark:border-white/12"
+                  >
+                    <span
+                      aria-hidden="true"
+                      data-testid="today-podium-switch-thumb"
+                      className={`pointer-events-none absolute top-[2px] bottom-[2px] left-[2px] w-[calc(50%-2px)] rounded-[14px] bg-gradient-to-b from-[#F1B68D] to-[#E49E70] shadow-[0_2px_8px_rgba(235,168,123,0.35)] transition-transform duration-150 ease-out ${
+                        podiumTab === 'solo' ? 'translate-x-full' : 'translate-x-0'
+                      }`}
+                    />
+                    {mainColumns.map((col) => {
+                      const selected = podiumTab === col.id;
+                      const Icon = col.id === '1v1' ? Swords : Timer;
+                      return (
                         <button
+                          key={col.id}
+                          ref={col.id === '1v1' ? podium1v1Ref : podiumSoloRef}
+                          id={`today-podium-tab-${col.id}`}
                           type="button"
-                          onClick={() => switchTab('rankings')}
-                          className="cursor-pointer font-mono text-[11px] font-bold text-accent hover:underline"
-                          data-testid="today-all-rankings-btn"
+                          role="tab"
+                          aria-selected={selected}
+                          aria-controls="today-podium-panel"
+                          tabIndex={selected ? 0 : -1}
+                          onClick={() => selectPodiumTab(col.id)}
+                          onKeyDown={handlePodiumSwitchKeyDown}
+                          data-testid={`today-podium-switch-${col.id}`}
+                          className={`relative z-10 flex h-12 min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-[14px] text-[17px] font-extrabold tracking-tight transition-colors duration-150 select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#EBA87B] ${
+                            selected ? 'text-[#1C130C]' : 'text-[#F5F2EB] hover:text-white'
+                          }`}
                         >
-                          All Rankings →
+                          <Icon className="h-[18px] w-[18px] shrink-0" />
+                          <span>{col.title}</span>
                         </button>
-                      </div>
-                    </div>
+                      );
+                    })}
+                  </div>
 
-                    {/* Narrow / embedded screens (< 1024px): upfront 1v1 & Solo tabs only */}
-                    <div className="space-y-2.5 lg:hidden">
-                      <div className="flex flex-wrap gap-1" data-testid="today-podium-tabs">
-                        {mainColumns.map((col) => (
-                          <button
-                            key={col.id}
-                            type="button"
-                            onClick={() => setPodiumTab(col.id)}
-                            className={`cursor-pointer rounded-lg px-2.5 py-1 font-mono text-[11px] font-bold transition ${
-                              podiumTab === col.id
-                                ? 'bg-accent text-[var(--color-accent-ink)]'
-                                : 'bg-black/5 text-ink-2 dark:bg-white/8'
-                            }`}
+                  {daily.communityAuthorUsername && (
+                    <div className="inline-flex w-fit items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 font-mono text-[11px] font-extrabold text-amber-700 dark:text-amber-300">
+                      💡 Today&apos;s challenge by u/{daily.communityAuthorUsername}
+                    </div>
+                  )}
+
+                  <section
+                    id="today-podium-panel"
+                    role="tabpanel"
+                    aria-labelledby={`today-podium-tab-${activeCol.id}`}
+                    className="glass-bezel today-podium-bezel"
+                    data-testid="today-podium-section"
+                  >
+                    <div className="glass-chamber dot-matrix today-podium-chamber space-y-2.5 p-3 sm:p-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Crown className="h-4 w-4 text-amber-500" />
+                          <h2
+                            className="text-base font-extrabold tracking-tight text-ink sm:text-lg"
+                            data-testid="today-podium-title"
                           >
-                            {col.title}
+                            Today&apos;s Top 3 · {activeCol.title}
+                          </h2>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => switchTab('rankings')}
+                            className="cursor-pointer font-mono text-[11px] font-bold text-accent hover:underline"
+                            data-testid="today-all-rankings-btn"
+                          >
+                            All Rankings →
                           </button>
+                        </div>
+                      </div>
+
+                      {renderPodiumColumn(activeCol)}
+
+                      {/* Single "You: #X of Y today" line across upfront 1v1 & Solo */}
+                      <div
+                        className="today-podium-you flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line pt-2 font-mono text-[11px] font-bold text-ink-2"
+                        data-testid="today-podium-you-line"
+                      >
+                        <span className="text-ink-3">You:</span>
+                        {mainColumns.map((col) => (
+                          <span key={col.id}>
+                            <strong className="text-ink">{col.title}</strong> {col.youText}
+                          </span>
                         ))}
                       </div>
-                      {renderPodiumColumn(mobileActiveCol)}
                     </div>
-
-                    {/* Wide desktop screens (>= 1024px): 2 upfront daily boards (1v1, Solo) */}
-                    <div className="hidden gap-2.5 lg:grid lg:grid-cols-2">
-                      {mainColumns.map((col) => renderPodiumColumn(col))}
-                    </div>
-
-                    {/* Single "You: #X of Y today" line across upfront 1v1 & Solo */}
-                    <div
-                      className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line pt-2 font-mono text-[11px] font-bold text-ink-2"
-                      data-testid="today-podium-you-line"
-                    >
-                      <span className="text-ink-3">You:</span>
-                      {mainColumns.map((col) => (
-                        <span key={col.id}>
-                          <strong className="text-ink">{col.title}</strong> {col.youText}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                </section>
+                  </section>
+                </>
               );
             })()}
 

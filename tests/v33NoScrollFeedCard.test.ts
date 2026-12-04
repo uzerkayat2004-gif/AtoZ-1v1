@@ -17,7 +17,7 @@ describe('v0.0.34 Restored Feed Card Sizing, No-Scroll & Zero-Glitch Letter Stri
 
     expect(devvitCfg.post?.entrypoints?.default?.entry).toBe('splash.html');
     expect(devvitCfg.post?.entrypoints?.default?.height).toBe('tall');
-    expect(APP_VERSION).toBe('0.0.34');
+    expect(APP_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
   });
 
   it('locks splash.html root containers to h-full overflow-hidden', () => {

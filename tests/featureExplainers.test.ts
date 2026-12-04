@@ -234,7 +234,7 @@ describe('AtoZ v0.0.30 — First-tap feature explainers & cleaner Home', () => {
     expect(homeSource).toContain("const [moreOpen, setMoreOpen] = useState(false)");
     expect(homeSource).toContain('data-testid="home-more-toggle"');
     expect(homeSource).toContain('data-testid="home-more-content"');
-    expect(homeSource).toContain('lg:grid-cols-2');
+    expect(homeSource).toContain('data-testid="today-podium-switch"');
     expect(homeSource).toContain('Twist, Troll &amp; Daily Cup');
   });
 });

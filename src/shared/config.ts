@@ -3,7 +3,7 @@
  * Keeping every gameplay threshold here makes tuning trivial without code hunts.
  */
 
-export const APP_VERSION = '0.0.34';
+export const APP_VERSION = '0.0.35';
 
 /**
  * Dev-only override for UTC day testing (e.g. '2026-11-30'). Keep null in production.
