@@ -1645,15 +1645,6 @@ export async function backfillLegacyCustomChallenges(options?: {
     await Promise.all(markerOps);
   }
 
-  console.log('[customChallenge:backfill]', {
-    sub,
-    userId: userId || null,
-    postsDiscovered: postList.length,
-    candidates: candidatePostByChallengeId.size,
-    indexed,
-    reconstructed,
-  });
-
   return {
     scanned: candidatePostByChallengeId.size,
     indexed,

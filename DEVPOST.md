@@ -1,4 +1,6 @@
-# Devpost Draft — AtoZ 1v1 (v0.0.37)
+# Devpost Draft — AtoZ 1v1 (v0.0.38)
+
+**Try it:** https://www.reddit.com/r/atoz_1v1_dev/comments/1yckxq4/atoz_1v1_race_a_to_z_play_todays_challenge_here/
 
 ## Tagline (max 200 characters)
 Race the alphabet in seconds inside any Reddit post. Compete in daily rules, Boss twists, Gremlin pranks, 24h Cups, live 1v1s, Ranked Elo, and Beat-the-Host custom challenges.
@@ -53,7 +55,7 @@ Devvit apps fit Reddit best when core actions map to Reddit primitives — `u/` 
 ---
 
 ## Built & updated during the hackathon
-Every commit in this repository (`4642690` through `v0.0.37`) was committed between **November 29, 2026** and **December 4, 2026** — building the typing engine, Devvit Web backend, Redis leaderboards and Daily Cup, 46 canonical rules, 18 Troll pranks, 6-track CC0 music system, voice explainer pipeline, Beat-the-Host challenge posts, clean no-scroll feed card, and test suite.
+Every commit in this repository (`4642690` through `v0.0.38`) was committed between **November 29, 2026** and **December 4, 2026** — building the typing engine, Devvit Web backend, Redis leaderboards and Daily Cup, 46 canonical rules, 18 Troll pranks, 6-track CC0 music system, voice explainer pipeline, Beat-the-Host challenge posts, clean no-scroll feed card, and test suite.
 
 ---
 
