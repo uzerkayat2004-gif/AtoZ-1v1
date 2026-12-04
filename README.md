@@ -39,7 +39,7 @@ Inside the Reddit feed, a fast, no-scroll 4-part preview card shows the animated
 
 Everything resets automatically at **00:00 UTC** (displayed in your local timezone in the header countdown):
 
-- **Auto-Pinned Daily Post:** A scheduled job creates and auto-pins each UTC day's thread to sticky slot 1 at `00:00 UTC`, backed by a `00:15 UTC` retry and moderator menu actions (**Create today's AtoZ 1v1 post**, **Pin today's daily post**, **AtoZ: create demo post**).
+- **Auto-Pinned Daily Post:** A scheduled job creates and auto-pins each UTC day's thread to sticky slot 1 at `00:00 UTC`, backed by a `00:15 UTC` retry and moderator menu actions (`AtoZ: create today's post`, `AtoZ: pin today's post`, `AtoZ: create demo post`).
 - **Big 1v1 / Solo Switch & Live Top 3:** On **Today**, a full-width `52px` segmented **1v1 / Solo** toggle sits right above **Today's Top 3** so players can inspect both daily podiums without hunting for small tabs. Scores update live as valid runs complete.
 - **Daily Modes (`46` Canonical Rules):**
   - **Today's Solo (`16` rules):** Rotating challenges (`Beat the Clock`, `Reverse`, `Double Vowels`, `No Mistakes`, `Blind After 5`, `Speed Ladder`, `Triple Run`, etc.) with live PB/leader ghost bars.
