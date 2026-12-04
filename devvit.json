@@ -78,6 +78,13 @@
         "endpoint": "/internal/menu/pin-today"
       },
       {
+        "label": "AtoZ: create demo post",
+        "description": "Create an evergreen AtoZ 1v1 demo post that always opens today's live challenge",
+        "location": "subreddit",
+        "forUserType": "moderator",
+        "endpoint": "/internal/menu/create-demo"
+      },
+      {
         "label": "AtoZ: review flagged runs",
         "description": "Inspect and approve or reject flagged sub-2.6s speed runs",
         "location": "post",

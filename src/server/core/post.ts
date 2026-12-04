@@ -398,6 +398,36 @@ export async function ensureTodaysDailyPost(options?: {
   };
 }
 
+export const DEMO_POST_TITLE = "AtoZ 1v1: Race A to Z. Play today's challenge here";
+
+/**
+ * Creates a single evergreen demo custom post (`postData: { demoPost: true, evergreen: true }`)
+ * without storing a fixed `dayKey`, so it always opens today's live challenge and leaderboard.
+ */
+export async function createDemoPost(options?: {
+  subredditName?: string | undefined;
+}): Promise<{ postId: string; title: string }> {
+  const subredditName = options?.subredditName ?? context.subredditName;
+  if (!subredditName) {
+    throw new Error('subredditName is required to submit demo post');
+  }
+
+  const post = await reddit.submitCustomPost({
+    subredditName,
+    title: DEMO_POST_TITLE,
+    postData: { demoPost: true, evergreen: true },
+    textFallback: {
+      text: `${DEMO_POST_TITLE} — Play today's live Daily Solo, 1v1, Twist, Troll, and Cup challenges directly inside Reddit!`,
+    },
+  });
+
+  console.info(`[demo-post] Submitted evergreen demo post ${post.id} ("${DEMO_POST_TITLE}")`);
+  return {
+    postId: post.id,
+    title: DEMO_POST_TITLE,
+  };
+}
+
 export type EnsureCustomChallengePostResult = {
   postedAs: 'USER' | 'APP' | 'LINK_FALLBACK';
   postId: string | null;

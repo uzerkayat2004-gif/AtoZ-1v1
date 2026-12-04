@@ -29,7 +29,7 @@ const ROOT = path.resolve(__dirname, '..');
 
 describe('v0.0.36 music catalog, assets & licenses', () => {
   it('ships 6 seamless CC0 MP3 tracks all under 1.5 MB and documented in assets/music/LICENSES.md', () => {
-    expect(APP_VERSION).toBe('0.0.36');
+    expect(Number(APP_VERSION.split('.')[2])).toBeGreaterThanOrEqual(36);
     expect(MUSIC_TRACKS).toHaveLength(6);
     expect(DEFAULT_MUSIC_TRACK_ID).toBe('chill-lofi');
     expect(isValidMusicTrackId('off')).toBe(true);

@@ -148,7 +148,15 @@ import { v14Routes } from './v14Routes';
 export const api = new Hono();
 api.route('/', v14Routes);
 
+function isEvergreenDemoPost(postData: unknown): boolean {
+  if (!postData || typeof postData !== 'object') return false;
+  if ('demoPost' in postData && postData.demoPost === true) return true;
+  if ('evergreen' in postData && postData.evergreen === true) return true;
+  return false;
+}
+
 function readDayKeyFromPostData(postData: unknown): string | null {
+  if (isEvergreenDemoPost(postData)) return null;
   if (!postData || typeof postData !== 'object') return null;
   if ('dayKey' in postData && typeof postData.dayKey === 'string' && isValidDayKey(postData.dayKey)) {
     return postData.dayKey;
@@ -211,8 +219,9 @@ api.get('/init', async (c) => {
     userAgent: c.req.header('user-agent'),
   });
 
+  const evergreenDemoPost = isEvergreenDemoPost(context.postData);
   let postDayKey = readDayKeyFromPostData(context.postData);
-  if (!postDayKey && postId) {
+  if (!evergreenDemoPost && !postDayKey && postId) {
     const storedDay = await redis.get(REDIS_KEYS.postDay(postId));
     if (storedDay && isValidDayKey(storedDay)) {
       postDayKey = storedDay;
