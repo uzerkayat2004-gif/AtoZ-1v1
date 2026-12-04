@@ -13,7 +13,7 @@
 ## Play It
 
 - **Demo Subreddit:** [r/atoz_1v1_dev](https://www.reddit.com/r/atoz_1v1_dev/)
-- **Demo post:** DEMO_POST_LINK
+- **Demo post (play here):** [AtoZ 1v1: Race A to Z. Play today's challenge here](https://www.reddit.com/r/atoz_1v1_dev/comments/1yckxq4/atoz_1v1_race_a_to_z_play_todays_challenge_here/)
 
 ---
 
