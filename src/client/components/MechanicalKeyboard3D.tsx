@@ -18,6 +18,7 @@ type MechanicalKeyboard3DProps = {
   hitKey?: number | undefined;
   shakeKey: number;
   mirrored?: boolean | undefined;
+  clickOnly?: boolean | undefined;
   blackout?: boolean | undefined;
   hideActiveHighlight?: boolean | undefined;
   showKeyGuide?: boolean | undefined;
@@ -45,6 +46,7 @@ export function MechanicalKeyboard3D({
   hitKey = 0,
   shakeKey,
   mirrored = false,
+  clickOnly = false,
   blackout = false,
   hideActiveHighlight = false,
   showKeyGuide = false,
@@ -119,6 +121,7 @@ export function MechanicalKeyboard3D({
         {...(onLetterPress
           ? {
               onPointerDown: (e) => {
+                if (!e.isPrimary) return;
                 if (e.pointerType === 'mouse' && e.button !== 0) return;
                 e.preventDefault();
                 onLetterPress(letter);
@@ -130,7 +133,11 @@ export function MechanicalKeyboard3D({
         transition={{ duration: 0.09 }}
         data-key={letter}
         data-key-state={visualState}
-        className={`relative flex h-12 flex-1 touch-manipulation select-none flex-col items-center justify-center font-mono text-base font-extrabold ${
+        className={`relative flex flex-1 touch-manipulation select-none flex-col items-center justify-center font-mono font-extrabold ${
+          clickOnly
+            ? 'h-[52px] [@media(min-height:800px)]:h-14 [@media(min-height:1000px)]:h-16 text-lg'
+            : 'h-12 text-base'
+        } ${
           onLetterPress ? 'cursor-pointer' : 'cursor-default'
         } ${cls}`}
       >
@@ -164,7 +171,10 @@ export function MechanicalKeyboard3D({
   };
 
   return (
-    <div className="mx-auto w-full max-w-4xl" style={{ perspective: '1400px' }}>
+    <div
+      className={`mx-auto w-full ${clickOnly ? 'max-w-5xl' : 'max-w-4xl'}`}
+      style={{ perspective: '1400px' }}
+    >
       <div
         className="mech-case-outer p-3 sm:p-5"
         style={{

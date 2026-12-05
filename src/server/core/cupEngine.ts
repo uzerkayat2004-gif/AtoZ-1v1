@@ -584,6 +584,7 @@ type StoredCupSession = {
   breakDeadlineAt: number;
   roundStartAt: number;
   readyBy: Record<string, boolean>;
+  botReadyAt?: number | undefined;
   roundResults: CupRoundResultSummary[];
   completedRounds: CupFinishMatchRequest['rounds'];
   validatedRounds: CupSittingRecord['rounds'];
@@ -611,12 +612,17 @@ function syncCupSessionClock(session: StoredCupSession, nowMs: number): boolean 
         status: 'round-over',
         playerIds: [session.userId, oppKey],
         readyBy: session.readyBy,
+        ...(session.botReadyAt ? { botReadyAtByUser: { [oppKey]: session.botReadyAt } } : {}),
         readyDeadlineAt: session.breakDeadlineAt,
         roundStartAt: session.roundStartAt,
       },
       nowMs,
       countdownMs: LIVE_MATCH_CONFIG.readyCountdownMs,
     });
+    if (next.readyBy !== session.readyBy) {
+      session.readyBy = next.readyBy;
+      changed = true;
+    }
     if (next.status === 'countdown') {
       session.sessionStatus = 'countdown';
       session.roundStartAt = next.roundStartAt;
@@ -647,6 +653,7 @@ function toCupStartResponse(session: StoredCupSession): CupStartMatchResponse {
     breakDeadlineAt: session.breakDeadlineAt,
     roundStartAt: session.roundStartAt,
     readyBy: session.readyBy,
+    ...(session.botReadyAt ? { botReadyAt: session.botReadyAt } : {}),
     roundResults: session.roundResults,
     completedRounds: session.completedRounds,
   };
@@ -1018,6 +1025,7 @@ export async function markCupMatchReady(params: {
       status: 'round-over',
       playerIds: [session.userId, oppKey],
       readyBy: session.readyBy,
+      ...(session.botReadyAt ? { botReadyAtByUser: { [oppKey]: session.botReadyAt } } : {}),
       readyDeadlineAt: session.breakDeadlineAt,
       roundStartAt: session.roundStartAt,
     },
@@ -1027,7 +1035,8 @@ export async function markCupMatchReady(params: {
   });
 
   session.readyBy = next.readyBy;
-  session.sessionStatus = next.status === 'racing' ? 'racing' : 'countdown';
+  session.sessionStatus =
+    next.status === 'racing' ? 'racing' : next.status === 'countdown' ? 'countdown' : 'round-break';
   session.roundStartAt = next.roundStartAt;
   await saveCupSessionState(session, nowMs);
   return { ok: true, session: toCupStartResponse(session) };
@@ -1182,6 +1191,8 @@ export async function submitCupRoundFinish(params: {
       ghostTimeMs,
       won: wonRound,
       playerAccuracyPct: computeAccuracy(validation.reachedIndex, validation.mistakesInLog),
+      playerCursor: validation.reachedIndex,
+      oppCursor: ALPHABET.length,
     },
   ];
   session.playerScore += wonRound ? 1 : 0;
@@ -1219,6 +1230,7 @@ export async function submitCupRoundFinish(params: {
   session.currentRound = params.round + 1;
   session.sessionStatus = 'round-break';
   session.readyBy = breakState.readyBy;
+  session.botReadyAt = breakState.botReadyAtByUser?.[oppKey];
   session.breakDeadlineAt = breakState.readyDeadlineAt;
   session.roundStartAt = 0;
   await saveCupSessionState(session, nowMs);

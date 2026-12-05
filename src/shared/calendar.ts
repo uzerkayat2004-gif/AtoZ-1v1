@@ -154,9 +154,11 @@ export function ruleDefinitionToSoloSpec(
       ? { blindAfterIndex: rule.blindAfterIndex }
       : {}),
     ...(rule.requireShift ? { requireShift: true } : {}),
-    ...(typeof rule.typoTaxMs === 'number' ? { typoTaxMs: rule.typoTaxMs } : {}),
+    ...(rule.typoTaxMs !== undefined && typeof rule.typoTaxMs === 'number' ? { typoTaxMs: rule.typoTaxMs } : {}),
     ...(typeof rule.memoryFlashMs === 'number' ? { memoryFlashMs: rule.memoryFlashMs } : {}),
     ...(rule.countdownSprint ? { countdownSprint: true } : {}),
+    ...(rule.clickOnly || rule.mirrored ? { clickOnly: true } : {}),
+    ...(rule.mirrored ? { mirrored: true } : {}),
   };
 }
 
@@ -183,6 +185,7 @@ export function ruleDefinitionToDuelSpec(
     runs: rule.runs,
     letterCount: rule.letterCount,
     roundLimitMs: rule.limitMs,
+    ...(rule.clickOnly || rule.mirrored ? { clickOnly: true } : {}),
     ...(rule.mirrored ? { mirrored: true } : {}),
     ...(rule.suddenDeath ? { suddenDeath: true } : {}),
     ...(rule.handicapEnabled ? { handicapEnabled: true } : {}),

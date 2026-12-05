@@ -8,6 +8,56 @@ export function getQwertyRowsForDisplay(mirrored = false): string[][] {
   return QWERTY_ROWS.map((row) => (mirrored ? [...row].reverse() : [...row]));
 }
 
+export type ActiveKeyboardPrankState = {
+  shuffledRows?: readonly (readonly string[])[] | undefined;
+  swappedPair?: readonly [string, string] | null | undefined;
+  mirrored?: boolean | undefined;
+};
+
+/**
+ * Resolves the exact QWERTY layout currently displayed on-screen when Daily Troll
+ * keyboard pranks (shuffle, key-swap, mirror) are active.
+ */
+export function resolveEffectiveQwertyRows(pranks: ActiveKeyboardPrankState): string[][] {
+  let rows: string[][] = pranks.shuffledRows
+    ? pranks.shuffledRows.map((row) => [...row])
+    : pranks.swappedPair
+      ? QWERTY_ROWS.map((row) =>
+          row.map((ch) =>
+            ch === pranks.swappedPair![0]
+              ? pranks.swappedPair![1]
+              : ch === pranks.swappedPair![1]
+                ? pranks.swappedPair![0]
+                : ch
+          )
+        )
+      : QWERTY_ROWS.map((row) => [...row]);
+
+  if (pranks.mirrored) {
+    rows = rows.map((row) => [...row].reverse());
+  }
+  return rows;
+}
+
+/**
+ * Maps a physical keyboard press on a standard QWERTY key to the letter occupying that
+ * keycap slot in `displayedRows` so physical keys match on-screen Trick/Prank positions.
+ */
+export function remapPhysicalKeyForDisplayedRows(
+  rawLetter: string,
+  displayedRows: readonly (readonly string[])[]
+): string {
+  const upper = rawLetter.trim().toUpperCase();
+  for (let r = 0; r < QWERTY_ROWS.length; r++) {
+    const baseRow = QWERTY_ROWS[r] as readonly string[];
+    const col = baseRow.indexOf(upper);
+    if (col !== -1) {
+      return displayedRows[r]?.[col] ?? upper;
+    }
+  }
+  return upper;
+}
+
 export const QWERTY_PHONE_LAYOUT = {
   keyHeightPx: 42,
   gapPx: 4,

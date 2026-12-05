@@ -21,7 +21,7 @@ function ruleToTwistSpec(rule: RuleDefinition): TwistSpec {
     name: rule.name.toUpperCase(),
     rule: rule.description,
     limitMs: rule.limitMs,
-    clickOnly: Boolean(rule.clickOnly),
+    clickOnly: Boolean(rule.clickOnly || rule.mirrored),
     suddenDeath: Boolean(rule.suddenDeath),
     blackoutAfterMs: typeof rule.blackoutAfterMs === 'number' ? rule.blackoutAfterMs : null,
     ...(typeof rule.blindAfterIndex === 'number' ? { blindAfterIndex: rule.blindAfterIndex } : {}),

@@ -57,12 +57,17 @@ function syncDojoClock(session: StoredDojoSession, nowMs: number): boolean {
         status: 'round-over',
         playerIds: [session.userId, session.bot.id],
         readyBy: session.readyBy,
+        ...(session.botReadyAt ? { botReadyAtByUser: { [session.bot.id]: session.botReadyAt } } : {}),
         readyDeadlineAt: session.breakDeadlineAt,
         roundStartAt: session.roundStartAt,
       },
       nowMs,
       countdownMs: LIVE_MATCH_CONFIG.readyCountdownMs,
     });
+    if (next.readyBy !== session.readyBy) {
+      session.readyBy = next.readyBy;
+      changed = true;
+    }
     if (next.status === 'countdown') {
       session.status = 'countdown';
       session.roundStartAt = next.roundStartAt;
@@ -91,6 +96,7 @@ function toPublicDojoSession(session: StoredDojoSession): BotDojoSession {
     breakDeadlineAt: session.breakDeadlineAt,
     roundStartAt: session.roundStartAt,
     readyBy: session.readyBy,
+    ...(session.botReadyAt ? { botReadyAt: session.botReadyAt } : {}),
     roundResults: session.roundResults,
     botSchedule: session.botSchedule,
   };
@@ -242,6 +248,7 @@ export async function markBotDojoReady(params: {
       status: 'round-over',
       playerIds: [session.userId, session.bot.id],
       readyBy: session.readyBy,
+      ...(session.botReadyAt ? { botReadyAtByUser: { [session.bot.id]: session.botReadyAt } } : {}),
       readyDeadlineAt: session.breakDeadlineAt,
       roundStartAt: session.roundStartAt,
     },
@@ -251,7 +258,8 @@ export async function markBotDojoReady(params: {
   });
 
   session.readyBy = next.readyBy;
-  session.status = next.status === 'racing' ? 'racing' : 'countdown';
+  session.status =
+    next.status === 'racing' ? 'racing' : next.status === 'countdown' ? 'countdown' : 'round-break';
   session.roundStartAt = next.roundStartAt;
   await saveDojoSession(session, nowMs);
   return { ok: true, session: toPublicDojoSession(session) };
@@ -339,6 +347,8 @@ export async function submitBotDojoRoundFinish(params: {
     botTimeMs,
     won: wonRound,
     playerAccuracyPct: accPct,
+    playerCursor: validation.reachedIndex,
+    botCursor: session.sequence.length,
   };
 
   session.playerScore += wonRound ? 1 : 0;
@@ -387,6 +397,7 @@ export async function submitBotDojoRoundFinish(params: {
   session.sequence = nextSeq;
   session.status = 'round-break';
   session.readyBy = breakState.readyBy;
+  session.botReadyAt = breakState.botReadyAtByUser?.[session.bot.id];
   session.breakDeadlineAt = breakState.readyDeadlineAt;
   session.roundStartAt = 0;
   session.botSchedule = buildDojoRoundSchedule({

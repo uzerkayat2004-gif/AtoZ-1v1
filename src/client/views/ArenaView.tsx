@@ -22,7 +22,12 @@ import {
 import { generatePresetBotSchedule } from '../../shared/bots';
 import { LIVE_MATCH_CONFIG, MATCH_EMOTES, getMatchRealtimeChannel } from '../../shared/config';
 import { computeGhostCursorAtElapsed } from '../../shared/ghosts';
-import { isKeyGuideAllowed, QWERTY_ROWS } from '../../shared/qwertyLayout';
+import {
+  isKeyGuideAllowed,
+  QWERTY_ROWS,
+  remapPhysicalKeyForDisplayedRows,
+  resolveEffectiveQwertyRows,
+} from '../../shared/qwertyLayout';
 import {
   advanceReadyAndCountdownState,
   createInterRoundBreakState,
@@ -68,6 +73,7 @@ import type {
   MatchEmote,
   MatchState,
   PlayerProfile,
+  RaceInputMode,
   RaceStartResponse,
   RealtimeMatchEvent,
   SequenceMode,
@@ -285,7 +291,9 @@ type RoundRunnerProps = ArenaViewProps & {
     splitMs: number,
     accPct: number,
     botMs: number,
-    completed: boolean
+    completed: boolean,
+    playerCursor: number,
+    botCursor: number
   ) => void;
   onDojoGuestComplete: (summary: {
     won: boolean;
@@ -432,6 +440,11 @@ function ArenaRoundRunner({
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [waitingOpponentBanner, setWaitingOpponentBanner] = useState<string | null>(null);
+  const [clickOnlyBlockedBanner, setClickOnlyBlockedBanner] = useState<string | null>(null);
+  const clickOnlyBannerTimerRef = useRef<number | null>(null);
+  const usedPointerInputRef = useRef(false);
+  const usedKeyboardInputRef = useRef(false);
+  const [submittedTimeMs, setSubmittedTimeMs] = useState<number | null>(null);
   const [tooEarlyFlash, setTooEarlyFlash] = useState(false);
   const tooEarlyTimerRef = useRef<number | null>(null);
 
@@ -623,8 +636,38 @@ function ArenaRoundRunner({
     soundEngine.setMusicContext(mode, typingState.phase === 'finished' ? 600 : 350);
   }, [typingState.phase]);
 
-  const deadlineSyncFiredRef = useRef<number | null>(null);
+  const lastBreakSyncAtRef = useRef<number>(0);
+  const watchdogForceFiredRef = useRef<number | null>(null);
   const breakRoundSoundPlayedRef = useRef(false);
+
+  const enterCountdownIfNeeded = useCallback((seq: string[]) => {
+    if (typingRef.current.phase === 'countdown' || typingRef.current.phase === 'racing') {
+      return;
+    }
+    const cd = createTypingState(seq, 'countdown');
+    typingRef.current = cd;
+    setTypingState(cd);
+  }, []);
+
+  const resolveInputMode = useCallback((): RaceInputMode => {
+    const usedPointer = usedPointerInputRef.current;
+    const usedKeyboard = usedKeyboardInputRef.current;
+    if (usedPointer && usedKeyboard) return 'mixed';
+    if (usedKeyboard) return 'keyboard';
+    return 'pointer';
+  }, []);
+
+  const triggerClickOnlyBlockedFeedback = useCallback(() => {
+    soundEngine.playFalseStart(audioProfile);
+    setClickOnlyBlockedBanner('Real keyboard is off. Click the keys on screen.');
+    if (clickOnlyBannerTimerRef.current !== null) {
+      window.clearTimeout(clickOnlyBannerTimerRef.current);
+    }
+    clickOnlyBannerTimerRef.current = window.setTimeout(() => {
+      clickOnlyBannerTimerRef.current = null;
+      setClickOnlyBlockedBanner(null);
+    }, 1800);
+  }, [audioProfile]);
 
   const cupRoundStartAt = activeCup?.roundStartAt ?? null;
   const dojoRoundStartAt = activeDojo?.roundStartAt ?? null;
@@ -1069,6 +1112,15 @@ function ArenaRoundRunner({
       if (session.kind !== 'solo' || submittedRef.current) return;
       submittedRef.current = true;
       lastRoundKeyLogRef.current = stateSnapshot.keyLog;
+      const lastHitMs =
+        stateSnapshot.keyLog.length > 0
+          ? stateSnapshot.keyLog[stateSnapshot.keyLog.length - 1]![1]
+          : null;
+      const completed = !timedOut && stateSnapshot.cursor >= stateSnapshot.sequence.length;
+      if (completed && !session.race.suddenDeath && lastHitMs !== null) {
+        const taxPenalty = typoTaxMs > 0 ? stateSnapshot.mistakes * typoTaxMs : 0;
+        setSubmittedTimeMs(Math.max(100, Math.round(lastHitMs + taxPenalty)));
+      }
 
       const exec = async () => {
         setSubmitting(true);
@@ -1082,6 +1134,7 @@ function ArenaRoundRunner({
             falseStarted: stateSnapshot.falseStarted,
             timedOut,
             practiceGuideUsed: showKeyGuide,
+            inputMode: resolveInputMode(),
           });
           soundEngine.playFinish(audioProfile);
           onDismissHint();
@@ -1100,7 +1153,7 @@ function ArenaRoundRunner({
       pendingRetryRef.current = exec;
       await exec();
     },
-    [audioProfile, onDismissHint, onSoloComplete, session, showKeyGuide]
+    [audioProfile, onDismissHint, onSoloComplete, resolveInputMode, session, showKeyGuide, typoTaxMs]
   );
 
   const submitTwistAttempt = useCallback(
@@ -1108,6 +1161,9 @@ function ArenaRoundRunner({
       if (session.kind !== 'twist' || submittedRef.current) return;
       submittedRef.current = true;
       lastRoundKeyLogRef.current = stateSnapshot.keyLog;
+      if (!timedOut && !deadAtLetter && stateSnapshot.keyLog.length > 0) {
+        setSubmittedTimeMs(Math.max(100, Math.round(stateSnapshot.keyLog[stateSnapshot.keyLog.length - 1]![1])));
+      }
 
       const exec = async () => {
         setSubmitting(true);
@@ -1121,6 +1177,7 @@ function ArenaRoundRunner({
             timedOut,
             deadAtLetter: deadAtLetter ?? null,
             practiceGuideUsed: showKeyGuide,
+            inputMode: resolveInputMode(),
           });
           soundEngine.playFinish(audioProfile);
           onDismissHint();
@@ -1139,7 +1196,7 @@ function ArenaRoundRunner({
       pendingRetryRef.current = exec;
       await exec();
     },
-    [audioProfile, onDismissHint, onTwistComplete, session, showKeyGuide]
+    [audioProfile, onDismissHint, onTwistComplete, resolveInputMode, session, showKeyGuide]
   );
 
   const submitLiveMatchRound = useCallback(
@@ -1147,6 +1204,9 @@ function ArenaRoundRunner({
       if (session.kind !== 'live-match' || !liveMatch || submittedRef.current) return;
       submittedRef.current = true;
       lastRoundKeyLogRef.current = stateSnapshot.keyLog;
+      if (!timedOut && stateSnapshot.cursor >= stateSnapshot.sequence.length && stateSnapshot.keyLog.length > 0) {
+        setSubmittedTimeMs(Math.max(100, Math.round(stateSnapshot.keyLog[stateSnapshot.keyLog.length - 1]![1])));
+      }
 
       const exec = async () => {
         setSubmitting(true);
@@ -1158,13 +1218,26 @@ function ArenaRoundRunner({
             keyLog: stateSnapshot.keyLog,
             falseStarted: stateSnapshot.falseStarted,
             timedOut,
+            inputMode: resolveInputMode(),
           });
           setLiveMatch(res.match);
           if (res.match.status === 'finished') {
             handleTerminalLiveMatch(res.match, 'finished');
           } else if (res.match.status === 'cancelled') {
             handleTerminalLiveMatch(res.match, 'cancelled');
-          } else if (res.match.status !== 'round-over') {
+          } else if (res.match.status === 'round-over') {
+            const lastRound = res.match.roundHistory[res.match.roundHistory.length - 1];
+            const selfTime = lastRound?.players[viewerUserId]?.validTimeMs;
+            if (selfTime !== null && selfTime !== undefined) {
+              setSubmittedTimeMs(selfTime);
+            }
+            const oppP = res.match.players.find((p) => p.userId !== viewerUserId);
+            const oppCursorDone = oppP ? lastRound?.players[oppP.userId]?.cursor : undefined;
+            if (typeof oppCursorDone === 'number') {
+              if (oppP?.isBot) setBotGhostCursor(oppCursorDone);
+              else setRealtimeRivalCursor(oppCursorDone);
+            }
+          } else {
             setWaitingOpponentBanner('Submitted! Waiting for opponent...');
           }
         } catch (err) {
@@ -1179,7 +1252,7 @@ function ArenaRoundRunner({
       pendingRetryRef.current = exec;
       await exec();
     },
-    [handleTerminalLiveMatch, liveMatch, session.kind, setLiveMatch]
+    [handleTerminalLiveMatch, liveMatch, resolveInputMode, session.kind, setLiveMatch, viewerUserId]
   );
 
   const submitCupRoundAttempt = useCallback(
@@ -1221,6 +1294,12 @@ function ArenaRoundRunner({
             });
           } else {
             const lastRes = res.session.roundResults?.[res.session.roundResults.length - 1];
+            if (lastRes?.playerTimeMs !== null && lastRes?.playerTimeMs !== undefined) {
+              setSubmittedTimeMs(lastRes.playerTimeMs);
+            }
+            if (lastRes?.oppCursor !== undefined) {
+              setBotGhostCursor(lastRes.oppCursor);
+            }
             soundEngine.playRoundEnd(Boolean(lastRes?.won), audioProfile);
             setCupSessionState(res.session);
           }
@@ -1260,10 +1339,22 @@ function ArenaRoundRunner({
           completed && stateSnapshot.startTimeMs !== null && stateSnapshot.finishTimeMs !== null
             ? Math.max(100, Math.round(stateSnapshot.finishTimeMs - stateSnapshot.startTimeMs))
             : session.bot.targetMs;
+        if (completed) {
+          setSubmittedTimeMs(rawTime);
+        }
+        setBotGhostCursor(stateSnapshot.sequence.length);
         const wonRound = completed && rawTime <= dojoBotSchedule.totalMs;
         const acc = computeAccuracy(stateSnapshot.cursor, stateSnapshot.mistakes);
         soundEngine.playRoundEnd(wonRound, audioProfile);
-        onAdvanceLocalDojoRound(wonRound, rawTime, acc, dojoBotSchedule.totalMs, completed);
+        onAdvanceLocalDojoRound(
+          wonRound,
+          rawTime,
+          acc,
+          dojoBotSchedule.totalMs,
+          completed,
+          stateSnapshot.cursor,
+          stateSnapshot.sequence.length
+        );
         return;
       }
 
@@ -1285,6 +1376,12 @@ function ArenaRoundRunner({
             onDojoComplete(res.summary);
           } else {
             const lastRes = res.session.roundResults[res.session.roundResults.length - 1];
+            if (lastRes?.playerTimeMs !== null && lastRes?.playerTimeMs !== undefined) {
+              setSubmittedTimeMs(lastRes.playerTimeMs);
+            }
+            if (lastRes?.botCursor !== undefined) {
+              setBotGhostCursor(lastRes.botCursor);
+            }
             soundEngine.playRoundEnd(Boolean(lastRes?.won), audioProfile);
             setDojoSessionState(res.session);
           }
@@ -1355,6 +1452,9 @@ function ArenaRoundRunner({
     async (stateSnapshot: TypingState, timedOut: boolean) => {
       if (session.kind !== 'custom-challenge' || submittedRef.current) return;
       submittedRef.current = true;
+      if (!timedOut && stateSnapshot.keyLog.length > 0) {
+        setSubmittedTimeMs(Math.max(100, Math.round(stateSnapshot.keyLog[stateSnapshot.keyLog.length - 1]![1])));
+      }
 
       const exec = async () => {
         setSubmitting(true);
@@ -1366,6 +1466,7 @@ function ArenaRoundRunner({
             mistakes: stateSnapshot.mistakes,
             falseStarted: stateSnapshot.falseStarted,
             timedOut,
+            inputMode: resolveInputMode(),
           });
           soundEngine.playFinish(audioProfile);
           onDismissHint();
@@ -1384,7 +1485,7 @@ function ArenaRoundRunner({
       pendingRetryRef.current = exec;
       await exec();
     },
-    [audioProfile, onCustomComplete, onDismissHint, session]
+    [audioProfile, onCustomComplete, onDismissHint, resolveInputMode, session]
   );
 
   const submitFriendGhostAttempt = useCallback(
@@ -1551,11 +1652,7 @@ function ArenaRoundRunner({
         if (res.match.status === 'cancelled') {
           handleTerminalLiveMatch(res.match, 'cancelled');
         } else if (res.match.status === 'countdown' || res.match.status === 'racing') {
-          if (typingRef.current.phase === 'ready') {
-            const cd = createTypingState(res.match.sequence, 'countdown');
-            typingRef.current = cd;
-            setTypingState(cd);
-          }
+          enterCountdownIfNeeded(res.match.sequence);
         }
       } catch (err) {
         setSubmitError(err instanceof Error ? err.message : 'Failed to confirm READY.');
@@ -1573,11 +1670,7 @@ function ArenaRoundRunner({
         const res = await apiClient.readyCupMatch(activeCup.match.matchId, activeCup.cupDayKey);
         setCupSessionState(res.session);
         if (res.session.sessionStatus === 'countdown' || res.session.sessionStatus === 'racing') {
-          if (typingRef.current.phase === 'ready') {
-            const cd = createTypingState(typingRef.current.sequence, 'countdown');
-            typingRef.current = cd;
-            setTypingState(cd);
-          }
+          enterCountdownIfNeeded(cupRoundSpec?.sequence ?? typingRef.current.sequence);
         }
       } catch (err) {
         setSubmitError(err instanceof Error ? err.message : 'Failed to confirm READY.');
@@ -1596,11 +1689,7 @@ function ArenaRoundRunner({
           const res = await apiClient.readyDojo(activeDojo.dojoId);
           setDojoSessionState(res.session);
           if (res.session.status === 'countdown' || res.session.status === 'racing') {
-            if (typingRef.current.phase === 'ready') {
-              const cd = createTypingState(res.session.sequence, 'countdown');
-              typingRef.current = cd;
-              setTypingState(cd);
-            }
+            enterCountdownIfNeeded(res.session.sequence);
           }
         } catch (err) {
           setSubmitError(err instanceof Error ? err.message : 'Failed to confirm READY.');
@@ -1618,16 +1707,16 @@ function ArenaRoundRunner({
         if (next.status === 'countdown' && next.roundStartAt > 0) {
           dojoStartRef.current = next.roundStartAt;
           setDojoStartAtMs(next.roundStartAt);
-          const cd = createTypingState(typingRef.current.sequence, 'countdown');
-          typingRef.current = cd;
-          setTypingState(cd);
+          enterCountdownIfNeeded(typingRef.current.sequence);
         }
       }
     }
   }, [
     activeCup,
     activeDojo,
+    cupRoundSpec,
     dojoLocalBreakState,
+    enterCountdownIfNeeded,
     handleTerminalLiveMatch,
     liveMatch,
     readyActionPending,
@@ -1788,9 +1877,7 @@ function ArenaRoundRunner({
             (res.match.status === 'countdown' || res.match.status === 'racing') &&
             typingRef.current.phase === 'ready'
           ) {
-            const cd = createTypingState(res.match.sequence, 'countdown');
-            typingRef.current = cd;
-            setTypingState(cd);
+            enterCountdownIfNeeded(res.match.sequence);
           }
           if (res.match.status === 'finished') {
             handleTerminalLiveMatch(res.match, 'finished');
@@ -1799,13 +1886,14 @@ function ArenaRoundRunner({
           }
         })
         .catch(() => undefined);
-    }, 800);
+    }, 500);
 
     return () => {
       active = false;
       window.clearInterval(timer);
     };
   }, [
+    enterCountdownIfNeeded,
     handleTerminalLiveMatch,
     liveMatch,
     session.kind,
@@ -1813,7 +1901,7 @@ function ArenaRoundRunner({
     waitingOpponentBanner,
   ]);
 
-  // Poll Cup / Bot Dojo server break state so 30s timeout automatically transitions to 5s countdown
+  // Poll Cup / Bot Dojo server & local break state so bot ready & timeout transitions reflect immediately
   useEffect(() => {
     if (session.kind === 'cup-match' && activeCup) {
       if (activeCup.sessionStatus !== 'round-break' && activeCup.sessionStatus !== 'countdown') {
@@ -1827,17 +1915,14 @@ function ArenaRoundRunner({
             if (!active) return;
             setCupSessionState(res.session);
             if (
-              (res.session.sessionStatus === 'countdown' ||
-                res.session.sessionStatus === 'racing') &&
-              typingRef.current.phase === 'ready'
+              res.session.sessionStatus === 'countdown' ||
+              (res.session.sessionStatus === 'racing' && typingRef.current.phase === 'ready')
             ) {
-              const cd = createTypingState(typingRef.current.sequence, 'countdown');
-              typingRef.current = cd;
-              setTypingState(cd);
+              enterCountdownIfNeeded(cupRoundSpec?.sequence ?? typingRef.current.sequence);
             }
           })
           .catch(() => undefined);
-      }, 800);
+      }, 350);
       return () => {
         active = false;
         window.clearInterval(timer);
@@ -1856,28 +1941,60 @@ function ArenaRoundRunner({
             if (!active) return;
             setDojoSessionState(res.session);
             if (
-              (res.session.status === 'countdown' || res.session.status === 'racing') &&
-              typingRef.current.phase === 'ready'
+              res.session.status === 'countdown' ||
+              (res.session.status === 'racing' && typingRef.current.phase === 'ready')
             ) {
-              const cd = createTypingState(res.session.sequence, 'countdown');
-              typingRef.current = cd;
-              setTypingState(cd);
+              enterCountdownIfNeeded(res.session.sequence);
             }
           })
           .catch(() => undefined);
-      }, 800);
+      }, 350);
       return () => {
         active = false;
         window.clearInterval(timer);
       };
     }
 
+    if (
+      session.kind === 'bot-dojo' &&
+      !activeDojo &&
+      dojoLocalBreakState?.status === 'round-over'
+    ) {
+      const timer = window.setInterval(() => {
+        const next = advanceReadyAndCountdownState({
+          state: dojoLocalBreakState,
+          nowMs: Date.now(),
+          countdownMs: LIVE_MATCH_CONFIG.readyCountdownMs,
+        });
+        if (next !== dojoLocalBreakState) {
+          setDojoLocalBreakState(next);
+          if (next.status === 'countdown' && next.roundStartAt > 0) {
+            dojoStartRef.current = next.roundStartAt;
+            setDojoStartAtMs(next.roundStartAt);
+            enterCountdownIfNeeded(typingRef.current.sequence);
+          }
+        }
+      }, 350);
+      return () => window.clearInterval(timer);
+    }
+
     return undefined;
-  }, [activeCup, activeDojo, session.kind, setCupSessionState, setDojoSessionState]);
+  }, [
+    activeCup,
+    activeDojo,
+    cupRoundSpec,
+    dojoLocalBreakState,
+    enterCountdownIfNeeded,
+    session.kind,
+    setCupSessionState,
+    setDojoLocalBreakState,
+    setDojoSessionState,
+  ]);
 
   // Reset per-round deadline sync trigger when entering a new ready/break deadline
   useEffect(() => {
-    deadlineSyncFiredRef.current = null;
+    lastBreakSyncAtRef.current = 0;
+    watchdogForceFiredRef.current = null;
     if (
       !breakRoundSoundPlayedRef.current &&
       ((session.kind === 'live-match' &&
@@ -1906,90 +2023,137 @@ function ArenaRoundRunner({
         session.kind === 'live-match' &&
         (liveMatch?.status === 'ready-check' || liveMatch?.status === 'round-over')
       ) {
-        const left = Math.max(0, Math.ceil((liveMatch.readyDeadlineAt - nowServer) / 1000));
+        const deadline = liveMatch.readyDeadlineAt;
+        const left = Math.max(0, Math.ceil((deadline - nowServer) / 1000));
         setReadyLeftSec((prev) => (prev === left ? prev : left));
-        if (
-          liveMatch.status === 'round-over' &&
-          nowServer >= liveMatch.readyDeadlineAt &&
-          deadlineSyncFiredRef.current !== liveMatch.readyDeadlineAt
-        ) {
-          deadlineSyncFiredRef.current = liveMatch.readyDeadlineAt;
-          void apiClient
-            .getMatchState(liveMatch.matchId)
-            .then((res) => {
+        if (liveMatch.status === 'round-over' && deadline > 0 && nowServer >= deadline) {
+          if (nowServer >= deadline + 2000 && watchdogForceFiredRef.current !== deadline) {
+            watchdogForceFiredRef.current = deadline;
+            const forcedStart = Date.now() + LIVE_MATCH_CONFIG.readyCountdownMs;
+            void apiClient.readyMatch(liveMatch.matchId).then((res) => {
               setLiveMatch(res.match);
-              if (
-                (res.match.status === 'countdown' || res.match.status === 'racing') &&
-                typingRef.current.phase === 'ready'
-              ) {
-                const cd = createTypingState(res.match.sequence, 'countdown');
-                typingRef.current = cd;
-                setTypingState(cd);
-              }
-            })
-            .catch(() => undefined);
+            }).catch(() => undefined);
+            setLiveMatch({
+              ...liveMatch,
+              status: 'countdown',
+              roundStartAt: forcedStart,
+            });
+            enterCountdownIfNeeded(liveMatch.sequence);
+          } else if (nowServer - lastBreakSyncAtRef.current >= 450) {
+            lastBreakSyncAtRef.current = nowServer;
+            void apiClient
+              .getMatchState(liveMatch.matchId)
+              .then((res) => {
+                setLiveMatch(res.match);
+                if (
+                  res.match.status === 'countdown' ||
+                  (res.match.status === 'racing' && typingRef.current.phase === 'ready')
+                ) {
+                  enterCountdownIfNeeded(res.match.sequence);
+                }
+              })
+              .catch(() => undefined);
+          }
         }
       } else if (session.kind === 'cup-match' && activeCup?.sessionStatus === 'round-break') {
         const deadline = activeCup.breakDeadlineAt ?? 0;
         const left = Math.max(0, Math.ceil((deadline - nowServer) / 1000));
         setReadyLeftSec((prev) => (prev === left ? prev : left));
-        if (deadline > 0 && nowServer >= deadline && deadlineSyncFiredRef.current !== deadline) {
-          deadlineSyncFiredRef.current = deadline;
-          void apiClient
-            .getCupMatchState(activeCup.match.matchId, activeCup.cupDayKey)
-            .then((res) => {
-              setCupSessionState(res.session);
-              if (
-                (res.session.sessionStatus === 'countdown' ||
-                  res.session.sessionStatus === 'racing') &&
-                typingRef.current.phase === 'ready'
-              ) {
-                const cd = createTypingState(typingRef.current.sequence, 'countdown');
-                typingRef.current = cd;
-                setTypingState(cd);
-              }
-            })
-            .catch(() => undefined);
+        if (deadline > 0 && nowServer >= deadline) {
+          if (nowServer >= deadline + 2000 && watchdogForceFiredRef.current !== deadline) {
+            watchdogForceFiredRef.current = deadline;
+            void apiClient
+              .startCupRound(activeCup.match.matchId, cupRound, activeCup.cupDayKey)
+              .then((res) => {
+                setCupSessionState(res.session);
+              })
+              .catch(() => undefined);
+            setCupSessionState({
+              ...activeCup,
+              sessionStatus: 'countdown',
+              roundStartAt: Date.now() + LIVE_MATCH_CONFIG.readyCountdownMs,
+            });
+            enterCountdownIfNeeded(cupRoundSpec?.sequence ?? typingRef.current.sequence);
+          } else if (nowServer - lastBreakSyncAtRef.current >= 450) {
+            lastBreakSyncAtRef.current = nowServer;
+            void apiClient
+              .getCupMatchState(activeCup.match.matchId, activeCup.cupDayKey)
+              .then((res) => {
+                setCupSessionState(res.session);
+                if (
+                  res.session.sessionStatus === 'countdown' ||
+                  (res.session.sessionStatus === 'racing' && typingRef.current.phase === 'ready')
+                ) {
+                  enterCountdownIfNeeded(cupRoundSpec?.sequence ?? typingRef.current.sequence);
+                }
+              })
+              .catch(() => undefined);
+          }
         }
       } else if (session.kind === 'bot-dojo') {
         if (activeDojo?.status === 'round-break') {
           const deadline = activeDojo.breakDeadlineAt;
           const left = Math.max(0, Math.ceil((deadline - nowServer) / 1000));
           setReadyLeftSec((prev) => (prev === left ? prev : left));
-          if (deadline > 0 && nowServer >= deadline && deadlineSyncFiredRef.current !== deadline) {
-            deadlineSyncFiredRef.current = deadline;
-            void apiClient
-              .getDojoState(activeDojo.dojoId)
-              .then((res) => {
-                setDojoSessionState(res.session);
-                if (
-                  (res.session.status === 'countdown' || res.session.status === 'racing') &&
-                  typingRef.current.phase === 'ready'
-                ) {
-                  const cd = createTypingState(res.session.sequence, 'countdown');
-                  typingRef.current = cd;
-                  setTypingState(cd);
-                }
-              })
-              .catch(() => undefined);
+          if (deadline > 0 && nowServer >= deadline) {
+            if (nowServer >= deadline + 2000 && watchdogForceFiredRef.current !== deadline) {
+              watchdogForceFiredRef.current = deadline;
+              void apiClient
+                .startDojoRound(activeDojo.dojoId, dojoRound)
+                .then((res) => {
+                  setDojoSessionState(res.session);
+                })
+                .catch(() => undefined);
+              setDojoSessionState({
+                ...activeDojo,
+                status: 'countdown',
+                roundStartAt: Date.now() + LIVE_MATCH_CONFIG.readyCountdownMs,
+              });
+              enterCountdownIfNeeded(activeDojo.sequence);
+            } else if (nowServer - lastBreakSyncAtRef.current >= 450) {
+              lastBreakSyncAtRef.current = nowServer;
+              void apiClient
+                .getDojoState(activeDojo.dojoId)
+                .then((res) => {
+                  setDojoSessionState(res.session);
+                  if (
+                    res.session.status === 'countdown' ||
+                    (res.session.status === 'racing' && typingRef.current.phase === 'ready')
+                  ) {
+                    enterCountdownIfNeeded(res.session.sequence);
+                  }
+                })
+                .catch(() => undefined);
+            }
           }
         } else if (!activeDojo && dojoLocalBreakState?.status === 'round-over') {
           const nowLocal = Date.now();
-          const left = Math.max(0, Math.ceil((dojoLocalBreakState.readyDeadlineAt - nowLocal) / 1000));
+          const deadline = dojoLocalBreakState.readyDeadlineAt;
+          const left = Math.max(0, Math.ceil((deadline - nowLocal) / 1000));
           setReadyLeftSec((prev) => (prev === left ? prev : left));
-          if (nowLocal >= dojoLocalBreakState.readyDeadlineAt) {
-            const next = advanceReadyAndCountdownState({
-              state: dojoLocalBreakState,
-              nowMs: nowLocal,
-              countdownMs: LIVE_MATCH_CONFIG.readyCountdownMs,
-            });
-            setDojoLocalBreakState(next);
-            if (next.status === 'countdown' && next.roundStartAt > 0) {
-              dojoStartRef.current = next.roundStartAt;
-              setDojoStartAtMs(next.roundStartAt);
-              const cd = createTypingState(typingRef.current.sequence, 'countdown');
-              typingRef.current = cd;
-              setTypingState(cd);
+          if (deadline > 0 && nowLocal >= deadline) {
+            const next =
+              nowLocal >= deadline + 2000 && watchdogForceFiredRef.current !== deadline
+                ? {
+                    ...dojoLocalBreakState,
+                    status: 'countdown' as const,
+                    roundStartAt: nowLocal + LIVE_MATCH_CONFIG.readyCountdownMs,
+                  }
+                : advanceReadyAndCountdownState({
+                    state: dojoLocalBreakState,
+                    nowMs: nowLocal,
+                    countdownMs: LIVE_MATCH_CONFIG.readyCountdownMs,
+                  });
+            if (nowLocal >= deadline + 2000) {
+              watchdogForceFiredRef.current = deadline;
+            }
+            if (next !== dojoLocalBreakState) {
+              setDojoLocalBreakState(next);
+              if (next.status === 'countdown' && next.roundStartAt > 0) {
+                dojoStartRef.current = next.roundStartAt;
+                setDojoStartAtMs(next.roundStartAt);
+                enterCountdownIfNeeded(typingRef.current.sequence);
+              }
             }
           }
         }
@@ -2298,6 +2462,7 @@ function ArenaRoundRunner({
     submitSoloAttempt,
     submitTrollAttempt,
     submitTwistAttempt,
+    enterCountdownIfNeeded,
     viewerUserId,
   ]);
 
@@ -2305,10 +2470,18 @@ function ArenaRoundRunner({
     (
       rawKey: string,
       keyDownTsPerf?: number,
-      opts?: { shiftSatisfied?: boolean | undefined }
+      opts?: { shiftSatisfied?: boolean | undefined; source?: 'keyboard' | 'pointer' | undefined }
     ) => {
       const keyTs = keyDownTsPerf ?? performance.now();
       const current = typingRef.current;
+
+      if (current.phase === 'racing') {
+        if (opts?.source === 'pointer') {
+          usedPointerInputRef.current = true;
+        } else if (opts?.source === 'keyboard') {
+          usedKeyboardInputRef.current = true;
+        }
+      }
 
       // Schedule sound FIRST before any state mutation so key -> audio latency stays < 15ms
       const cleaned = extractLetter(rawKey);
@@ -2509,11 +2682,7 @@ function ArenaRoundRunner({
             } else if (matchedPrank.kind === 'shuffle') {
               trollShuffleUntilPerfRef.current = keyTs + TROLL_SHUFFLE_MS;
               setTrollShuffleActive(true);
-              setTrollBanner(
-                session.trollSession.isKeyboardDay
-                  ? '💢 QUAKE! Screen shaking for 3s!'
-                  : '🎲 SHUFFLED! Keyboard scrambled 3s!'
-              );
+              setTrollBanner('🎲 SHUFFLED! Keyboard scrambled 3s!');
             } else if (matchedPrank.kind === 'upside-down') {
               trollUpsideDownUntilPerfRef.current = keyTs + TROLL_UPSIDE_DOWN_MS;
               setTrollUpsideDown(true);
@@ -2676,9 +2845,15 @@ function ArenaRoundRunner({
     ]
   );
 
-  const twistDesktopKeyboardDisabled =
-    (session.kind === 'twist' && isTwistDesktopKeyboardDisabled(session.twistSession.twist)) ||
-    (session.kind === 'custom-challenge' && session.customSession.clickOnly);
+  const isClickOnlyMode =
+    (session.kind === 'solo' && Boolean(session.race.clickOnly || session.race.mirrored)) ||
+    (session.kind === 'live-match' &&
+      Boolean(liveMatch?.clickOnly || liveMatch?.mirrored || liveMatch?.duelKind === 'mirror-duel')) ||
+    (session.kind === 'twist' &&
+      (isTwistDesktopKeyboardDisabled(session.twistSession.twist) ||
+        session.twistSession.twist.mirrored)) ||
+    (session.kind === 'custom-challenge' &&
+      Boolean(session.customSession.clickOnly || session.customSession.mirrored));
 
   const isLiveReadyCheck = session.kind === 'live-match' && liveMatch?.status === 'ready-check';
   const isLiveRoundBreak = session.kind === 'live-match' && liveMatch?.status === 'round-over';
@@ -2724,16 +2899,29 @@ function ArenaRoundRunner({
       const letter = extractLetter(e.key);
       if (!letter) return;
       e.preventDefault();
-      if (twistDesktopKeyboardDisabled) {
+      if (isClickOnlyMode) {
+        triggerClickOnlyBlockedFeedback();
         return;
       }
-      handleLetterInput(letter, keyTs, {
+
+      let resolvedLetter = letter;
+      if (session.kind === 'troll' && typingRef.current.phase === 'racing') {
+        const effectiveRows = resolveEffectiveQwertyRows({
+          shuffledRows: keyTs < trollShuffleUntilPerfRef.current ? trollShuffledRows : undefined,
+          swappedPair: trollKeySwapRemainingRef.current > 0 ? trollKeySwapPair : null,
+          mirrored: keyTs < trollMirrorUntilPerfRef.current,
+        });
+        resolvedLetter = remapPhysicalKeyForDisplayedRows(letter, effectiveRows);
+      }
+
+      handleLetterInput(resolvedLetter, keyTs, {
         shiftSatisfied: e.shiftKey || e.getModifierState('CapsLock'),
+        source: 'keyboard',
       });
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
-      if (!e.isTrusted || e.isComposing || !settings.keyUpSound || twistDesktopKeyboardDisabled) {
+      if (!e.isTrusted || e.isComposing || !settings.keyUpSound || isClickOnlyMode) {
         return;
       }
       if (typingRef.current.phase === 'racing' && extractLetter(e.key)) {
@@ -2752,14 +2940,18 @@ function ArenaRoundRunner({
     handleLetterInput,
     handleSkipRoundOverlay,
     handleSkipRuleAutoPlay,
+    isClickOnlyMode,
     isLiveReadyCheck,
     isRoundBreak,
     roundOverlay,
     ruleAutoPlay,
+    session.kind,
     settings.keyUpSound,
+    trollKeySwapPair,
+    trollShuffledRows,
     triggerBreakOrReady,
+    triggerClickOnlyBlockedFeedback,
     triggerStartGo,
-    twistDesktopKeyboardDisabled,
   ]);
 
   // Note: We intentionally do NOT forfeit on `pagehide` so page reloads during an inter-round
@@ -2880,8 +3072,10 @@ function ArenaRoundRunner({
   const rivalCursor = isBotOpp ? botGhostCursor : realtimeRivalCursor;
   const stunned = typingState.phase === 'racing' && stunRatio > 0;
   const twistMirrored =
+    (session.kind === 'solo' && Boolean(session.race.mirrored)) ||
     (session.kind === 'twist' && session.twistSession.twist.mirrored) ||
-    (session.kind === 'live-match' && liveMatch?.duelKind === 'mirror-duel') ||
+    (session.kind === 'live-match' &&
+      Boolean(liveMatch?.mirrored || liveMatch?.duelKind === 'mirror-duel')) ||
     (session.kind === 'custom-challenge' && session.customSession.mirrored) ||
     trollMirror;
   const blindAfterIndex =
@@ -2914,17 +3108,8 @@ function ArenaRoundRunner({
     trollBlackoutBlink ||
     trollGhostKey;
 
-  const isPhoneViewport = typeof window !== 'undefined' && window.innerWidth < 640;
-  const trollShuffleScrambled =
-    session.kind === 'troll' &&
-    trollShuffleActive &&
-    (!session.trollSession.isKeyboardDay || isPhoneViewport);
-  const trollShuffleShaking =
-    (session.kind === 'troll' &&
-      trollShuffleActive &&
-      session.trollSession.isKeyboardDay &&
-      !isPhoneViewport) ||
-    trollShake;
+  const trollShuffleScrambled = session.kind === 'troll' && trollShuffleActive;
+  const trollShuffleShaking = trollShake;
 
   const selfScore =
     session.kind === 'live-match' && liveMatch
@@ -2940,13 +3125,9 @@ function ArenaRoundRunner({
         : dojoBotScore;
 
   const totalLetters = typingState.sequence.length;
-  const playerPct = Math.round((typingState.cursor / Math.max(1, totalLetters)) * 100);
-  const rivalPct = Math.round((rivalCursor / Math.max(1, totalLetters)) * 100);
   const accuracy = computeAccuracy(typingState.cursor, typingState.mistakes);
   const targetLetter = typingState.sequence[typingState.cursor] ?? '✓';
   const nextLetter = typingState.sequence[typingState.cursor + 1] ?? null;
-  const rivalLetter =
-    rivalCursor >= totalLetters ? '✓' : (typingState.sequence[rivalCursor] ?? 'A');
 
   const isLast5Sec =
     typingState.phase === 'racing' && limitMs !== null && limitMs - elapsedMs <= 5000;
@@ -2969,9 +3150,13 @@ function ArenaRoundRunner({
   const oppReady =
     session.kind === 'live-match' && liveMatch && oppPlayer
       ? Boolean(liveMatch.readyBy?.[oppPlayer.userId])
-      : session.kind === 'cup-match' || session.kind === 'bot-dojo'
-        ? true
-        : false;
+      : session.kind === 'cup-match' && activeCup && oppPlayer
+        ? Boolean(activeCup.readyBy?.[oppPlayer.userId])
+        : session.kind === 'bot-dojo'
+          ? activeDojo
+            ? Boolean(activeDojo.readyBy?.[session.bot.id])
+            : Boolean(dojoLocalBreakState?.readyBy?.[session.bot.id])
+          : false;
   const keyboardModeBadge = useMemo<string | null>(() => {
     if (session.kind === 'solo') {
       return session.race.mode === 'sprint' ? 'SPRINT' : 'SOLO';
@@ -3014,7 +3199,7 @@ function ArenaRoundRunner({
         breakLeftSec: readyLeftSec,
         selfReady: Boolean(liveMatch.readyBy?.[viewerUserId]),
         oppReady: oppPlayer ? Boolean(liveMatch.readyBy?.[oppPlayer.userId]) : false,
-        oppIsInstantBot: Boolean(oppPlayer?.isBot),
+        oppIsInstantBot: false,
         pending: readyActionPending,
         nextRoundLabel: liveMatch.duelKind === 'bo7-mixed' ? liveMatch.sequenceMode : undefined,
       };
@@ -3040,8 +3225,8 @@ function ArenaRoundRunner({
         replayed: false,
         breakLeftSec: readyLeftSec,
         selfReady: Boolean(activeCup.readyBy?.[viewerUserId]),
-        oppReady: true,
-        oppIsInstantBot: true,
+        oppReady,
+        oppIsInstantBot: false,
         pending: readyActionPending,
         nextRoundLabel: activeCup.match.roundLabel,
       };
@@ -3065,12 +3250,75 @@ function ArenaRoundRunner({
         selfReady: activeDojo
           ? Boolean(activeDojo.readyBy?.[viewerUserId])
           : Boolean(dojoLocalBreakState?.readyBy?.[viewerUserId]),
-        oppReady: true,
-        oppIsInstantBot: true,
+        oppReady,
+        oppIsInstantBot: false,
         pending: readyActionPending,
       };
     }
   }
+
+  // Final round cursors shown during inter-round break so both lanes display completed counts (e.g. 26/26)
+  const oppPlayerUserId = oppPlayer?.userId ?? null;
+  const completedRoundCursors = useMemo(() => {
+    if (!isRoundBreak) return null;
+    if (session.kind === 'live-match' && liveMatch) {
+      const last = liveMatch.roundHistory[liveMatch.roundHistory.length - 1];
+      if (!last) return null;
+      return {
+        selfCursor: last.players[viewerUserId]?.cursor ?? last.letterCount,
+        oppCursor: oppPlayerUserId ? (last.players[oppPlayerUserId]?.cursor ?? last.letterCount) : 0,
+        total: last.letterCount,
+      };
+    }
+    if (session.kind === 'cup-match' && activeCup) {
+      const last = activeCup.roundResults?.[activeCup.roundResults.length - 1];
+      if (!last) return null;
+      const prevLen =
+        activeCup.roundsData.find((r) => r.roundNumber === last.roundNumber)?.sequence.length ??
+        typingState.sequence.length;
+      return {
+        selfCursor: last.playerCursor ?? (last.playerTimeMs !== null ? prevLen : 0),
+        oppCursor: last.oppCursor ?? prevLen,
+        total: prevLen,
+      };
+    }
+    if (session.kind === 'bot-dojo') {
+      const results = activeDojo ? activeDojo.roundResults : dojoLocalResults;
+      const last = results[results.length - 1];
+      if (!last) return null;
+      const len = typingState.sequence.length;
+      return {
+        selfCursor: last.playerCursor ?? (last.playerTimeMs !== null ? len : 0),
+        oppCursor: last.botCursor ?? len,
+        total: len,
+      };
+    }
+    return null;
+  }, [
+    activeCup,
+    activeDojo,
+    dojoLocalResults,
+    isRoundBreak,
+    liveMatch,
+    oppPlayerUserId,
+    session.kind,
+    typingState.sequence.length,
+    viewerUserId,
+  ]);
+
+  const displaySelfCursor = completedRoundCursors?.selfCursor ?? typingState.cursor;
+  const displayRivalCursor = completedRoundCursors?.oppCursor ?? rivalCursor;
+  const displayTotalLetters = completedRoundCursors?.total ?? totalLetters;
+  const displayPlayerPct = Math.round(
+    (displaySelfCursor / Math.max(1, displayTotalLetters)) * 100
+  );
+  const displayRivalPct = Math.round(
+    (displayRivalCursor / Math.max(1, displayTotalLetters)) * 100
+  );
+  const displayRivalLetter =
+    displayRivalCursor >= displayTotalLetters
+      ? '✓'
+      : (typingState.sequence[displayRivalCursor] ?? 'A');
 
   // v0.0.31 Part 5: Show full-screen ~2.5s Round Result overlay BEFORE RoundBreakPanel
   // on non-final rounds in multi-round matches (never on 1-round Bo1 days or match-deciding round).
@@ -3230,7 +3478,12 @@ function ArenaRoundRunner({
         </div>
       </header>
 
-      <div className="mx-auto w-full max-w-4xl space-y-1.5 sm:space-y-2">
+      <div
+        className="mx-auto w-full max-w-4xl space-y-1.5 sm:space-y-2"
+        data-testid="arena-stage"
+        data-phase={typingState.phase}
+        data-cursor={typingState.cursor}
+      >
         {/* Timer + live stats */}
         <div className="flex items-center justify-between gap-3 px-1">
           <div className="flex items-baseline gap-2">
@@ -3243,19 +3496,24 @@ function ArenaRoundRunner({
                     : 'text-ink'
               }`}
             >
-              {typingState.phase === 'ready'
-                ? countdownSprint
-                  ? '10.0s'
-                  : '0.000s'
-                : typingState.phase === 'countdown'
-                  ? fakeGoLabel
+              {isRoundBreak && roundBreakData && roundBreakData.selfTimeMs !== null
+                ? formatMs(roundBreakData.selfTimeMs)
+                : typingState.phase === 'ready'
+                  ? countdownSprint
+                    ? '10.0s'
+                    : '0.000s'
+                  : typingState.phase === 'countdown'
                     ? fakeGoLabel
-                    : countdownNum > 0
-                      ? `${countdownNum}...`
-                      : 'GO!'
-                  : countdownSprint && limitMs !== null
-                    ? `${Math.max(0, (limitMs - elapsedMs) / 1000).toFixed(1)}s`
-                    : formatMs(elapsedMs + (typoTaxMs > 0 ? typingState.mistakes * typoTaxMs : 0))}
+                      ? fakeGoLabel
+                      : countdownNum > 0
+                        ? `${countdownNum}...`
+                        : 'GO!'
+                    : countdownSprint && limitMs !== null
+                      ? `${Math.max(0, (limitMs - elapsedMs) / 1000).toFixed(1)}s`
+                      : formatMs(
+                          submittedTimeMs ??
+                            elapsedMs + (typoTaxMs > 0 ? typingState.mistakes * typoTaxMs : 0)
+                        )}
             </span>
             {typoTaxMs > 0 && typingState.mistakes > 0 && (
               <span className="rounded-full bg-rose-500/20 px-2 py-0.5 font-mono text-xs font-extrabold text-danger">
@@ -3317,12 +3575,12 @@ function ArenaRoundRunner({
             <div className="h-2 flex-1 overflow-hidden rounded-full bg-black/8 dark:bg-white/10">
               <div
                 className="h-full rounded-full bg-accent transition-all duration-75"
-                style={{ width: `${playerPct}%` }}
+                style={{ width: `${displayPlayerPct}%` }}
               />
             </div>
             <span className="font-mono text-xs font-bold text-ink">
               {oppPlayer && session.kind !== 'twist' ? `${selfScore} · ` : ''}
-              {typingState.cursor}/{totalLetters}
+              {displaySelfCursor}/{displayTotalLetters}
             </span>
           </div>
 
@@ -3342,15 +3600,15 @@ function ArenaRoundRunner({
               <div className="h-2 flex-1 overflow-hidden rounded-full bg-black/8 dark:bg-white/10">
                 <div
                   className="h-full rounded-full bg-[#FF4D6D] transition-all duration-75"
-                  style={{ width: `${rivalPct}%` }}
+                  style={{ width: `${displayRivalPct}%` }}
                 />
               </div>
               <span className="whitespace-nowrap rounded-md bg-rose-500/12 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-danger">
-                on {rivalLetter}
+                on {displayRivalLetter}
               </span>
-              <span className="font-mono text-xs font-bold text-ink-2">
+              <span className="font-mono text-xs font-bold text-ink-2" data-testid="opp-lane-progress">
                 {session.kind !== 'twist' ? `${oppScore} · ` : ''}
-                {rivalCursor}/{totalLetters}
+                {displayRivalCursor}/{displayTotalLetters}
               </span>
             </div>
           )}
@@ -3523,9 +3781,9 @@ function ArenaRoundRunner({
                 {session.twistSession.twist.clickOnly && (
                   <div
                     className="rounded-xl bg-amber-500/15 px-3 py-1 text-xs font-extrabold text-amber-700 dark:text-amber-300"
-                    data-testid="twist-click-only-note"
+                    data-testid="click-only-rule-notice"
                   >
-                    Mouse only today, your keyboard won't work.
+                    Mouse only. Your real keyboard won&apos;t work in this one.
                   </div>
                 )}
               </div>
@@ -3582,6 +3840,14 @@ function ArenaRoundRunner({
                 <div className="text-xs font-semibold text-ink">
                   {session.customSession.ruleDescription}
                 </div>
+                {isClickOnlyMode && (
+                  <div
+                    className="rounded-xl bg-amber-500/15 px-3 py-1 text-xs font-extrabold text-amber-700 dark:text-amber-300"
+                    data-testid="click-only-rule-notice"
+                  >
+                    Mouse only. Your real keyboard won&apos;t work in this one.
+                  </div>
+                )}
                 {!session.customSession.isHostSetup && session.customSession.taunts?.introId && (
                   <div className="flex flex-wrap items-center justify-center gap-2 pt-0.5">
                     <button
@@ -3672,9 +3938,16 @@ function ArenaRoundRunner({
                 )}
               </div>
             )}
+            {isClickOnlyMode && session.kind === 'solo' && (
+              <div
+                className="rounded-xl bg-amber-500/15 px-3 py-1 text-xs font-extrabold text-amber-700 dark:text-amber-300"
+                data-testid="click-only-rule-notice"
+              >
+                Mouse only. Your real keyboard won&apos;t work in this one.
+              </div>
+            )}
             <div className="font-mono text-xs font-bold uppercase tracking-wider text-ink-3">
-              {(session.kind === 'twist' && session.twistSession.twist.clickOnly) ||
-              (session.kind === 'custom-challenge' && session.customSession.clickOnly)
+              {isClickOnlyMode
                 ? 'Tap START or press Space / Enter · Click keys below once GO! appears'
                 : 'Ready when you are · Press Space / Enter or tap START'}
             </div>
@@ -3721,7 +3994,7 @@ function ArenaRoundRunner({
                 className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-amber-700 dark:text-amber-300"
                 data-testid="twist-racing-click-only"
               >
-                Mouse only today, your keyboard won't work.
+                Mouse only. Your real keyboard won&apos;t work in this one.
               </span>
             )}
             {session.twistSession.twist.blackoutAfterMs !== null && (
@@ -3802,6 +4075,14 @@ function ArenaRoundRunner({
             ) : (
               <div className="font-mono text-xs font-bold text-win">
                 You are ready! Waiting for opponent...
+              </div>
+            )}
+            {isClickOnlyMode && (
+              <div
+                className="rounded-xl bg-amber-500/15 px-3 py-1 text-xs font-extrabold text-amber-700 dark:text-amber-300"
+                data-testid="click-only-rule-notice"
+              >
+                Mouse only. Your real keyboard won&apos;t work in this one.
               </div>
             )}
             {(activeRuleId || voicePlaying) && (
@@ -3907,7 +4188,7 @@ function ArenaRoundRunner({
                 </span>
               ) : oppPlayer ? (
                 <span className="text-ink-3 sm:hidden">
-                  Opponent on <strong className="text-danger">{rivalLetter}</strong>
+                  Opponent on <strong className="text-danger">{displayRivalLetter}</strong>
                 </span>
               ) : null}
             </div>
@@ -3984,9 +4265,18 @@ function ArenaRoundRunner({
           </div>
         )}
 
+        {clickOnlyBlockedBanner && (
+          <div
+            className="rounded-xl border border-amber-400/50 bg-amber-500/15 px-3 py-2 text-center font-mono text-xs font-extrabold text-amber-700 dark:text-amber-300"
+            data-testid="click-only-blocked-banner"
+          >
+            {clickOnlyBlockedBanner}
+          </div>
+        )}
+
         {showFirstRaceHint && typingState.cursor < 4 && typingState.phase !== 'ready' && (
           <div className="rounded-xl border border-accent/25 bg-accent/10 px-3 py-1.5 text-center text-xs font-semibold text-accent">
-            {twistDesktopKeyboardDisabled
+            {isClickOnlyMode
               ? 'Click or tap each letter key below once GO! appears.'
               : 'Tap each letter key below or use your keyboard as soon as GO! appears.'}
           </div>
@@ -4080,6 +4370,7 @@ function ArenaRoundRunner({
             phase={typingState.phase}
             stunRemainingRatio={stunRatio}
             mirrored={twistMirrored}
+            clickOnly={isClickOnlyMode}
             blackout={twistBlackoutActive}
             hideActiveHighlight={memoryHidden}
             showKeyGuide={showKeyGuide && !memoryHidden}
@@ -4092,7 +4383,7 @@ function ArenaRoundRunner({
                 : trollKeySwappedRows
             }
             modeBadge={keyboardModeBadge}
-            onLetterPress={(l) => handleLetterInput(l)}
+            onLetterPress={(l) => handleLetterInput(l, undefined, { source: 'pointer' })}
           />
         </div>
 
@@ -4167,7 +4458,9 @@ export function ArenaView(props: ArenaViewProps) {
       splitMs: number,
       accPct: number,
       botMs: number,
-      completed: boolean
+      completed: boolean,
+      playerCursor: number,
+      botCursor: number
     ) => {
       if (session.kind !== 'bot-dojo') return;
       const nextPS = guestDojoPlayerScore + (wonRound ? 1 : 0);
@@ -4182,6 +4475,8 @@ export function ArenaView(props: ArenaViewProps) {
           botTimeMs: botMs,
           won: wonRound,
           playerAccuracyPct: accPct,
+          playerCursor,
+          botCursor,
         },
       ];
       const winsNeeded = Math.ceil(session.seriesFormat / 2);

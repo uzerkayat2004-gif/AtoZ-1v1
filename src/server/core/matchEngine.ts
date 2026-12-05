@@ -33,6 +33,7 @@ import type {
   MatchEmote,
   MatchRoundSummary,
   MatchState,
+  RaceInputMode,
   RoundSubmission,
 } from '../../shared/types';
 import {
@@ -179,11 +180,13 @@ export function advanceClockOnMatch(
       status: match.status,
       playerIds: match.playerIds,
       readyBy: match.readyBy,
+      ...(match.botReadyAt ? { botReadyAtByUser: match.botReadyAt } : {}),
       readyDeadlineAt: match.readyDeadlineAt,
       roundStartAt: match.roundStartAt,
     },
     nowMs,
   });
+  match.readyBy = phaseRes.readyBy;
 
   if (phaseRes.status === 'cancelled') {
     match.status = 'cancelled';
@@ -360,6 +363,7 @@ export function advanceClockOnMatch(
 
     match.status = breakState.status;
     match.readyBy = breakState.readyBy;
+    match.botReadyAt = breakState.botReadyAtByUser;
     match.readyDeadlineAt = breakState.readyDeadlineAt;
     match.currentRound = nextRound;
     match.roundSeed = nextRoundSeed;
@@ -972,6 +976,7 @@ export async function submitMatchRoundFinish(params: {
   falseStarted: boolean;
   timedOut: boolean;
   practiceGuideUsed?: boolean | undefined;
+  inputMode?: RaceInputMode | undefined;
 }): Promise<{ ok: true; match: MatchState } | { ok: false; error: string }> {
   if (params.practiceGuideUsed) {
     return { ok: false, error: 'Keyboard guide is disabled in 1v1 matches.' };
@@ -1006,6 +1011,7 @@ export async function submitMatchRoundFinish(params: {
     params.timedOut ||
     Boolean(peek.suddenDeath) ||
     nowMs >= peek.roundStartAt + peek.roundLimitMs;
+  const isClickOnly = Boolean(peek.clickOnly || peek.mirrored || peek.duelKind === 'mirror-duel');
   const validation = validateKeyLog({
     keyLog: params.keyLog,
     expectedLength: peek.letterCount,
@@ -1013,6 +1019,8 @@ export async function submitMatchRoundFinish(params: {
     serverNowMs: nowMs,
     falseStarted: params.falseStarted,
     allowIncomplete,
+    clickOnly: isClickOnly,
+    inputMode: params.inputMode,
     maxWallClockLagMs: 12_000,
     maxKeyTimestampMs: peek.roundLimitMs + 2_000,
   });
@@ -1197,6 +1205,7 @@ export async function markMatchPlayerReady(
         status: current.status,
         playerIds: current.playerIds,
         readyBy: current.readyBy,
+        ...(current.botReadyAt ? { botReadyAtByUser: current.botReadyAt } : {}),
         readyDeadlineAt: current.readyDeadlineAt,
         roundStartAt: current.roundStartAt,
       },

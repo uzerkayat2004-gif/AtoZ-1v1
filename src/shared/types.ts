@@ -107,6 +107,8 @@ export type GameSettings = {
  */
 export type KeyLogEntry = readonly [number, number, boolean];
 
+export type RaceInputMode = 'keyboard' | 'pointer' | 'mixed';
+
 export type SoloChallengeSpec = {
   index: number;
   ruleId: string;
@@ -126,6 +128,8 @@ export type SoloChallengeSpec = {
   typoTaxMs?: number | undefined;
   memoryFlashMs?: number | undefined;
   countdownSprint?: boolean | undefined;
+  clickOnly?: boolean | undefined;
+  mirrored?: boolean | undefined;
 };
 
 export type DuelChallengeSpec = {
@@ -143,6 +147,7 @@ export type DuelChallengeSpec = {
   letterCount: number;
   roundLimitMs: number;
   streakTarget?: number | undefined;
+  clickOnly?: boolean | undefined;
   mirrored?: boolean | undefined;
   suddenDeath?: boolean | undefined;
   handicapEnabled?: boolean | undefined;
@@ -505,6 +510,8 @@ export type CupRoundResultSummary = {
   ghostTimeMs: number;
   won: boolean;
   playerAccuracyPct: number;
+  playerCursor?: number | undefined;
+  oppCursor?: number | undefined;
 };
 
 export type CupStartMatchResponse = {
@@ -527,6 +534,7 @@ export type CupStartMatchResponse = {
   breakDeadlineAt?: number | undefined;
   roundStartAt?: number | undefined;
   readyBy?: Record<string, boolean> | undefined;
+  botReadyAt?: number | undefined;
   roundResults?: CupRoundResultSummary[] | undefined;
   completedRounds?: Array<{
     roundNumber: number;
@@ -542,6 +550,8 @@ export type BotDojoRoundResult = {
   botTimeMs: number;
   won: boolean;
   playerAccuracyPct: number;
+  playerCursor?: number | undefined;
+  botCursor?: number | undefined;
 };
 
 export type BotDojoSession = {
@@ -558,6 +568,7 @@ export type BotDojoSession = {
   breakDeadlineAt: number;
   roundStartAt: number;
   readyBy: Record<string, boolean>;
+  botReadyAt?: number | undefined;
   roundResults: BotDojoRoundResult[];
   botSchedule: BotRoundSchedule;
 };
@@ -657,6 +668,7 @@ export type TwistFinishRequest = {
   timedOut?: boolean | undefined;
   deadAtLetter?: string | null | undefined;
   practiceGuideUsed?: boolean | undefined;
+  inputMode?: RaceInputMode | undefined;
 };
 
 export type TwistFinishResponse = {
@@ -1081,6 +1093,8 @@ export type RaceStartResponse = {
   typoTaxMs?: number | undefined;
   memoryFlashMs?: number | undefined;
   countdownSprint?: boolean | undefined;
+  clickOnly?: boolean | undefined;
+  mirrored?: boolean | undefined;
   postNumber: number;
   ghosts: GhostRun[];
   pbOffsetsMs: number[] | null;
@@ -1094,6 +1108,7 @@ export type SoloFinishRequest = {
   falseStarted: boolean;
   timedOut?: boolean | undefined;
   practiceGuideUsed?: boolean | undefined;
+  inputMode?: RaceInputMode | undefined;
 };
 
 export type SoloFinishResponse = {
@@ -1206,6 +1221,7 @@ export type MatchState = {
   runs: number;
   letterCount: number;
   roundLimitMs: number;
+  clickOnly?: boolean | undefined;
   mirrored?: boolean | undefined;
   suddenDeath?: boolean | undefined;
   handicapEnabled?: boolean | undefined;
@@ -1219,6 +1235,7 @@ export type MatchState = {
   players: [QueueParticipant, QueueParticipant];
   playerIds: [string, string];
   readyBy: Record<string, boolean>;
+  botReadyAt?: Record<string, number> | undefined;
   readyDeadlineAt: number;
   scores: Record<string, number>;
   currentRound: number;

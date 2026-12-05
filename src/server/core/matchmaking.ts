@@ -86,6 +86,7 @@ export function buildInitialMatchState(params: {
   let ruleId = 'duel:ranked';
   let explainerClipId = getRuleById('duel:ranked')?.explainerClipId ?? 'explain_duel_ranked';
   let mirrored: boolean | undefined;
+  let clickOnly: boolean | undefined;
   let suddenDeath: boolean | undefined;
   let handicapEnabled: boolean | undefined;
   let tugOfWar: boolean | undefined;
@@ -102,6 +103,7 @@ export function buildInitialMatchState(params: {
     runs = dailyDuel.runs;
     roundLimitMs = dailyDuel.roundLimitMs;
     mirrored = dailyDuel.mirrored;
+    clickOnly = Boolean(dailyDuel.clickOnly || dailyDuel.mirrored);
     suddenDeath = dailyDuel.suddenDeath;
     handicapEnabled = dailyDuel.handicapEnabled;
     tugOfWar = dailyDuel.tugOfWar;
@@ -170,6 +172,7 @@ export function buildInitialMatchState(params: {
     runs,
     letterCount,
     roundLimitMs,
+    ...(clickOnly ? { clickOnly: true } : {}),
     ...(mirrored ? { mirrored: true } : {}),
     ...(suddenDeath ? { suddenDeath: true } : {}),
     ...(handicapEnabled ? { handicapEnabled: true } : {}),

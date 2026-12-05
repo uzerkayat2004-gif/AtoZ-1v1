@@ -35,6 +35,7 @@ import type {
   FriendTauntConfig,
   KeyLogEntry,
   PlayerProfile,
+  RaceInputMode,
   SequenceMode,
   TrollFinishRequest,
   TrollFinishResponse,
@@ -883,6 +884,7 @@ v14Routes.post('/custom/finish', async (c) => {
     falseStarted?: boolean;
     timedOut?: boolean;
     practiceGuideUsed?: boolean;
+    inputMode?: RaceInputMode;
   }>();
 
   if (body.practiceGuideUsed) {
@@ -931,6 +933,8 @@ v14Routes.post('/custom/finish', async (c) => {
     serverNowMs: nowMs,
     falseStarted: Boolean(body.falseStarted),
     allowIncomplete,
+    clickOnly: Boolean(rule.clickOnly || rule.mirrored || challenge.clickOnly || challenge.mirrored),
+    inputMode: body.inputMode,
     maxKeyTimestampMs: token.limitMs + 2_000,
   });
   if (!validation.valid) {

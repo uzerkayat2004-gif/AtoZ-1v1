@@ -27,6 +27,7 @@ import type {
   PlayerProfile,
   QueueStatusResponse,
   QueueType,
+  RaceInputMode,
   RaceStartRequest,
   RaceStartResponse,
   RankedStanding,
@@ -283,6 +284,7 @@ export const apiClient = {
     keyLog: KeyLogEntry[];
     falseStarted: boolean;
     timedOut: boolean;
+    inputMode?: RaceInputMode | undefined;
   }): Promise<{ match: MatchState; serverNow: number }> {
     return fetchJson<{ match: MatchState; serverNow: number }>(
       '/api/match/finish',
@@ -738,6 +740,7 @@ export const apiClient = {
     mistakes: number;
     falseStarted: boolean;
     timedOut?: boolean | undefined;
+    inputMode?: RaceInputMode | undefined;
   }): Promise<{
     accepted: boolean;
     isHostSetup: boolean;

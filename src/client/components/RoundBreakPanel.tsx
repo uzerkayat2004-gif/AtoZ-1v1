@@ -45,7 +45,6 @@ export function RoundBreakPanel({
   breakLeftSec,
   selfReady,
   oppReady,
-  oppIsInstantBot,
   pending,
   nextRoundLabel,
   onReady,
@@ -125,12 +124,9 @@ export function RoundBreakPanel({
               className={`shrink-0 font-mono text-[10px] font-extrabold ${
                 oppReady ? 'text-win' : 'text-ink-3'
               }`}
+              data-testid="round-break-opp-status"
             >
-              {oppReady
-                ? oppIsInstantBot
-                  ? 'Auto-ready ✔'
-                  : 'Ready ✔'
-                : 'Waiting...'}
+              {oppReady ? 'Ready ✔' : 'Waiting...'}
             </span>
           </div>
           <div className="mt-0.5 font-mono text-sm font-extrabold text-ink">
@@ -155,7 +151,7 @@ export function RoundBreakPanel({
           <div className="text-[11px] font-semibold text-ink-3">
             Round {nextRound}
             {nextRoundLabel ? ` (${nextRoundLabel})` : ''} starts on 5s countdown once{' '}
-            {oppIsInstantBot ? 'you tap Ready' : 'both are ready'}, or in {breakLeftSec}s
+            both are ready, or in {breakLeftSec}s
           </div>
         </div>
       ) : (

@@ -1,5 +1,15 @@
 import { LIVE_MATCH_CONFIG } from './config';
 
+export const BOT_READY_DELAY_MIN_MS = 900;
+export const BOT_READY_DELAY_MAX_MS = 2200;
+
+export function pickBotReadyDelayMs(): number {
+  return (
+    BOT_READY_DELAY_MIN_MS +
+    Math.floor(Math.random() * (BOT_READY_DELAY_MAX_MS - BOT_READY_DELAY_MIN_MS + 1))
+  );
+}
+
 export type ReadyMatchPhase =
   | 'ready-check'
   | 'countdown'
@@ -12,10 +22,27 @@ export type ReadyCountdownState = {
   status: ReadyMatchPhase;
   playerIds: readonly [string, string];
   readyBy: Record<string, boolean>;
+  botReadyAtByUser?: Record<string, number> | undefined;
   readyDeadlineAt: number;
   roundStartAt: number;
   cancelReason?: string | undefined;
 };
+
+function applyElapsedBotReady(
+  readyBy: Record<string, boolean>,
+  botReadyAtByUser: Record<string, number> | undefined,
+  nowMs: number
+): Record<string, boolean> {
+  if (!botReadyAtByUser) return readyBy;
+  let next: Record<string, boolean> | null = null;
+  for (const [uid, readyAt] of Object.entries(botReadyAtByUser)) {
+    if (!readyBy[uid] && readyAt > 0 && nowMs >= readyAt) {
+      if (!next) next = { ...readyBy };
+      next[uid] = true;
+    }
+  }
+  return next ?? readyBy;
+}
 
 export function createInitialReadyState(params: {
   playerIds: readonly [string, string];
@@ -40,26 +67,34 @@ export function createInitialReadyState(params: {
 }
 
 /**
- * Starts a 30-second inter-round break between rounds of multi-round matches.
- * Bots / async ghosts are marked ready right away; human players tap Ready or auto-start at 30s.
+ * Starts an inter-round break between rounds of multi-round matches.
+ * Both players (including bots / async opponents) start UNREADY; bots confirm Ready after
+ * a short realistic delay (900-2200ms) or the round auto-starts once the break timer hits 0.
  */
 export function createInterRoundBreakState(params: {
   playerIds: readonly [string, string];
   botUserIds?: readonly string[] | undefined;
   nowMs: number;
   breakDurationMs?: number | undefined;
+  botReadyDelayMs?: number | undefined;
 }): ReadyCountdownState {
   const breakMs = params.breakDurationMs ?? LIVE_MATCH_CONFIG.interRoundBreakMs;
   const botSet = new Set(params.botUserIds ?? []);
   const readyBy: Record<string, boolean> = {};
+  const botReadyAtByUser: Record<string, number> = {};
   for (const uid of params.playerIds) {
-    readyBy[uid] = botSet.has(uid);
+    readyBy[uid] = false;
+    if (botSet.has(uid)) {
+      const delay = params.botReadyDelayMs ?? pickBotReadyDelayMs();
+      botReadyAtByUser[uid] = params.nowMs + Math.max(0, delay);
+    }
   }
 
   return {
     status: 'round-over',
     playerIds: params.playerIds,
     readyBy,
+    ...(Object.keys(botReadyAtByUser).length > 0 ? { botReadyAtByUser } : {}),
     readyDeadlineAt: params.nowMs + breakMs,
     roundStartAt: 0,
   };
@@ -91,6 +126,8 @@ export function markPlayerReadyInState(params: {
 
   const cdMs = params.countdownMs ?? LIVE_MATCH_CONFIG.readyCountdownMs;
 
+  const effectiveReadyBy = applyElapsedBotReady(state.readyBy, state.botReadyAtByUser, nowMs);
+
   if (nowMs >= state.readyDeadlineAt) {
     if (state.status === 'ready-check') {
       return {
@@ -99,16 +136,16 @@ export function markPlayerReadyInState(params: {
         cancelReason: 'ready-timeout',
       };
     }
-    // Inter-round break: 30s elapsed -> start the 5-second countdown automatically
+    // Inter-round break elapsed -> start the 5-second countdown automatically
     return {
       ...state,
       status: 'countdown',
-      readyBy: { ...state.readyBy, [userId]: true },
+      readyBy: { ...effectiveReadyBy, [userId]: true },
       roundStartAt: nowMs + cdMs,
     };
   }
 
-  const nextReadyBy = { ...state.readyBy, [userId]: true };
+  const nextReadyBy = { ...effectiveReadyBy, [userId]: true };
   if (areAllPlayersReady(state.playerIds, nextReadyBy)) {
     return {
       ...state,
@@ -165,14 +202,22 @@ export function advanceReadyAndCountdownState(params: {
       return state;
     }
 
+    const effectiveReadyBy = applyElapsedBotReady(state.readyBy, state.botReadyAtByUser, nowMs);
     if (
-      areAllPlayersReady(state.playerIds, state.readyBy) ||
+      areAllPlayersReady(state.playerIds, effectiveReadyBy) ||
       nowMs >= state.readyDeadlineAt
     ) {
       return {
         ...state,
+        readyBy: effectiveReadyBy,
         status: 'countdown',
         roundStartAt: nowMs + breakCountdownMs,
+      };
+    }
+    if (effectiveReadyBy !== state.readyBy) {
+      return {
+        ...state,
+        readyBy: effectiveReadyBy,
       };
     }
     return state;

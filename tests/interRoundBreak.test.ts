@@ -285,7 +285,7 @@ describe('AtoZ v0.0.28 Inter-round 30s break & Ready gate', () => {
   it('readyStateMachine: Ready skips 30s break to 5s countdown (instant vs bot, waits for both humans)', () => {
     const t0 = 1_000_000;
 
-    // Human vs Bot: bot auto-ready, single human Ready starts 5s countdown immediately
+    // Human vs Bot: both start unready; bot readies after short delay (~0.9-2.2s), human Ready at +4s starts 5s countdown
     const botBreak = createInterRoundBreakState({
       playerIds: ['human', 'bot'],
       botUserIds: ['bot'],
@@ -294,7 +294,7 @@ describe('AtoZ v0.0.28 Inter-round 30s break & Ready gate', () => {
     expect(botBreak.status).toBe('round-over');
     expect(botBreak.readyDeadlineAt).toBe(t0 + LIVE_MATCH_CONFIG.interRoundBreakMs);
     expect(botBreak.roundStartAt).toBe(0);
-    expect(botBreak.readyBy['bot']).toBe(true);
+    expect(botBreak.readyBy['bot']).toBe(false);
     expect(botBreak.readyBy['human']).toBe(false);
 
     const botAfterReady = markPlayerReadyInState({
@@ -525,7 +525,7 @@ describe('AtoZ v0.0.28 Inter-round 30s break & Ready gate', () => {
     expect(afterR1A.ok).toBe(true);
     if (!afterR1A.ok) return;
     expect(afterR1A.match.status).toBe('round-over');
-    expect(afterR1A.match.readyBy['bot_smart_1']).toBe(true);
+    expect(afterR1A.match.readyBy['bot_smart_1']).toBe(false);
     expect(afterR1A.match.readyBy['t2_p1']).toBe(false);
 
     const readyAt = mA.roundStartAt + 9000;
@@ -943,7 +943,7 @@ describe('AtoZ v0.0.28 Inter-round 30s break & Ready gate', () => {
     expect(afterR1.session.status).toBe('round-break');
     expect(afterR1.session.currentRound).toBe(2);
     expect(afterR1.session.breakDeadlineAt).toBe(r1DoneAt + 30_000);
-    expect(afterR1.session.readyBy[s0.bot.id]).toBe(true);
+    expect(afterR1.session.readyBy[s0.bot.id]).toBe(false);
     expect(afterR1.session.readyBy['t2_p1']).toBe(false);
 
     // Reload recovery restores right into break!

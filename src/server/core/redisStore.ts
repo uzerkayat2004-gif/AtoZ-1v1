@@ -1811,6 +1811,8 @@ export type StoredRaceToken = {
   typoTaxMs?: number | undefined;
   memoryFlashMs?: number | undefined;
   countdownSprint?: boolean | undefined;
+  clickOnly?: boolean | undefined;
+  mirrored?: boolean | undefined;
   dayKey: string;
   sequence: string[];
   serverStartAt: number | null;
@@ -1833,6 +1835,8 @@ export async function issueRaceToken(params: {
   typoTaxMs?: number | undefined;
   memoryFlashMs?: number | undefined;
   countdownSprint?: boolean | undefined;
+  clickOnly?: boolean | undefined;
+  mirrored?: boolean | undefined;
   dayKey: string;
   sequence: string[];
   limitMs: number | null;
@@ -1865,6 +1869,8 @@ export async function issueRaceToken(params: {
     ...(typeof params.typoTaxMs === 'number' ? { typoTaxMs: params.typoTaxMs } : {}),
     ...(typeof params.memoryFlashMs === 'number' ? { memoryFlashMs: params.memoryFlashMs } : {}),
     ...(params.countdownSprint ? { countdownSprint: true } : {}),
+    ...(params.clickOnly ? { clickOnly: true } : {}),
+    ...(params.mirrored ? { mirrored: true } : {}),
     dayKey: params.dayKey,
     sequence: params.sequence,
     serverStartAt: null,

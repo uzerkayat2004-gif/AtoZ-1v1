@@ -43,6 +43,7 @@ import type {
   KeyLogEntry,
   MatchEmote,
   QueueType,
+  RaceInputMode,
   RaceStartRequest,
   RankingScope,
   ShareRequest,
@@ -508,6 +509,8 @@ api.post('/race/start', async (c) => {
   let typoTaxMs: number | undefined;
   let memoryFlashMs: number | undefined;
   let countdownSprint = false;
+  let clickOnly = false;
+  let mirrored = false;
 
   if (mode === 'solo-daily') {
     const soloDone = await redis.get(REDIS_KEYS.soloDone(dayKey, player.userId));
@@ -525,6 +528,8 @@ api.post('/race/start', async (c) => {
     typoTaxMs = daily.solo.typoTaxMs;
     memoryFlashMs = daily.solo.memoryFlashMs;
     countdownSprint = Boolean(daily.solo.countdownSprint);
+    clickOnly = Boolean(daily.solo.clickOnly || daily.solo.mirrored);
+    mirrored = Boolean(daily.solo.mirrored);
   } else {
     sequence = generateSequence('classic', { runs: 1 });
   }
@@ -541,6 +546,8 @@ api.post('/race/start', async (c) => {
     typoTaxMs,
     memoryFlashMs,
     countdownSprint,
+    clickOnly,
+    mirrored,
     dayKey,
     sequence,
     limitMs,
@@ -579,6 +586,8 @@ api.post('/race/start', async (c) => {
       typoTaxMs: issued.token.typoTaxMs,
       memoryFlashMs: issued.token.memoryFlashMs,
       countdownSprint: issued.token.countdownSprint,
+      clickOnly: issued.token.clickOnly,
+      mirrored: issued.token.mirrored,
       dayKey: issued.token.dayKey,
       sequence: issued.token.sequence,
       serverStartAt: null,
@@ -644,6 +653,8 @@ api.post('/solo/finish', async (c) => {
     serverNowMs: nowMs,
     falseStarted: Boolean(body.falseStarted),
     allowIncomplete,
+    clickOnly: Boolean(token.clickOnly || token.mirrored),
+    inputMode: body.inputMode,
     mistakeStunMs: requiredMistakeStunMs,
     maxWallClockLagMs: 12_000,
     maxKeyTimestampMs: token.limitMs ? token.limitMs + 2_000 : undefined,
@@ -1256,6 +1267,7 @@ api.post('/match/finish', async (c) => {
     falseStarted?: boolean;
     timedOut?: boolean;
     practiceGuideUsed?: boolean;
+    inputMode?: RaceInputMode;
   }>();
 
   if (!body.matchId || typeof body.round !== 'number' || !Array.isArray(body.keyLog)) {
@@ -1270,6 +1282,7 @@ api.post('/match/finish', async (c) => {
     falseStarted: Boolean(body.falseStarted),
     timedOut: Boolean(body.timedOut),
     practiceGuideUsed: Boolean(body.practiceGuideUsed),
+    inputMode: body.inputMode,
   });
 
   if (!res.ok) {
@@ -2031,6 +2044,8 @@ api.post('/twist/finish', async (c) => {
     serverNowMs: nowMs,
     falseStarted: Boolean(body.falseStarted),
     allowIncomplete,
+    clickOnly: Boolean(twist.clickOnly || twist.mirrored),
+    inputMode: body.inputMode,
     maxKeyTimestampMs: token.limitMs + 2_000,
   });
 

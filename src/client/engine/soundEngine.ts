@@ -24,6 +24,7 @@ import type { AudioProfile, GameSettings, TierName } from '../../shared/types';
 import {
   getDailyAnnouncerForDay,
   resolveRoundResultVoiceCategory,
+  TO_RECORD_VOICE_CATEGORIES,
   type DailyAnnouncerId,
   type VoiceCategory,
   type VoiceCharacterId,
@@ -1976,6 +1977,9 @@ export class SoundEngine {
     }
   ): Promise<VoicePlayOutcome> {
     const mySeq = ++this.voicePlaySeq;
+    if (TO_RECORD_VOICE_CATEGORIES.has(category)) {
+      return { ok: false, category, file: 'none', error: 'to_record' };
+    }
     const isCountdownLine = category.startsWith('countdown_');
     const isLongExplainer =
       category === 'welcome_first_visit' || category.startsWith('explain_');

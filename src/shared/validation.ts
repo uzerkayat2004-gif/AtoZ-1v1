@@ -1,5 +1,5 @@
 import { ANTI_CHEAT_CONFIG, GAME_CONFIG } from './config';
-import type { KeyLogEntry } from './types';
+import type { KeyLogEntry, RaceInputMode } from './types';
 
 export type KeyLogValidationInput = {
   keyLog: readonly KeyLogEntry[];
@@ -8,6 +8,8 @@ export type KeyLogValidationInput = {
   serverNowMs: number;
   falseStarted: boolean;
   allowIncomplete?: boolean | undefined;
+  clickOnly?: boolean | undefined;
+  inputMode?: RaceInputMode | undefined;
   wallClockToleranceMs?: number | undefined;
   /** Optional upper wall-clock bound (ms over finalMs) to reject slow-motion / wait-and-forge attacks. */
   maxWallClockLagMs?: number | undefined;
@@ -34,6 +36,8 @@ export function describeValidationRejection(reason: string): string {
       return 'Run rejected: device timer drifted out of sync with the server. Please try again.';
     case 'incomplete-sequence':
       return 'Run was incomplete — finish every letter to post a score.';
+    case 'keyboard-not-allowed':
+      return 'Run rejected: physical keyboard is disabled in Mouse-Only mode. Click the keys on screen.';
     default:
       return `Run rejected (${reason}). Please try again.`;
   }
@@ -52,7 +56,8 @@ export type KeyLogValidationResult =
         | 'impossible-key-gap'
         | 'too-fast'
         | 'wall-clock-mismatch'
-        | 'incomplete-sequence';
+        | 'incomplete-sequence'
+        | 'keyboard-not-allowed';
     }
   | {
       valid: true;
@@ -87,6 +92,10 @@ export function validateKeyLog(input: KeyLogValidationInput): KeyLogValidationRe
   const maxLogEntries = Math.max(expectedLength * 10, 512);
   if (!Array.isArray(keyLog) || expectedLength <= 0 || keyLog.length > maxLogEntries) {
     return { valid: false, reason: 'invalid-log-shape' };
+  }
+
+  if (input.clickOnly && (input.inputMode === 'keyboard' || input.inputMode === 'mixed')) {
+    return { valid: false, reason: 'keyboard-not-allowed' };
   }
 
   let expectedCursor = 0;
