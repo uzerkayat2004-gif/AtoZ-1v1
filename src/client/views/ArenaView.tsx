@@ -6,6 +6,7 @@ import {
   Check,
   Flame,
   Home,
+  Loader2,
   Moon,
   Play,
   RotateCcw,
@@ -93,7 +94,12 @@ import { RoundBreakPanel, type RoundBreakUiProps } from '../components/RoundBrea
 import { RoundResultOverlay } from '../components/RoundResultOverlay';
 import { TopAudioControls } from '../components/TopAudioControls';
 import { apiClient, getServerNowMs } from '../engine/apiClient';
-import { soundEngine } from '../engine/soundEngine';
+import { soundEngine, type ExplainerPlaybackState } from '../engine/soundEngine';
+import {
+  isTabHidden,
+  startMatchFoundTitleFlash,
+  stopMatchFoundTitleFlash,
+} from '../utils/tabMatchAlert';
 import {
   beginRace,
   computeAccuracy,
@@ -817,9 +823,11 @@ function ArenaRoundRunner({
   }, [liveMatch, session]);
 
   const [voicePlaying, setVoicePlaying] = useState(() => soundEngine.isVoicePlaying());
+  const [hearRulesStatus, setHearRulesStatus] = useState<'idle' | ExplainerPlaybackState>('idle');
   const [ruleAutoPlay, setRuleAutoPlay] = useState<{
     ruleIds: string[];
     activeIndex: number;
+    phase: ExplainerPlaybackState;
     mutedFallbackSec: number | null;
   } | null>(null);
   const [roundOverlay, setRoundOverlay] = useState<{
@@ -869,7 +877,9 @@ function ArenaRoundRunner({
     setRuleAutoPlay(null);
     if (!shouldAutoStartCountdownAfterRule) return;
     if (session.kind === 'live-match') {
-      void triggerBreakOrReadyRef.current?.();
+      if (!isTabHidden()) {
+        void triggerBreakOrReadyRef.current?.();
+      }
     } else {
       void triggerStartGoRef.current?.();
     }
@@ -914,6 +924,7 @@ function ArenaRoundRunner({
       setRuleAutoPlay({
         ruleIds: activeRuleIds,
         activeIndex: 0,
+        phase: 'fallback',
         mutedFallbackSec: remaining,
       });
       if (ruleAutoPlayTimerRef.current !== null) {
@@ -935,7 +946,9 @@ function ArenaRoundRunner({
           }
           finishRuleAutoPlayAndStartCountdown();
         } else {
-          setRuleAutoPlay((prev) => (prev ? { ...prev, mutedFallbackSec: remaining } : prev));
+          setRuleAutoPlay((prev) =>
+            prev ? { ...prev, phase: 'fallback', mutedFallbackSec: remaining } : prev
+          );
         }
       }, 1000);
     };
@@ -949,21 +962,41 @@ function ArenaRoundRunner({
       return;
     }
 
+    // Show "Loading rules..." while fetching/decoding — NEVER play the speaking/hearing animation silently!
     queueMicrotask(() => {
       if (!ruleAutoPlayCancelledRef.current) {
         setRuleAutoPlay({
           ruleIds: activeRuleIds,
           activeIndex: 0,
+          phase: 'loading',
           mutedFallbackSec: null,
         });
       }
     });
     soundEngine.unlockFromGesture();
-    const startedAt = performance.now();
+    let startedFallback = false;
     void soundEngine
       .playRuleExplainerSequence(activeRuleIds, {
         skippable: true,
         suppressCaption: true,
+        loadTimeoutMs: 3000,
+        onPlaybackState: (pbState) => {
+          if (ruleAutoPlayCancelledRef.current) return;
+          if (pbState === 'playing') {
+            setRuleAutoPlay((prev) =>
+              prev ? { ...prev, phase: 'playing', mutedFallbackSec: null } : prev
+            );
+          } else if (pbState === 'loading') {
+            setRuleAutoPlay((prev) =>
+              prev && prev.phase !== 'playing'
+                ? { ...prev, phase: 'loading', mutedFallbackSec: null }
+                : prev
+            );
+          } else if (pbState === 'fallback' && !startedFallback) {
+            startedFallback = true;
+            startSilentFallbackTimer();
+          }
+        },
         onStep: (idx) => {
           if (!ruleAutoPlayCancelledRef.current) {
             setRuleAutoPlay((prev) => (prev ? { ...prev, activeIndex: idx } : prev));
@@ -971,11 +1004,11 @@ function ArenaRoundRunner({
         },
       })
       .then((outcomes) => {
-        if (ruleAutoPlayCancelledRef.current) return;
+        if (ruleAutoPlayCancelledRef.current || startedFallback) return;
         const anyPlayed = outcomes.some((o) => o.ok);
-        const elapsed = performance.now() - startedAt;
-        // If browser blocked audio or clip failed instantly, hold the rule card for 4s so player can read it
-        if (!anyPlayed && elapsed < 400) {
+        // If browser blocked audio or load exceeded timeout, show 4s readable fallback regardless of load latency
+        if (!anyPlayed) {
+          startedFallback = true;
           startSilentFallbackTimer();
           return;
         }
@@ -1033,11 +1066,27 @@ function ArenaRoundRunner({
   const handleHearRules = useCallback(() => {
     if (activeRuleIds.length === 0) return;
     soundEngine.unlockFromGesture();
-    void soundEngine.playRuleExplainerSequence(activeRuleIds, { skippable: true });
+    setHearRulesStatus('loading');
+    void soundEngine
+      .playRuleExplainerSequence(activeRuleIds, {
+        skippable: true,
+        loadTimeoutMs: 3000,
+        onPlaybackState: (state) => {
+          setHearRulesStatus(state);
+        },
+      })
+      .then((outcomes) => {
+        if (!outcomes.some((o) => o.ok)) {
+          setHearRulesStatus('fallback');
+        } else {
+          setHearRulesStatus('idle');
+        }
+      });
   }, [activeRuleIds]);
 
   const handleSkipVoice = useCallback(() => {
     soundEngine.stopActiveVoice();
+    setHearRulesStatus('idle');
   }, []);
 
   useEffect(() => {
@@ -1850,6 +1899,85 @@ function ArenaRoundRunner({
     viewerUserId,
   ]);
 
+  // Keep Ready Check away-presence, title flash, and Break/Ready countdown accurate across hidden tab switches
+  useEffect(() => {
+    if (session.kind !== 'live-match' || !liveMatch) {
+      stopMatchFoundTitleFlash();
+      return;
+    }
+    const matchId = liveMatch.matchId;
+    const status = liveMatch.status;
+    if (status === 'ready-check' && isTabHidden()) {
+      startMatchFoundTitleFlash();
+    } else if (status !== 'ready-check') {
+      stopMatchFoundTitleFlash();
+    }
+
+    const syncClockAndPresence = () => {
+      const hidden = isTabHidden();
+      if (!hidden) {
+        stopMatchFoundTitleFlash();
+      }
+      if (status === 'ready-check' || status === 'round-over') {
+        const deadline =
+          liveMatch.awayDeadlineAt && liveMatch.awayDeadlineAt > 0 && status === 'ready-check'
+            ? Math.min(liveMatch.readyDeadlineAt, liveMatch.awayDeadlineAt)
+            : liveMatch.readyDeadlineAt;
+        if (deadline > 0) {
+          setReadyLeftSec(Math.max(0, Math.ceil((deadline - getServerNowMs()) / 1000)));
+        }
+      }
+      if (status === 'ready-check') {
+        void apiClient
+          .setMatchPresence(matchId, hidden)
+          .then((res) => {
+            setLiveMatch(res.match);
+            if (
+              res.match.status === 'countdown' ||
+              (res.match.status === 'racing' && typingRef.current.phase === 'ready')
+            ) {
+              const cd = createTypingState(res.match.sequence, 'countdown');
+              typingRef.current = cd;
+              setTypingState(cd);
+            } else if (res.match.status === 'cancelled') {
+              handleTerminalLiveMatch(res.match, 'cancelled');
+            }
+          })
+          .catch(() => undefined);
+      }
+    };
+
+    const onVisibility = () => {
+      syncClockAndPresence();
+    };
+    const onFocus = () => {
+      if (!isTabHidden()) syncClockAndPresence();
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', onFocus);
+
+    const bgTimer =
+      status === 'ready-check' || status === 'round-over'
+        ? window.setInterval(() => {
+            const deadline =
+              liveMatch.awayDeadlineAt && liveMatch.awayDeadlineAt > 0 && status === 'ready-check'
+                ? Math.min(liveMatch.readyDeadlineAt, liveMatch.awayDeadlineAt)
+                : liveMatch.readyDeadlineAt;
+            if (deadline > 0) {
+              setReadyLeftSec(Math.max(0, Math.ceil((deadline - getServerNowMs()) / 1000)));
+            }
+          }, 500)
+        : null;
+
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', onFocus);
+      if (bgTimer !== null) window.clearInterval(bgTimer);
+      stopMatchFoundTitleFlash();
+    };
+  }, [handleTerminalLiveMatch, liveMatch, session.kind, setLiveMatch]);
+
   // Fast state poll during ready-check, post-round waiting, and round-over
   useEffect(() => {
     if (
@@ -2023,7 +2151,12 @@ function ArenaRoundRunner({
         session.kind === 'live-match' &&
         (liveMatch?.status === 'ready-check' || liveMatch?.status === 'round-over')
       ) {
-        const deadline = liveMatch.readyDeadlineAt;
+        const deadline =
+          liveMatch.status === 'ready-check' &&
+          liveMatch.awayDeadlineAt &&
+          liveMatch.awayDeadlineAt > 0
+            ? Math.min(liveMatch.readyDeadlineAt, liveMatch.awayDeadlineAt)
+            : liveMatch.readyDeadlineAt;
         const left = Math.max(0, Math.ceil((deadline - nowServer) / 1000));
         setReadyLeftSec((prev) => (prev === left ? prev : left));
         if (liveMatch.status === 'round-over' && deadline > 0 && nowServer >= deadline) {
@@ -3704,19 +3837,27 @@ function ArenaRoundRunner({
           >
             <div className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 rounded-full bg-accent/15 px-2.5 py-1 font-mono text-[10px] font-extrabold uppercase tracking-wider text-accent">
-                {ruleAutoPlay.mutedFallbackSec !== null ? (
+                {ruleAutoPlay.phase === 'loading' ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : ruleAutoPlay.phase === 'fallback' || ruleAutoPlay.mutedFallbackSec !== null ? (
                   <VolumeX className="h-3.5 w-3.5" />
                 ) : (
                   <Volume2 className="h-3.5 w-3.5 animate-pulse" />
                 )}
                 Today&apos;s Rule
               </span>
-              <span className="font-mono text-[11px] font-bold text-ink-3">
-                {ruleAutoPlay.mutedFallbackSec !== null
-                  ? `Starting in ${ruleAutoPlay.mutedFallbackSec}s`
-                  : ruleAutoPlay.ruleIds.length > 1
-                    ? `Rule ${ruleAutoPlay.activeIndex + 1} of ${ruleAutoPlay.ruleIds.length}`
-                    : 'Listening…'}
+              <span
+                className="font-mono text-[11px] font-bold text-ink-3"
+                data-testid="rule-autoplay-status"
+                data-phase={ruleAutoPlay.phase}
+              >
+                {ruleAutoPlay.phase === 'loading'
+                  ? 'Loading rules...'
+                  : ruleAutoPlay.mutedFallbackSec !== null
+                    ? `Captions · Starting in ${ruleAutoPlay.mutedFallbackSec}s`
+                    : ruleAutoPlay.ruleIds.length > 1
+                      ? `Rule ${ruleAutoPlay.activeIndex + 1} of ${ruleAutoPlay.ruleIds.length}`
+                      : 'Listening…'}
               </span>
             </div>
 
@@ -3968,8 +4109,18 @@ function ArenaRoundRunner({
                   className="btn btn-ghost btn-sm text-xs text-ink-2"
                   data-testid="hear-rules-btn"
                 >
-                  <Volume2 className="h-3.5 w-3.5 text-accent" />
-                  Hear rules
+                  {hearRulesStatus === 'loading' ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
+                  ) : hearRulesStatus === 'fallback' ? (
+                    <VolumeX className="h-3.5 w-3.5" />
+                  ) : (
+                    <Volume2 className={`h-3.5 w-3.5 text-accent ${hearRulesStatus === 'playing' ? 'animate-pulse' : ''}`} />
+                  )}
+                  {hearRulesStatus === 'loading'
+                    ? 'Loading rules...'
+                    : hearRulesStatus === 'fallback'
+                      ? 'Captions only'
+                      : 'Hear rules'}
                 </button>
               )}
               {voicePlaying && (
@@ -4054,11 +4205,13 @@ function ArenaRoundRunner({
                     oppReady ? 'text-win' : 'text-ink-3'
                   }`}
                 >
-                  {oppReady
-                    ? oppPlayer?.isBot
-                      ? `${oppPlayer.username} is ready ✔`
-                      : 'Ready ✔'
-                    : 'Waiting...'}
+                  {oppPlayer && liveMatch.awayBy?.[oppPlayer.userId]
+                    ? 'Away (tab hidden)...'
+                    : oppReady
+                      ? oppPlayer?.isBot
+                        ? `${oppPlayer.username} is ready ✔`
+                        : 'Ready ✔'
+                      : 'Waiting...'}
                 </span>
               </div>
             </div>

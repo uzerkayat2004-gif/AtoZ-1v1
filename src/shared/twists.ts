@@ -4,7 +4,7 @@ import { hash32, mulberry32, seededRange } from './rng';
 import {
   TWIST_RULES,
   getRuleById,
-  pickNoRepeatRuleForDayNumber,
+  pickDailyRulesForDayNumber,
   type RuleDefinition,
 } from './rules';
 import { ALPHABET, generateSequence } from './sequences';
@@ -51,8 +51,8 @@ export function getTwistSpecByRuleId(ruleId: string): TwistSpec {
  */
 export function getTwistForDay(dayKey: string): TwistSpec {
   const dayNumber = getDayNumber(dayKey);
-  const rule = pickNoRepeatRuleForDayNumber('twist', TWIST_RULES, dayNumber);
-  return ruleToTwistSpec(rule);
+  const { twist } = pickDailyRulesForDayNumber(dayNumber);
+  return ruleToTwistSpec(twist);
 }
 
 export function getTwistSequence(twistId: TwistId, dayKey?: string): string[] {

@@ -1235,6 +1235,9 @@ export type MatchState = {
   players: [QueueParticipant, QueueParticipant];
   playerIds: [string, string];
   readyBy: Record<string, boolean>;
+  awayBy?: Record<string, boolean> | undefined;
+  awayDeadlineAt?: number | undefined;
+  requeueUserIds?: string[] | undefined;
   botReadyAt?: Record<string, number> | undefined;
   readyDeadlineAt: number;
   scores: Record<string, number>;

@@ -50,6 +50,7 @@ type QueueMeta = QueueParticipant & {
   queue: QueueType;
   dayKey: string;
   joinedAt: number;
+  away?: boolean | undefined;
 };
 
 function getAllowedEloGap(waitedMs: number): number {
@@ -73,6 +74,7 @@ export function buildInitialMatchState(params: {
   sequenceModeOverride?: SequenceMode | undefined;
   seriesFormatOverride?: 3 | 5 | undefined;
   taunts?: FriendTauntConfig | undefined;
+  awayBy?: Record<string, boolean> | undefined;
   nowMs?: number | undefined;
 }): MatchState {
   const nowMs = params.nowMs ?? Date.now();
@@ -139,6 +141,7 @@ export function buildInitialMatchState(params: {
   const readyInit = createInitialReadyState({
     playerIds: [p0.userId, p1.userId],
     botUserIds: p1.isBot ? [p1.userId] : [],
+    awayBy: params.awayBy,
     nowMs,
     readyTimeoutMs:
       params.mode === 'friend'
@@ -185,6 +188,8 @@ export function buildInitialMatchState(params: {
     players: [p0, p1],
     playerIds: [p0.userId, p1.userId],
     readyBy: readyInit.readyBy,
+    ...(readyInit.awayBy ? { awayBy: readyInit.awayBy } : {}),
+    ...(readyInit.awayDeadlineAt ? { awayDeadlineAt: readyInit.awayDeadlineAt } : {}),
     readyDeadlineAt: readyInit.readyDeadlineAt,
     scores: {
       [p0.userId]: 0,
@@ -319,6 +324,16 @@ async function tryPairHuman(selfMeta: QueueMeta, nowMs: number): Promise<MatchSt
       ? getDuelChallengeByRuleId(lockedSchedule.duelRuleId, lockedSchedule.soloRuleId)
       : undefined;
 
+    let freshCandMeta = candidate;
+    try {
+      freshCandMeta = JSON.parse(freshCand) as QueueMeta;
+    } catch {
+      // use candidate
+    }
+    const awayBy: Record<string, boolean> = {};
+    if (selfMeta.away) awayBy[selfMeta.userId] = true;
+    if (freshCandMeta.away) awayBy[candidate.userId] = true;
+
     const matchId = createRandomId('m');
     const match = buildInitialMatchState({
       matchId,
@@ -328,6 +343,7 @@ async function tryPairHuman(selfMeta: QueueMeta, nowMs: number): Promise<MatchSt
       unrankedBotFallback: false,
       players: [selfMeta, candidate],
       duelSpecOverride,
+      awayBy: Object.keys(awayBy).length > 0 ? awayBy : undefined,
       nowMs,
     });
 
@@ -399,6 +415,7 @@ async function spawnSmartBotMatch(selfMeta: QueueMeta, nowMs: number): Promise<M
     ? getDuelChallengeByRuleId(lockedSchedule.duelRuleId, lockedSchedule.soloRuleId)
     : undefined;
 
+  const awayBy = selfMeta.away ? { [selfMeta.userId]: true } : undefined;
   const match = buildInitialMatchState({
     matchId,
     dayKey: selfMeta.dayKey,
@@ -407,6 +424,7 @@ async function spawnSmartBotMatch(selfMeta: QueueMeta, nowMs: number): Promise<M
     unrankedBotFallback: unrankedCutoff,
     players: [selfMeta, botParticipant],
     duelSpecOverride,
+    awayBy,
     nowMs,
   });
 
@@ -427,7 +445,8 @@ async function spawnSmartBotMatch(selfMeta: QueueMeta, nowMs: number): Promise<M
 
 export async function joinMatchmakingQueue(
   participant: QueueParticipant,
-  queue: QueueType
+  queue: QueueType,
+  opts?: { away?: boolean | undefined }
 ): Promise<QueueStatusResponse> {
   const nowMs = Date.now();
   const dayKey = getUtcDayKey(nowMs);
@@ -445,6 +464,24 @@ export async function joinMatchmakingQueue(
     await redis.del(REDIS_KEYS.userMatch(participant.userId));
   }
 
+  // Preserve original joinedAt if already waiting in the same queue on this day
+  let preservedJoinedAt = nowMs;
+  const existingRawMeta = await redis.get(REDIS_KEYS.queueMeta(participant.userId));
+  if (existingRawMeta) {
+    try {
+      const existingMeta = JSON.parse(existingRawMeta) as QueueMeta;
+      if (
+        existingMeta.queue === queue &&
+        existingMeta.dayKey === dayKey &&
+        nowMs - existingMeta.joinedAt < MATCHMAKING_CONFIG.staleQueueEntryMs
+      ) {
+        preservedJoinedAt = existingMeta.joinedAt;
+      }
+    } catch {
+      // ignore corrupted entry
+    }
+  }
+
   // Also refresh latest rating / recentTimes cleanly
   await getOrCreateProfile({
     userId: participant.userId,
@@ -456,7 +493,8 @@ export async function joinMatchmakingQueue(
     ...participant,
     queue,
     dayKey,
-    joinedAt: nowMs,
+    joinedAt: preservedJoinedAt,
+    away: Boolean(opts?.away),
   };
 
   const queueKey = REDIS_KEYS.queue(queue, dayKey);
@@ -469,13 +507,21 @@ export async function joinMatchmakingQueue(
 
   const paired = await tryPairHuman(meta, nowMs);
   if (paired) {
-    return { status: 'matched', queue, waitedMs: 0, match: paired };
+    return {
+      status: 'matched',
+      queue,
+      waitedMs: Math.max(0, nowMs - preservedJoinedAt),
+      match: paired,
+    };
   }
 
-  return { status: 'queued', queue, waitedMs: 0 };
+  return { status: 'queued', queue, waitedMs: Math.max(0, nowMs - preservedJoinedAt) };
 }
 
-export async function pollQueueStatus(userId: string): Promise<QueueStatusResponse> {
+export async function pollQueueStatus(
+  userId: string,
+  opts?: { away?: boolean | undefined }
+): Promise<QueueStatusResponse> {
   const nowMs = Date.now();
   const existingMatchId = await redis.get(REDIS_KEYS.userMatch(userId));
   if (existingMatchId) {
@@ -500,6 +546,12 @@ export async function pollQueueStatus(userId: string): Promise<QueueStatusRespon
   }
 
   const meta = JSON.parse(rawMeta) as QueueMeta;
+  if (typeof opts?.away === 'boolean' && Boolean(meta.away) !== opts.away) {
+    meta.away = opts.away;
+    await redis.set(REDIS_KEYS.queueMeta(userId), JSON.stringify(meta), {
+      expiration: new Date(nowMs + MATCHMAKING_CONFIG.staleQueueEntryMs + 10_000),
+    });
+  }
   const paired = await tryPairHuman(meta, nowMs);
   if (paired) {
     return {
@@ -536,6 +588,28 @@ export async function pollQueueStatus(userId: string): Promise<QueueStatusRespon
     queue: meta.queue,
     waitedMs,
   };
+}
+
+export async function requeueParticipantAfterCancel(params: {
+  participant: QueueParticipant;
+  queue: QueueType;
+  dayKey: string;
+}): Promise<void> {
+  const nowMs = Date.now();
+  const meta: QueueMeta = {
+    ...params.participant,
+    queue: params.queue,
+    dayKey: params.dayKey,
+    joinedAt: nowMs,
+    away: false,
+  };
+  const queueKey = REDIS_KEYS.queue(params.queue, params.dayKey);
+  await Promise.all([
+    redis.zAdd(queueKey, { member: params.participant.userId, score: params.participant.rating }),
+    redis.set(REDIS_KEYS.queueMeta(params.participant.userId), JSON.stringify(meta), {
+      expiration: new Date(nowMs + MATCHMAKING_CONFIG.staleQueueEntryMs + 10_000),
+    }),
+  ]);
 }
 
 export async function acceptOfferedBotMatch(userId: string): Promise<MatchState | null> {

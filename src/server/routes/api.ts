@@ -84,6 +84,7 @@ import {
   relayMatchEmote,
   relayMatchProgress,
   requestMatchRematch,
+  setMatchPlayerPresence,
   submitMatchRoundFinish,
 } from '../core/matchEngine';
 import {
@@ -1063,7 +1064,7 @@ api.post('/queue/join', async (c) => {
   }
 
   const profile = await getProfile(player.userId);
-  const body = await c.req.json<{ queue?: QueueType }>();
+  const body = await c.req.json<{ queue?: QueueType; away?: boolean }>();
   const queue: QueueType = body.queue === 'duel-daily' ? 'duel-daily' : 'ranked';
 
   const status = await joinMatchmakingQueue(
@@ -1076,7 +1077,8 @@ api.post('/queue/join', async (c) => {
       isBot: false,
       recentTimes: profile?.recentTimes ?? [],
     },
-    queue
+    queue,
+    { away: Boolean(body.away) }
   );
 
   return c.json(status, 200);
@@ -1087,7 +1089,11 @@ api.get('/queue/status', async (c) => {
   if (!player) {
     return c.json({ error: 'Log in required.' }, 401);
   }
-  const status = await pollQueueStatus(player.userId);
+  const awayParam = c.req.query('away');
+  const status = await pollQueueStatus(
+    player.userId,
+    awayParam !== undefined ? { away: awayParam === '1' } : undefined
+  );
   return c.json(status, 200);
 });
 
@@ -1317,6 +1323,22 @@ api.post('/match/ready', async (c) => {
     return c.json({ error: 'Missing matchId.' }, 400);
   }
   const res = await markMatchPlayerReady(body.matchId, player.userId);
+  if (!res.ok) {
+    return c.json({ error: res.error }, 400);
+  }
+  return c.json({ match: res.match, serverNow: Date.now() }, 200);
+});
+
+api.post('/match/presence', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) {
+    return c.json({ error: 'Log in required.' }, 401);
+  }
+  const body = await c.req.json<{ matchId?: string; hidden?: boolean }>();
+  if (!body.matchId) {
+    return c.json({ error: 'Missing matchId.' }, 400);
+  }
+  const res = await setMatchPlayerPresence(body.matchId, player.userId, Boolean(body.hidden));
   if (!res.ok) {
     return c.json({ error: res.error }, 400);
   }

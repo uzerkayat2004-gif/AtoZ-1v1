@@ -306,6 +306,7 @@ export function ResultView({
           closeLoss: closeSoloLoss,
           soloFailed: soloFailed && !closeSoloLoss,
           keptStreak: data.streak,
+          lossDeckKey: `solo:${result.mode}:${result.dayKey ?? 'daily'}`,
         },
         gapMs: 300,
         resumeLobbyAfter: true,
@@ -318,6 +319,7 @@ export function ResultView({
           wonDuel: result.won,
           closeLoss: closeDojoLoss,
           lostToBot: !result.won && !closeDojoLoss,
+          lossDeckKey: `dojo:${result.botName.toLowerCase()}`,
         },
         gapMs: 300,
         resumeLobbyAfter: true,
@@ -340,15 +342,19 @@ export function ResultView({
       void soundEngine.playResultAudioSequence({
         sting,
         voice: response.botTookCup
-          ? { lostToBot: true }
+          ? { lostToBot: true, lossDeckKey: `cup:${result.postNumber}:bot` }
           : response.isChampion
             ? { tookRank1: true }
             : response.seriesWon === true
               ? { wonDuel: true }
               : response.seriesWon === false
                 ? closeCupLoss
-                  ? { closeLoss: true }
-                  : { lostToBot: Boolean(opp?.isBot), lostToHuman: !opp?.isBot }
+                  ? { closeLoss: true, lossDeckKey: `cup:${result.postNumber}:${opp?.isBot ? 'bot' : 'human'}` }
+                  : {
+                      lostToBot: Boolean(opp?.isBot),
+                      lostToHuman: !opp?.isBot,
+                      lossDeckKey: `cup:${result.postNumber}:${opp?.isBot ? 'bot' : 'human'}`,
+                    }
                 : { isNewPb: false },
         gapMs: 300,
         resumeLobbyAfter: true,
@@ -362,8 +368,8 @@ export function ResultView({
         voice: data.beatBoss
           ? { beatBoss: true }
           : data.deadAtLetter
-            ? { suddenDeathDied: true }
-            : { lostToBoss: true },
+            ? { suddenDeathDied: true, lossDeckKey: `twist:${result.dayKey ?? data.twist.id}` }
+            : { lostToBoss: true, lossDeckKey: `twist:${result.dayKey ?? data.twist.id}` },
         gapMs: 300,
         resumeLobbyAfter: true,
       });
@@ -373,7 +379,9 @@ export function ResultView({
         audioProfile === 'mute' ? null : data.beatGremlin ? 'pb' : data.passed ? 'win' : 'lose';
       void soundEngine.playResultAudioSequence({
         sting,
-        voice: data.beatGremlin ? { beatGremlin: true } : { lostToGremlin: true },
+        voice: data.beatGremlin
+          ? { beatGremlin: true }
+          : { lostToGremlin: true, lossDeckKey: `troll:${result.dayKey}` },
         gapMs: 300,
         resumeLobbyAfter: true,
       });
@@ -395,7 +403,7 @@ export function ResultView({
             ? { tookRank1: true }
             : result.data.passed
               ? { wonDuel: true }
-              : { soloFailed: true },
+              : { soloFailed: true, lossDeckKey: `custom-replay:${result.customSession.challengeId}` },
           gapMs: 300,
           resumeLobbyAfter: true,
         });
@@ -409,11 +417,12 @@ export function ResultView({
           if (sting) await soundEngine.playMusicJingle(sting);
           await new Promise((r) => setTimeout(r, 300));
           if (!cancelled) {
-            await soundEngine.playFriendTauntById(
-              taunts.winId!,
-              result.customSession.hostUsername,
-              taunts.customNote
-            );
+            await soundEngine.playFriendLossTaunt({
+              contextKey: `custom:${result.customSession.challengeId}`,
+              initialWinId: taunts.winId,
+              senderUsername: result.customSession.hostUsername,
+              customNote: taunts.customNote,
+            });
           }
         })();
         return () => {
@@ -449,8 +458,8 @@ export function ResultView({
         voice: won
           ? { wonDuel: true }
           : result.data.deadAtLetter
-            ? { suddenDeathDied: true }
-            : { lostToHuman: true },
+            ? { suddenDeathDied: true, lossDeckKey: `custom:${result.customSession.challengeId}` }
+            : { lostToHuman: true, lossDeckKey: `custom:${result.customSession.challengeId}` },
         gapMs: 300,
         resumeLobbyAfter: true,
       });
@@ -463,11 +472,12 @@ export function ResultView({
           if (sting) await soundEngine.playMusicJingle(sting);
           await new Promise((r) => setTimeout(r, 300));
           if (!cancelled) {
-            await soundEngine.playFriendTauntById(
-              result.taunts!.winId!,
-              result.friendName,
-              result.taunts!.customNote
-            );
+            await soundEngine.playFriendLossTaunt({
+              contextKey: `friend-ghost:${result.code}`,
+              initialWinId: result.taunts!.winId,
+              senderUsername: result.friendName,
+              customNote: result.taunts!.customNote,
+            });
           }
         })();
         return () => {
@@ -492,7 +502,9 @@ export function ResultView({
       }
       void soundEngine.playResultAudioSequence({
         sting,
-        voice: won ? { wonDuel: true } : { lostToHuman: true },
+        voice: won
+          ? { wonDuel: true }
+          : { lostToHuman: true, lossDeckKey: `friend-ghost:${result.code}` },
         gapMs: 300,
         resumeLobbyAfter: true,
       });
@@ -514,11 +526,12 @@ export function ResultView({
           if (sting) await soundEngine.playMusicJingle(sting);
           await new Promise((r) => setTimeout(r, 300));
           if (!cancelled) {
-            await soundEngine.playFriendTauntById(
-              match.taunts!.winId!,
-              oppP.username,
-              match.taunts!.customNote
-            );
+            await soundEngine.playFriendLossTaunt({
+              contextKey: `friend-duel:${oppP.userId}:${match.taunts!.winId}`,
+              initialWinId: match.taunts!.winId,
+              senderUsername: oppP.username,
+              customNote: match.taunts!.customNote,
+            });
           }
         })();
         return () => {
@@ -537,12 +550,15 @@ export function ResultView({
           wonSteal: won && Boolean(match.stealOnMistake),
           lostSteal: !won && Boolean(match.stealOnMistake),
           matchWon: won,
-          matchLost: !won,
+          // Bypass the 1-line `match_lose` bucket in ResultView so normal 1v1 losses
+          // rotate cleanly across the 8-line `roast_close_loss` / `roast_lost_bot` / `roast_lost_player` pools.
+          matchLost: false,
           wonDuel: won,
           closeLoss: closeMatchLoss,
           lostToBot: !won && !closeMatchLoss && oppP.isBot,
           lostToHuman: !won && !closeMatchLoss && !oppP.isBot,
           keptStreak: streakTotal,
+          lossDeckKey: `match:${match.mode}:${match.dayKey ?? 'daily'}:${oppP.isBot ? 'bot' : 'human'}`,
         },
         gapMs: 300,
         resumeLobbyAfter: true,

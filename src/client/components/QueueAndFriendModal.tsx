@@ -15,6 +15,7 @@ import {
   sanitizeFriendTauntConfig,
 } from '../../shared/taunts';
 import type {
+  AudioProfile,
   FriendRoom,
   MatchState,
   QueueType,
@@ -24,12 +25,18 @@ import type {
 import { apiClient } from '../engine/apiClient';
 import { copyTextToClipboard } from '../engine/shareCard';
 import { soundEngine } from '../engine/soundEngine';
+import {
+  isTabHidden,
+  startMatchFoundTitleFlash,
+  stopMatchFoundTitleFlash,
+} from '../utils/tabMatchAlert';
 import { FriendTauntPicker } from './FriendTauntPicker';
 
 type QueueOverlayProps = {
   queue: QueueType | null;
   userId: string;
   challengeName: string;
+  audioProfile?: AudioProfile | undefined;
   onMatched: (match: MatchState) => void;
   onCancel: () => void;
   onHome?: (() => void) | undefined;
@@ -39,6 +46,7 @@ function QueueSearchDialog({
   queue,
   userId,
   challengeName,
+  audioProfile = 'thock',
   onMatched,
   onCancel,
   onHome,
@@ -46,6 +54,7 @@ function QueueSearchDialog({
   queue: QueueType;
   userId: string;
   challengeName: string;
+  audioProfile?: AudioProfile | undefined;
   onMatched: (match: MatchState) => void;
   onCancel: () => void;
   onHome?: (() => void) | undefined;
@@ -55,12 +64,53 @@ function QueueSearchDialog({
   const [botAccepted, setBotAccepted] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const onMatchedRef = useRef(onMatched);
+  const audioProfileRef = useRef<AudioProfile>(audioProfile);
+  useEffect(() => {
+    onMatchedRef.current = onMatched;
+    audioProfileRef.current = audioProfile;
+  }, [onMatched, audioProfile]);
+  const joinedAtMsRef = useRef<number>(0);
+  const matchedDeliveredRef = useRef(false);
+
   useEffect(() => {
     let cancelled = false;
-    const startMs = Date.now();
+    matchedDeliveredRef.current = false;
+    joinedAtMsRef.current = Date.now();
+    queueMicrotask(() => {
+      if (!cancelled) setWaitedMs(0);
+    });
+
+    const deliverMatch = (match: MatchState) => {
+      if (cancelled || matchedDeliveredRef.current) return;
+      matchedDeliveredRef.current = true;
+      const hiddenNow = isTabHidden();
+      soundEngine.playMatchFound(audioProfileRef.current, { allowWhenHidden: hiddenNow });
+      if (hiddenNow) {
+        startMatchFoundTitleFlash();
+      } else {
+        stopMatchFoundTitleFlash();
+      }
+      onMatchedRef.current(match);
+    };
+
+    const syncClockFromWaited = (serverWaitedMs?: number) => {
+      const now = Date.now();
+      if (typeof serverWaitedMs === 'number' && Number.isFinite(serverWaitedMs) && serverWaitedMs > 0) {
+        const inferredJoin = now - serverWaitedMs;
+        if (inferredJoin < joinedAtMsRef.current) {
+          joinedAtMsRef.current = inferredJoin;
+        }
+      }
+      if (!cancelled) {
+        setWaitedMs(Math.max(0, now - joinedAtMsRef.current));
+      }
+    };
 
     const tickInterval = window.setInterval(() => {
-      if (!cancelled) setWaitedMs(Date.now() - startMs);
+      if (!cancelled) {
+        setWaitedMs(Math.max(0, Date.now() - joinedAtMsRef.current));
+      }
     }, 100);
 
     const realtimeConn = connectRealtime({
@@ -69,18 +119,36 @@ function QueueSearchDialog({
         if (cancelled) return;
         const msg = raw as RealtimeUserEvent;
         if (msg && msg.type === 'match_found' && msg.match) {
-          soundEngine.playMatchFound('thock');
-          onMatched(msg.match);
+          deliverMatch(msg.match);
         }
       },
     });
 
+    const pollOnce = () => {
+      if (cancelled || matchedDeliveredRef.current) return;
+      void apiClient
+        .getQueueStatus({ away: isTabHidden() })
+        .then((res) => {
+          if (cancelled || matchedDeliveredRef.current) return;
+          syncClockFromWaited(res.waitedMs);
+          if (res.status === 'matched' && res.match) {
+            deliverMatch(res.match);
+          } else if (res.status === 'bot-available') {
+            setBotOfferAvailable(true);
+          }
+        })
+        .catch(() => {
+          // Keep retrying cleanly
+        });
+    };
+
     void apiClient
-      .joinQueue(queue)
+      .joinQueue(queue, { away: isTabHidden() })
       .then((res) => {
-        if (cancelled) return;
+        if (cancelled || matchedDeliveredRef.current) return;
+        syncClockFromWaited(res.waitedMs);
         if (res.status === 'matched' && res.match) {
-          onMatched(res.match);
+          deliverMatch(res.match);
         } else if (res.status === 'bot-available') {
           setBotOfferAvailable(true);
         }
@@ -91,29 +159,39 @@ function QueueSearchDialog({
         }
       });
 
-    const pollInterval = window.setInterval(() => {
-      void apiClient
-        .getQueueStatus()
-        .then((res) => {
-          if (cancelled) return;
-          if (res.status === 'matched' && res.match) {
-            onMatched(res.match);
-          } else if (res.status === 'bot-available') {
-            setBotOfferAvailable(true);
-          }
-        })
-        .catch(() => {
-          // Keep retrying cleanly
-        });
-    }, MATCHMAKING_CONFIG.pollIntervalMs);
+    const pollInterval = window.setInterval(pollOnce, MATCHMAKING_CONFIG.pollIntervalMs);
+
+    const onVisibilityChange = () => {
+      if (cancelled || matchedDeliveredRef.current) return;
+      if (!isTabHidden()) {
+        stopMatchFoundTitleFlash();
+        setWaitedMs(Math.max(0, Date.now() - joinedAtMsRef.current));
+        pollOnce();
+      } else {
+        pollOnce();
+      }
+    };
+
+    const onPageClose = (ev: Event) => {
+      if (matchedDeliveredRef.current) return;
+      if ('persisted' in ev && (ev as PageTransitionEvent).persisted) return;
+      apiClient.leaveQueueKeepalive();
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', onPageClose);
+    window.addEventListener('beforeunload', onPageClose);
 
     return () => {
       cancelled = true;
       window.clearInterval(tickInterval);
       window.clearInterval(pollInterval);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', onPageClose);
+      window.removeEventListener('beforeunload', onPageClose);
       void realtimeConn.disconnect();
     };
-  }, [queue, userId, onMatched]);
+  }, [queue, userId]);
 
   const targetSec =
     queue === 'ranked'
@@ -238,6 +316,7 @@ export function QueueOverlay({
   queue,
   userId,
   challengeName,
+  audioProfile,
   onMatched,
   onCancel,
   onHome,
@@ -249,6 +328,7 @@ export function QueueOverlay({
       queue={queue}
       userId={userId}
       challengeName={challengeName}
+      audioProfile={audioProfile}
       onMatched={onMatched}
       onCancel={onCancel}
       onHome={onHome}
@@ -263,6 +343,7 @@ type FriendDuelModalProps = {
   autoCreate?: boolean | undefined;
   todayPostUrl?: string | null | undefined;
   subredditName?: string | null | undefined;
+  audioProfile?: AudioProfile | undefined;
   onMatched: (match: MatchState) => void;
   onRecordGhostForRoom?: ((room: FriendRoom) => void) | undefined;
   onClose: () => void;
@@ -275,6 +356,7 @@ function FriendDuelDialogBody({
   autoCreate = false,
   todayPostUrl,
   subredditName,
+  audioProfile = 'thock',
   onMatched,
   onRecordGhostForRoom,
   onClose,
@@ -285,6 +367,7 @@ function FriendDuelDialogBody({
   autoCreate?: boolean | undefined;
   todayPostUrl?: string | null | undefined;
   subredditName?: string | null | undefined;
+  audioProfile?: AudioProfile | undefined;
   onMatched: (match: MatchState) => void;
   onRecordGhostForRoom?: ((room: FriendRoom) => void) | undefined;
   onClose: () => void;
@@ -324,9 +407,31 @@ function FriendDuelDialogBody({
       .finally(() => setBusy(false));
   }, [autoCreate, initialJoinCode]);
 
+  const onMatchedRef = useRef(onMatched);
+  const audioProfileRef = useRef<AudioProfile>(audioProfile);
+  useEffect(() => {
+    onMatchedRef.current = onMatched;
+    audioProfileRef.current = audioProfile;
+  }, [onMatched, audioProfile]);
+  const matchedDoneRef = useRef(false);
+
   useEffect(() => {
     if (!room) return;
     let active = true;
+    matchedDoneRef.current = false;
+
+    const handleMatched = (m: MatchState) => {
+      if (!active || matchedDoneRef.current) return;
+      matchedDoneRef.current = true;
+      const hiddenNow = isTabHidden();
+      soundEngine.playMatchFound(audioProfileRef.current, { allowWhenHidden: hiddenNow });
+      if (hiddenNow) {
+        startMatchFoundTitleFlash();
+      } else {
+        stopMatchFoundTitleFlash();
+      }
+      onMatchedRef.current(m);
+    };
 
     const rtConn = connectRealtime({
       channel: getUserRealtimeChannel(userId),
@@ -334,28 +439,39 @@ function FriendDuelDialogBody({
         if (!active) return;
         const msg = raw as RealtimeUserEvent;
         if (msg && msg.type === 'friend_joined' && msg.code === room.code) {
-          onMatched(msg.match);
+          handleMatched(msg.match);
         }
       },
     });
 
-    const poll = window.setInterval(() => {
+    const checkRoomNow = () => {
       void apiClient
         .getRoomStatus(room.code)
         .then((res) => {
           if (active && res.match) {
-            onMatched(res.match);
+            handleMatched(res.match);
           }
         })
         .catch(() => undefined);
-    }, 1500);
+    };
+
+    const poll = window.setInterval(checkRoomNow, 1500);
+    const onVisibility = () => {
+      if (!active || matchedDoneRef.current) return;
+      if (!isTabHidden()) {
+        stopMatchFoundTitleFlash();
+        checkRoomNow();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
 
     return () => {
       active = false;
       window.clearInterval(poll);
+      document.removeEventListener('visibilitychange', onVisibility);
       void rtConn.disconnect();
     };
-  }, [room, userId, onMatched]);
+  }, [room, userId]);
 
   const handleCreate = async () => {
     const tauntCheck = sanitizeFriendTauntConfig({
@@ -666,6 +782,7 @@ export function FriendDuelModal({
   autoCreate,
   todayPostUrl,
   subredditName,
+  audioProfile,
   onMatched,
   onRecordGhostForRoom,
   onClose,
@@ -680,6 +797,7 @@ export function FriendDuelModal({
       autoCreate={autoCreate}
       todayPostUrl={todayPostUrl}
       subredditName={subredditName}
+      audioProfile={audioProfile}
       onMatched={onMatched}
       onRecordGhostForRoom={onRecordGhostForRoom}
       onClose={onClose}

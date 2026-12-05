@@ -3,7 +3,7 @@ import {
   DUEL_RULES,
   SOLO_RULES,
   getRuleById,
-  pickNoRepeatRuleForDayNumber,
+  pickDailyRulesForDayNumber,
   resolveDaily1v1SeriesFormat,
   type LockedDailySchedule,
   type RuleDefinition,
@@ -214,15 +214,14 @@ export function getDuelChallengeByRuleId(
 
 export function getSoloChallengeForDay(dayKey: string): SoloChallengeSpec {
   const dayNumber = getDayNumber(dayKey);
-  const rule = pickNoRepeatRuleForDayNumber('solo', SOLO_RULES, dayNumber);
-  return ruleDefinitionToSoloSpec(rule, dayNumber);
+  const { solo } = pickDailyRulesForDayNumber(dayNumber);
+  return ruleDefinitionToSoloSpec(solo, dayNumber);
 }
 
 export function getDuelChallengeForDay(dayKey: string): DuelChallengeSpec {
   const dayNumber = getDayNumber(dayKey);
-  const soloRule = pickNoRepeatRuleForDayNumber('solo', SOLO_RULES, dayNumber);
-  const rule = pickNoRepeatRuleForDayNumber('1v1', DUEL_RULES, dayNumber);
-  return ruleDefinitionToDuelSpec(rule, [soloRule]);
+  const { solo, duel } = pickDailyRulesForDayNumber(dayNumber);
+  return ruleDefinitionToDuelSpec(duel, [solo]);
 }
 
 export const SOLO_TROLL_BANK: Record<SoloDailyKind, readonly [string, string, string]> = {

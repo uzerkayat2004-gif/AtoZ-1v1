@@ -158,7 +158,7 @@ export const MATCHMAKING_CONFIG = {
   pollIntervalMs: 1200,
   botFallbackWaitMs: 10000,
   rankedBotOfferWaitMs: 20000,
-  staleQueueEntryMs: 60000,
+  staleQueueEntryMs: 180000,
 } as const;
 
 export const ELO_CONFIG = {
@@ -205,6 +205,7 @@ export const MATCH_EMOTES: readonly MatchEmote[] = ['😂', '🔥', '😤', '�
 
 export const LIVE_MATCH_CONFIG = {
   readyTimeoutMs: 30000,
+  awayCancelMs: 15000,
   friendReadyTimeoutMs: 60000,
   interRoundBreakMs: 30000,
   readyCountdownMs: 5000,

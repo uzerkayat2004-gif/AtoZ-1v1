@@ -16,6 +16,7 @@ import {
 import {
   advanceReadyAndCountdownState,
   createInterRoundBreakState,
+  markPlayerPresenceInState,
   markPlayerReadyInState,
   resolveForfeitState,
 } from '../../shared/readyStateMachine';
@@ -40,7 +41,7 @@ import {
   syncUserRankedAndCupFlair,
   updateFlairAfterDailyCompletion,
 } from './redditHelpers';
-import { buildInitialMatchState } from './matchmaking';
+import { buildInitialMatchState, requeueParticipantAfterCancel } from './matchmaking';
 import { extractOffsetsFromKeyLog } from '../../shared/ghosts';
 import {
   REDIS_KEYS,
@@ -180,6 +181,8 @@ export function advanceClockOnMatch(
       status: match.status,
       playerIds: match.playerIds,
       readyBy: match.readyBy,
+      awayBy: match.awayBy,
+      awayDeadlineAt: match.awayDeadlineAt,
       ...(match.botReadyAt ? { botReadyAtByUser: match.botReadyAt } : {}),
       readyDeadlineAt: match.readyDeadlineAt,
       roundStartAt: match.roundStartAt,
@@ -189,10 +192,27 @@ export function advanceClockOnMatch(
   match.readyBy = phaseRes.readyBy;
 
   if (phaseRes.status === 'cancelled') {
+    const presentHumans = match.players
+      .filter((p) => !p.isBot && !match.awayBy?.[p.userId] && Boolean(match.readyBy[p.userId]))
+      .map((p) => p.userId);
+    const nonAwayHumans =
+      presentHumans.length > 0
+        ? presentHumans
+        : match.players.filter((p) => !p.isBot && !match.awayBy?.[p.userId]).map((p) => p.userId);
     match.status = 'cancelled';
+    match.winnerUserId = null;
     match.reason = phaseRes.cancelReason ?? 'ready-timeout';
+    if (
+      nonAwayHumans.length > 0 &&
+      !match.players.every((p) => p.isBot || match.awayBy?.[p.userId])
+    ) {
+      match.requeueUserIds = nonAwayHumans;
+    }
     match.updatedAt = nowMs;
-    events.push({ type: 'match_cancelled', reason: "Opponent didn't show up" });
+    events.push({
+      type: 'match_cancelled',
+      reason: match.reason === 'away-timeout' ? 'Opponent stayed away' : "Opponent didn't show up",
+    });
     return { next: match, events, finalizedNow: true };
   }
 
@@ -528,6 +548,20 @@ async function applyMatchCompletionRewards(
   ]);
 
   if (match.status === 'cancelled') {
+    if (
+      match.requeueUserIds?.length &&
+      (match.queueOrigin === 'ranked' || match.queueOrigin === 'duel-daily')
+    ) {
+      for (const p of match.players) {
+        if (!p.isBot && match.requeueUserIds.includes(p.userId)) {
+          await requeueParticipantAfterCancel({
+            participant: p,
+            queue: match.queueOrigin,
+            dayKey: match.dayKey,
+          });
+        }
+      }
+    }
     return match;
   }
 
@@ -1205,6 +1239,8 @@ export async function markMatchPlayerReady(
         status: current.status,
         playerIds: current.playerIds,
         readyBy: current.readyBy,
+        awayBy: current.awayBy,
+        awayDeadlineAt: current.awayDeadlineAt,
         ...(current.botReadyAt ? { botReadyAtByUser: current.botReadyAt } : {}),
         readyDeadlineAt: current.readyDeadlineAt,
         roundStartAt: current.roundStartAt,
@@ -1217,6 +1253,7 @@ export async function markMatchPlayerReady(
       const updated: InternalMatchState = {
         ...current,
         status: 'cancelled',
+        winnerUserId: null,
         reason: nextPhase.cancelReason ?? 'ready-timeout',
         updatedAt: nowMs,
       };
@@ -1231,6 +1268,8 @@ export async function markMatchPlayerReady(
       ...current,
       status: nextPhase.status,
       readyBy: nextPhase.readyBy,
+      awayBy: nextPhase.awayBy,
+      awayDeadlineAt: nextPhase.awayDeadlineAt,
       roundStartAt: nextPhase.roundStartAt,
       lastHeartbeatAt: {
         ...current.lastHeartbeatAt,
@@ -1260,6 +1299,70 @@ export async function markMatchPlayerReady(
       events,
       applyEndRewards: false,
     };
+  });
+
+  if (!out) {
+    return { ok: false, error: 'Match not found.' };
+  }
+  return { ok: true, match: sanitizeMatchForClient(out.match) };
+}
+
+export async function setMatchPlayerPresence(
+  matchId: string,
+  userId: string,
+  hidden: boolean
+): Promise<{ ok: true; match: MatchState } | { ok: false; error: string }> {
+  const out = await mutateMatchAtomic(matchId, (current, nowMs) => {
+    if (!current.playerIds.includes(userId)) return null;
+    if (current.status === 'finished' || current.status === 'cancelled') {
+      return { match: current, events: [], applyEndRewards: false };
+    }
+    const nextPhase = markPlayerPresenceInState({
+      state: {
+        status: current.status,
+        playerIds: current.playerIds,
+        readyBy: current.readyBy,
+        awayBy: current.awayBy,
+        awayDeadlineAt: current.awayDeadlineAt,
+        ...(current.botReadyAt ? { botReadyAtByUser: current.botReadyAt } : {}),
+        readyDeadlineAt: current.readyDeadlineAt,
+        roundStartAt: current.roundStartAt,
+      },
+      userId,
+      hidden,
+      botUserIds: current.players.filter((p) => p.isBot).map((p) => p.userId),
+      nowMs,
+    });
+    const updated: InternalMatchState = {
+      ...current,
+      status: nextPhase.status,
+      readyBy: nextPhase.readyBy,
+      awayBy: nextPhase.awayBy,
+      awayDeadlineAt: nextPhase.awayDeadlineAt,
+      readyDeadlineAt: nextPhase.readyDeadlineAt,
+      roundStartAt: nextPhase.roundStartAt,
+      lastHeartbeatAt: {
+        ...current.lastHeartbeatAt,
+        [userId]: Math.max(current.lastHeartbeatAt[userId] ?? 0, nowMs),
+      },
+      updatedAt: nowMs,
+    };
+    const events: TransitionOutput['events'] = [];
+    if (
+      (current.status === 'ready-check' || current.status === 'round-over') &&
+      nextPhase.status === 'countdown'
+    ) {
+      for (const pid of updated.playerIds) {
+        updated.lastHeartbeatAt[pid] = nextPhase.roundStartAt;
+        updated.lastProgressAt[pid] = nextPhase.roundStartAt;
+      }
+      events.push({
+        type: 'countdown_start',
+        round: updated.currentRound,
+        serverStartAt: nextPhase.roundStartAt,
+      });
+    }
+    return { match: updated, events, applyEndRewards: false };
   });
 
   if (!out) {

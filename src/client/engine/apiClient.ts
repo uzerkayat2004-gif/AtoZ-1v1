@@ -213,15 +213,28 @@ export const apiClient = {
       3
     );
   },
-  joinQueue(queue: QueueType): Promise<QueueStatusResponse> {
+  joinQueue(queue: QueueType, opts?: { away?: boolean | undefined }): Promise<QueueStatusResponse> {
     return fetchJson<QueueStatusResponse>('/api/queue/join', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ queue }),
+      body: JSON.stringify({ queue, ...(typeof opts?.away === 'boolean' ? { away: opts.away } : {}) }),
     });
   },
-  getQueueStatus(): Promise<QueueStatusResponse> {
-    return fetchJson<QueueStatusResponse>('/api/queue/status', { cache: 'no-store' });
+  getQueueStatus(opts?: { away?: boolean | undefined }): Promise<QueueStatusResponse> {
+    const qs = typeof opts?.away === 'boolean' ? `?away=${opts.away ? '1' : '0'}` : '';
+    return fetchJson<QueueStatusResponse>(`/api/queue/status${qs}`, { cache: 'no-store' });
+  },
+  leaveQueueKeepalive(): void {
+    try {
+      void fetch('/api/queue/leave', {
+        method: 'POST',
+        keepalive: true,
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+    } catch {
+      // Ignore keepalive unload errors
+    }
   },
   acceptBotMatch(): Promise<{ match: MatchState }> {
     return fetchJson<{ match: MatchState }>('/api/queue/accept-bot', {
@@ -308,6 +321,16 @@ export const apiClient = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ matchId }),
+    });
+  },
+  setMatchPresence(
+    matchId: string,
+    hidden: boolean
+  ): Promise<{ match: MatchState; serverNow: number }> {
+    return fetchJson<{ match: MatchState; serverNow: number }>('/api/match/presence', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ matchId, hidden }),
     });
   },
   sendEmote(matchId: string, emote: MatchEmote): Promise<{ ok: boolean }> {

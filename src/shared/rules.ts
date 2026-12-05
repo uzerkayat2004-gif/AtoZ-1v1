@@ -278,3 +278,150 @@ export function pickNoRepeatRuleForDayNumber(
   const finalBlock = rotationBlockCache.get(cacheKey) ?? [...pool];
   return finalBlock[posInBlock] ?? pool[0]!;
 }
+
+/**
+ * Normalizes a rule's underlying gameplay/sequence mechanic so cross-mode daily picks
+ * never double-book the same core challenge (e.g. Solo Reverse + Twist REVERSE, or
+ * two Classic A-Z main challenges on the same day).
+ */
+export function getCoreChallengeMechanic(rule: RuleDefinition): string {
+  if (rule.mirrored) return 'mirror';
+  if (rule.suddenDeath) return 'sudden-death';
+  if (typeof rule.blindAfterIndex === 'number') return 'blind-after-5';
+  if (typeof rule.blackoutAfterMs === 'number') return 'blackout';
+  if (rule.requireShift) return 'capitals-only';
+  if (typeof rule.typoTaxMs === 'number') return 'typo-tax';
+  if (rule.countdownSprint) return 'countdown-sprint';
+  if (rule.tugOfWar) return 'tug-of-war';
+  if (rule.stealOnMistake) return 'steal';
+  if (rule.pressureShrink) return 'pressure';
+  if (rule.mixedBo7) return 'bo7-mixed';
+  if (rule.sequenceKind === 'classic' && rule.runs > 1) return `classic-runs-${rule.runs}`;
+  if (rule.sequenceKind === 'shuffled') return 'shuffled';
+  return rule.sequenceKind;
+}
+
+export type ResolvedDailyRules = {
+  solo: RuleDefinition;
+  duel: RuleDefinition;
+  twist: RuleDefinition;
+};
+
+// Fixed UTC anchor (2026-12-05) so historical posts stay intact while every day forward never clashes across modes.
+const DAILY_SCHEDULE_ANCHOR_DAY = Math.floor(Date.UTC(2026, 11, 5) / 86_400_000);
+const resolvedDailyCache = new Map<number, ResolvedDailyRules>();
+let highestComputedDay = DAILY_SCHEDULE_ANCHOR_DAY - 1;
+const duelDeckQueue: RuleDefinition[] = [];
+let duelNextBlockIdx = 0;
+const duelRecentIds: string[] = [];
+const twistDeckQueue: RuleDefinition[] = [];
+let twistNextBlockIdx = 0;
+const twistRecentIds: string[] = [];
+
+function topUpModeQueue(
+  queue: RuleDefinition[],
+  poolKey: string,
+  pool: readonly RuleDefinition[],
+  nextBlockIdx: number
+): number {
+  let blockIdx = nextBlockIdx;
+  while (queue.length < pool.length * 2) {
+    const raw = buildNoRepeatBlock(poolKey, pool, blockIdx);
+    queue.push(...raw);
+    blockIdx += 1;
+  }
+  return blockIdx;
+}
+
+function takeNextAllowedRule(
+  queue: RuleDefinition[],
+  recentIds: string[],
+  forbiddenMechanics: ReadonlySet<string>,
+  poolKey: string,
+  pool: readonly RuleDefinition[],
+  nextBlockIdx: number
+): { picked: RuleDefinition; nextBlockIdx: number } {
+  const updatedBlockIdx = topUpModeQueue(queue, poolKey, pool, nextBlockIdx);
+  const lookback = Math.min(6, Math.max(0, pool.length - 2));
+  const recentSet = new Set(recentIds.slice(-lookback));
+
+  let pickIdx = queue.findIndex(
+    (cand) => !recentSet.has(cand.ruleId) && !forbiddenMechanics.has(getCoreChallengeMechanic(cand))
+  );
+  if (pickIdx < 0) {
+    pickIdx = queue.findIndex((cand) => !recentSet.has(cand.ruleId));
+  }
+  if (pickIdx < 0) {
+    pickIdx = 0;
+  }
+
+  const picked = queue.splice(pickIdx, 1)[0] ?? pool[0]!;
+  recentIds.push(picked.ruleId);
+  if (recentIds.length > lookback + 4) {
+    recentIds.shift();
+  }
+  return { picked, nextBlockIdx: updatedBlockIdx };
+}
+
+function advanceResolvedScheduleThrough(targetDay: number): void {
+  if (targetDay < DAILY_SCHEDULE_ANCHOR_DAY) {
+    return;
+  }
+  if (
+    highestComputedDay === DAILY_SCHEDULE_ANCHOR_DAY - 1 &&
+    duelRecentIds.length === 0 &&
+    twistRecentIds.length === 0
+  ) {
+    // Seed the 6-day lookback window with the pre-anchor historical picks so the
+    // 2026-12-04 -> 2026-12-05 boundary preserves the strict 7-day no-repeat window.
+    for (let histDay = DAILY_SCHEDULE_ANCHOR_DAY - 6; histDay < DAILY_SCHEDULE_ANCHOR_DAY; histDay++) {
+      duelRecentIds.push(pickNoRepeatRuleForDayNumber('1v1', DUEL_RULES, histDay).ruleId);
+      twistRecentIds.push(pickNoRepeatRuleForDayNumber('twist', TWIST_RULES, histDay).ruleId);
+    }
+  }
+  for (let d = highestComputedDay + 1; d <= targetDay; d++) {
+    const solo = pickNoRepeatRuleForDayNumber('solo', SOLO_RULES, d);
+    const usedMechanics = new Set<string>([getCoreChallengeMechanic(solo)]);
+
+    const duelRes = takeNextAllowedRule(
+      duelDeckQueue,
+      duelRecentIds,
+      usedMechanics,
+      '1v1-seq',
+      DUEL_RULES,
+      duelNextBlockIdx
+    );
+    duelNextBlockIdx = duelRes.nextBlockIdx;
+    usedMechanics.add(getCoreChallengeMechanic(duelRes.picked));
+
+    const twistRes = takeNextAllowedRule(
+      twistDeckQueue,
+      twistRecentIds,
+      usedMechanics,
+      'twist-seq',
+      TWIST_RULES,
+      twistNextBlockIdx
+    );
+    twistNextBlockIdx = twistRes.nextBlockIdx;
+
+    resolvedDailyCache.set(d, {
+      solo,
+      duel: duelRes.picked,
+      twist: twistRes.picked,
+    });
+    highestComputedDay = d;
+  }
+}
+
+export function pickDailyRulesForDayNumber(dayNumber: number): ResolvedDailyRules {
+  if (dayNumber < DAILY_SCHEDULE_ANCHOR_DAY) {
+    return {
+      solo: pickNoRepeatRuleForDayNumber('solo', SOLO_RULES, dayNumber),
+      duel: pickNoRepeatRuleForDayNumber('1v1', DUEL_RULES, dayNumber),
+      twist: pickNoRepeatRuleForDayNumber('twist', TWIST_RULES, dayNumber),
+    };
+  }
+
+  advanceResolvedScheduleThrough(dayNumber);
+  return resolvedDailyCache.get(dayNumber)!;
+}
