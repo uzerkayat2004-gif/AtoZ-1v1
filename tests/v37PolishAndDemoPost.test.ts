@@ -168,7 +168,7 @@ describe('v0.0.37 Bug fixes, version alignment, and evergreen demo post', () => 
     const pkg = JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8')) as {
       version: string;
     };
-    expect(APP_VERSION).toBe('0.0.43');
+    expect(APP_VERSION).toBe('0.0.44');
     expect(pkg.version).toBe(APP_VERSION);
   });
 

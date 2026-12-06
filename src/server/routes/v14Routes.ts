@@ -344,19 +344,20 @@ v14Routes.post('/troll/finish', async (c) => {
     return c.json({ error: 'Missing raceId.' }, 400);
   }
 
-  const trollKey = REDIS_KEYS.trollRace(body.raceId);
-  const token = /^troll_[a-z0-9]+_[a-f0-9]{12}$/i.test(body.raceId)
-    ? await peekUnusedRaceTokenByKey<StoredTrollToken>(trollKey, player.userId)
-    : null;
-  if (!token) {
+  if (!/^troll_[a-z0-9]+_[a-f0-9]{12}$/i.test(body.raceId)) {
     return c.json({ error: 'Invalid, expired, or already-used raceId.' }, 409);
   }
+  const trollKey = REDIS_KEYS.trollRace(body.raceId);
   const trollInflightKey = `${trollKey}:inflight`;
   if (!(await tryAcquireAtomicLock(trollInflightKey, 15))) {
     return c.json({ error: 'Submission already in progress. Please wait.' }, 409);
   }
 
   try {
+  const token = await peekUnusedRaceTokenByKey<StoredTrollToken>(trollKey, player.userId);
+  if (!token) {
+    return c.json({ error: 'Invalid, expired, or already-used raceId.' }, 409);
+  }
   const nowMs = Date.now();
   const keyLog: KeyLogEntry[] = Array.isArray(body.keyLog) ? body.keyLog : [];
   const validation = validateTrollKeyLog({
@@ -497,7 +498,10 @@ v14Routes.post('/troll/finish', async (c) => {
     profile: updatedProfile,
   };
 
-  await consumeTrollRaceToken(body.raceId, player.userId);
+  const consumed = await consumeTrollRaceToken(body.raceId, player.userId);
+  if (!consumed) {
+    return c.json({ error: 'Invalid, expired, or already-used raceId.' }, 409);
+  }
   return c.json(response, 200);
   } finally {
     await redis.del(trollInflightKey).catch(() => undefined);
@@ -916,17 +920,18 @@ v14Routes.post('/custom/finish', async (c) => {
   if (!body.raceId || typeof body.raceId !== 'string') {
     return c.json({ error: 'Missing raceId.' }, 400);
   }
+  if (!/^ccrace_[a-z0-9]+_[a-f0-9]{12}$/i.test(body.raceId)) {
+    return c.json({ error: 'Invalid or used custom challenge raceId.' }, 409);
+  }
   const customKey = REDIS_KEYS.customRace(body.raceId);
-  const token = /^ccrace_[a-z0-9]+_[a-f0-9]{12}$/i.test(body.raceId)
-    ? await peekUnusedRaceTokenByKey<StoredCustomRaceToken>(customKey, player.userId)
-    : null;
-  if (!token) return c.json({ error: 'Invalid or used custom challenge raceId.' }, 409);
   const customInflightKey = `${customKey}:inflight`;
   if (!(await tryAcquireAtomicLock(customInflightKey, 15))) {
     return c.json({ error: 'Submission already in progress. Please wait.' }, 409);
   }
 
   try {
+  const token = await peekUnusedRaceTokenByKey<StoredCustomRaceToken>(customKey, player.userId);
+  if (!token) return c.json({ error: 'Invalid or used custom challenge raceId.' }, 409);
 
   const challenge = await getCustomChallenge(token.challengeId);
   if (!challenge) return c.json({ error: 'Challenge not found.' }, 404);
@@ -1058,7 +1063,10 @@ v14Routes.post('/custom/finish', async (c) => {
       timeMs < challenge.hostTimeMs
   );
 
-  await consumeCustomChallengeRaceToken(body.raceId, player.userId);
+  const consumed = await consumeCustomChallengeRaceToken(body.raceId, player.userId);
+  if (!consumed) {
+    return c.json({ error: 'Invalid or used custom challenge raceId.' }, 409);
+  }
   return c.json(
     {
       accepted: true,

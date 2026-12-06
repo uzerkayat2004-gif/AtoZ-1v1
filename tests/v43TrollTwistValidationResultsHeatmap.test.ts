@@ -470,6 +470,242 @@ describe('v0.0.43 — Bug 1: Troll & Twist validation with mistakes + Retry Subm
     });
     expect(replayRes.status).toBe(409);
   });
+
+  it('releases :inflight lock immediately in finally on validation/persist errors and allows instant Retry Submit', async () => {
+    const { api } = await import('../src/server/routes/api');
+    const { v14Routes } = await import('../src/server/routes/v14Routes');
+    const { getProfile, REDIS_KEYS, issueRaceToken, issueTrollRaceToken, triggerSoloRaceCountdown } =
+      await import('../src/server/core/redisStore');
+
+    const dayKey = '2026-12-06';
+    const pranks = getDailyTrollPranks(dayKey);
+    const issuedAtMs = Date.now() - 25_000;
+    const trollTok = await issueTrollRaceToken({
+      userId: 't2_runner',
+      dayKey,
+      sequence: [...ALPHABET],
+      pranks,
+      isKeyboardDay: true,
+      gremlinTargetMs: 25_000,
+      limitMs: 40_000,
+      issuedAtMs,
+      isPractice: false,
+    });
+    const simTroll = simulateTrollRunWithMistakes(pranks, 4, 480);
+
+    // Simulate transient Redis persist failure (throws inside try {})
+    const origZAdd = mocks.redis.zAdd;
+    mocks.redis.zAdd = vi.fn().mockRejectedValueOnce(new Error('transient redis write error'));
+    await expect(
+      v14Routes.request('/troll/finish', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          raceId: trollTok.raceId,
+          keyLog: simTroll.keyLog,
+          mistakes: 4,
+          falseStarted: false,
+          timedOut: false,
+        }),
+      })
+    ).resolves.toMatchObject({ status: 500 });
+    mocks.redis.zAdd = origZAdd;
+
+    // :inflight key must ALREADY be gone (zero 15s wait)
+    expect(mocks.kvStore.has(`${REDIS_KEYS.trollRace(trollTok.raceId)}:inflight`)).toBe(false);
+
+    // Instant Retry Submit immediately succeeds and saves once to board & Career
+    const trollRetry = await v14Routes.request('/troll/finish', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        raceId: trollTok.raceId,
+        keyLog: simTroll.keyLog,
+        mistakes: 4,
+        falseStarted: false,
+        timedOut: false,
+      }),
+    });
+    expect(trollRetry.status).toBe(200);
+    expect(mocks.zsetStore.get(REDIS_KEYS.lbTroll(dayKey))?.size).toBe(1);
+    const profAfterTroll = await getProfile('t2_runner');
+    expect(profAfterTroll?.recentMatches?.filter((m) => m.id === trollTok.raceId).length).toBe(1);
+
+    const soloStart = await issueRaceToken({
+      userId: 't2_runner',
+      mode: 'solo-daily',
+      dayKey,
+      ruleId: 'beat-the-clock',
+      challengeName: 'Beat the Clock',
+      sequence: [...ALPHABET],
+      limitMs: 25_000,
+      issuedAtMs: Date.now() - 12_000,
+    });
+    const soloTok = soloStart.token!;
+    await triggerSoloRaceCountdown(soloTok.raceId, 't2_runner');
+    const soloKey1 = REDIS_KEYS.race(soloTok.raceId);
+    const storedSolo1 = JSON.parse(mocks.kvStore.get(soloKey1)!) as Record<string, unknown>;
+    storedSolo1['serverStartAt'] = Date.now() - 6_000;
+    mocks.kvStore.set(soloKey1, JSON.stringify(storedSolo1));
+
+    const badSolo = await api.request('/solo/finish', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        raceId: soloTok.raceId,
+        mode: 'solo-daily',
+        keyLog: [[0, 100, true]],
+        mistakes: 0,
+        falseStarted: false,
+      }),
+    });
+    expect(badSolo.status).toBe(400);
+    expect(mocks.kvStore.has(`${REDIS_KEYS.race(soloTok.raceId)}:inflight`)).toBe(false);
+
+    const validSoloLog: KeyLogEntry[] = ALPHABET.map(
+      (_, i) => [i, 150 + i * 160, true] as const
+    );
+    const retrySolo = await api.request('/solo/finish', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        raceId: soloTok.raceId,
+        mode: 'solo-daily',
+        keyLog: validSoloLog,
+        mistakes: 0,
+        falseStarted: false,
+      }),
+    });
+    expect(retrySolo.status).toBe(200);
+    expect(mocks.zsetStore.get(REDIS_KEYS.lbSolo(dayKey))?.size).toBe(1);
+    const profAfterSolo = await getProfile('t2_runner');
+    expect(profAfterSolo?.recentTimes.length).toBe(1);
+  });
+
+  it('prevents double-tap concurrent finishes from saving the same run twice', async () => {
+    const { api } = await import('../src/server/routes/api');
+    const { v14Routes } = await import('../src/server/routes/v14Routes');
+    const { getProfile, REDIS_KEYS, issueRaceToken, issueTrollRaceToken, triggerSoloRaceCountdown } =
+      await import('../src/server/core/redisStore');
+
+    const dayKey = '2026-12-06';
+    const pranks = getDailyTrollPranks(dayKey);
+    const trollTok = await issueTrollRaceToken({
+      userId: 't2_runner',
+      dayKey,
+      sequence: [...ALPHABET],
+      pranks,
+      isKeyboardDay: true,
+      gremlinTargetMs: 25_000,
+      limitMs: 40_000,
+      issuedAtMs: Date.now() - 25_000,
+      isPractice: false,
+    });
+    const simTroll = simulateTrollRunWithMistakes(pranks, 2, 480);
+
+    // Pause first request mid-persist to hold :inflight open while second arrives
+    const origZAdd = mocks.redis.zAdd;
+    let releaseFirst!: () => void;
+    const gate = new Promise<void>((r) => {
+      releaseFirst = r;
+    });
+    let markEnteredZAdd!: () => void;
+    const enteredZAdd = new Promise<void>((r) => {
+      markEnteredZAdd = r;
+    });
+    let firstPaused = false;
+    mocks.redis.zAdd = vi.fn(async (key: string, ...items: Array<{ member: string; score: number }>) => {
+      if (key === REDIS_KEYS.lbTroll(dayKey) && !firstPaused) {
+        firstPaused = true;
+        markEnteredZAdd();
+        await gate;
+      }
+      return origZAdd(key, ...items);
+    });
+
+    const firstReq = v14Routes.request('/troll/finish', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        raceId: trollTok.raceId,
+        keyLog: simTroll.keyLog,
+        mistakes: 2,
+        falseStarted: false,
+        timedOut: false,
+      }),
+    });
+
+    // Wait deterministically until firstReq is holding :inflight inside zAdd
+    await enteredZAdd;
+
+    const secondReq = await v14Routes.request('/troll/finish', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        raceId: trollTok.raceId,
+        keyLog: simTroll.keyLog,
+        mistakes: 2,
+        falseStarted: false,
+        timedOut: false,
+      }),
+    });
+    expect(secondReq.status).toBe(409);
+
+    releaseFirst();
+    const firstRes = await firstReq;
+    mocks.redis.zAdd = origZAdd;
+    expect(firstRes.status).toBe(200);
+    expect(mocks.zsetStore.get(REDIS_KEYS.lbTroll(dayKey))?.size).toBe(1);
+    const prof = await getProfile('t2_runner');
+    expect(prof?.recentMatches?.filter((m) => m.id === trollTok.raceId).length).toBe(1);
+
+    const soloStart2 = await issueRaceToken({
+      userId: 't2_runner',
+      mode: 'solo-daily',
+      dayKey,
+      ruleId: 'beat-the-clock',
+      challengeName: 'Beat the Clock',
+      sequence: [...ALPHABET],
+      limitMs: 25_000,
+      issuedAtMs: Date.now() - 12_000,
+    });
+    const soloTok = soloStart2.token!;
+    await triggerSoloRaceCountdown(soloTok.raceId, 't2_runner');
+    const soloKey2 = REDIS_KEYS.race(soloTok.raceId);
+    const storedSolo2 = JSON.parse(mocks.kvStore.get(soloKey2)!) as Record<string, unknown>;
+    storedSolo2['serverStartAt'] = Date.now() - 6_000;
+    mocks.kvStore.set(soloKey2, JSON.stringify(storedSolo2));
+    const soloLog: KeyLogEntry[] = ALPHABET.map((_, i) => [i, 150 + i * 160, true] as const);
+
+    const [s1, s2] = await Promise.all([
+      api.request('/solo/finish', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          raceId: soloTok.raceId,
+          mode: 'solo-daily',
+          keyLog: soloLog,
+          mistakes: 0,
+          falseStarted: false,
+        }),
+      }),
+      api.request('/solo/finish', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          raceId: soloTok.raceId,
+          mode: 'solo-daily',
+          keyLog: soloLog,
+          mistakes: 0,
+          falseStarted: false,
+        }),
+      }),
+    ]);
+    const statuses = [s1.status, s2.status].sort();
+    expect(statuses).toEqual([200, 409]);
+    const profSolo = await getProfile('t2_runner');
+    expect(profSolo?.recentTimes.length).toBe(1);
+  });
 });
 
 describe('v0.0.43 — Results action boxes, Copy image non-truncation & Career Heatmap', () => {
