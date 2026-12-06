@@ -38,6 +38,7 @@ import type {
   RoundSubmission,
 } from '../../shared/types';
 import {
+  syncPinnedResultsAfterDailyFinish,
   syncUserRankedAndCupFlair,
   updateFlairAfterDailyCompletion,
 } from './redditHelpers';
@@ -788,6 +789,9 @@ async function applyMatchCompletionRewards(
                   dayKey: match.dayKey,
                   streak: streakRes.streak,
                 });
+                if (boardRes.rank === null || boardRes.rank <= 3) {
+                  await syncPinnedResultsAfterDailyFinish({ dayKey: match.dayKey });
+                }
               }
 
               dailyCompletedBy[p.userId] = {
@@ -887,6 +891,9 @@ async function applyMatchCompletionRewards(
             dayKey: match.dayKey,
             streak: streakRes.streak,
           });
+          if (boardRes.rank === null || boardRes.rank <= 3) {
+            await syncPinnedResultsAfterDailyFinish({ dayKey: match.dayKey });
+          }
         }
 
         dailyCompletedBy[winnerId] = {

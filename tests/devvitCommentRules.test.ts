@@ -89,6 +89,7 @@ describe('Devvit User Comment & Pinned Thread Rules (v0.0.12)', () => {
 
     const deniedSuggest = await submitChallengeSuggestionComment({
       postId: 't3_post123',
+      pinnedCommentId: 't1_pinned999',
       username: 'uzkay2525',
       kind: 'solo',
       rule: 'reverse',
@@ -99,6 +100,8 @@ describe('Devvit User Comment & Pinned Thread Rules (v0.0.12)', () => {
     });
     expect(mockExecNoUser).not.toHaveBeenCalled();
     expect(deniedSuggest.postedAs).toBe('CLIPBOARD');
+    expect(deniedSuggest.parentId).toBeNull();
+    expect(deniedSuggest.reason).toBe('user_actions_not_allowed');
     expect(deniedSuggest.commentText).toContain('!challenge mode=solo');
 
     // Throwing USER executor still returns CLIPBOARD cleanly (never retries as APP)
@@ -154,6 +157,7 @@ describe('Devvit User Comment & Pinned Thread Rules (v0.0.12)', () => {
     const deletedSuggestSpy = vi.fn(async () => undefined);
     const suggestRes = await submitChallengeSuggestionComment({
       postId: 't3_post123',
+      pinnedCommentId: 't1_pinned999',
       username: 'non_owner_player',
       kind: 'duel',
       rule: 'classic',
@@ -168,6 +172,7 @@ describe('Devvit User Comment & Pinned Thread Rules (v0.0.12)', () => {
 
     expect(deletedSuggestSpy).toHaveBeenCalledTimes(1);
     expect(suggestRes.postedAs).toBe('CLIPBOARD');
+    expect(suggestRes.reason).toBe('unexpected_author_deleted');
   });
 
   it('allows optional short user note to post top-level strictly as USER', async () => {

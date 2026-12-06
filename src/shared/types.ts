@@ -1374,6 +1374,7 @@ export type ShareResponse = {
   parentId?: string | null | undefined;
   targetType?: 'pinned-reply' | 'top-level' | undefined;
   commentText: string;
+  reason?: string | undefined;
   error?: string | undefined;
 };
 
@@ -1388,6 +1389,9 @@ export type ChallengeSuggestRequest = {
 export type ChallengeSuggestResponse = {
   ok: boolean;
   postedAs: 'USER' | 'CLIPBOARD';
+  parentId?: string | null | undefined;
+  commentId?: string | null | undefined;
   commentText: string;
+  reason?: string | undefined;
   error?: string | undefined;
 };

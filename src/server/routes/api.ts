@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { context, redis } from '@devvit/web/server';
 import { DAILY_BOSSES, pickBossForDay } from '../../shared/bosses';
 import {
+  formatChallengeSuggestionComment,
   isRedditSafeChallengeText,
   sanitizeUserVisibleText,
   type SuggestedChallengeRule,
@@ -102,6 +103,7 @@ import {
   resolveCurrentRedditPlayer,
   submitChallengeSuggestionComment,
   submitDailyShareComment,
+  syncPinnedResultsAfterDailyFinish,
   syncUserRankedAndCupFlair,
   updateFlairAfterDailyCompletion,
 } from '../core/redditHelpers';
@@ -884,6 +886,13 @@ api.post('/solo/finish', async (c) => {
           streak: streakRes.streak,
         });
       }
+
+      if (boardRes.recorded && !effectiveFlaggedUnverified && (rank === null || rank <= 3)) {
+        await syncPinnedResultsAfterDailyFinish({
+          dayKey: token.dayKey,
+          postIdFallback: context.postId,
+        });
+      }
     } else {
       console.info(
         `[solo-finish] NOT_PASSED user=${player.username} userId=${player.userId} dayKey=${token.dayKey} ruleId=${token.ruleId} timeMs=${String(effectiveTimeMs)} limitMs=${String(token.limitMs)} completed=${evalRes.completed}`
@@ -1560,6 +1569,7 @@ api.post('/share', async (c) => {
       parentId: result.parentId,
       targetType: result.targetType,
       commentText: result.commentText,
+      reason: result.reason,
     },
     200
   );
@@ -1581,11 +1591,8 @@ api.post('/challenge/suggest', async (c) => {
     return c.json({ error: 'Please wait a minute before suggesting another challenge.' }, 429);
   }
   const dailyKey = REDIS_KEYS.suggestDailyCount(dayKey, player.userId);
-  const dailyCount = await redis.incrBy(dailyKey, 1);
-  if (dailyCount === 1) {
-    await redis.expire(dailyKey, 48 * 3600);
-  }
-  if (dailyCount > 3) {
+  const currentDailyCount = Number.parseInt((await redis.get(dailyKey)) ?? '0', 10);
+  if (Number.isFinite(currentDailyCount) && currentDailyCount >= 3) {
     return c.json({ error: 'You can suggest up to 3 challenges per day.' }, 429);
   }
 
@@ -1601,10 +1608,57 @@ api.post('/challenge/suggest', async (c) => {
     return c.json({ error: 'Please keep challenge names Reddit-safe and free of links.' }, 400);
   }
 
-  const postId = (await redis.get(REDIS_KEYS.dailyPost(dayKey))) ?? context.postId ?? '';
+  // Strictly target today's daily post (never yesterday's post or an unrelated demo/custom post).
+  let postId = await redis.get(REDIS_KEYS.dailyPost(dayKey));
+  if (!postId && context.postId) {
+    const mappedDay = await redis.get(REDIS_KEYS.postDay(context.postId));
+    if (mappedDay === dayKey) {
+      postId = context.postId;
+    }
+  }
+
+  if (!postId) {
+    const fallbackCommand = formatChallengeSuggestionComment({
+      kind,
+      rule,
+      limitSec,
+      name: cleanName,
+    });
+    console.warn(
+      `[comment-error] flow=suggest user=${player.username} dayKey=${dayKey} contextPostId=${String(context.postId ?? 'none')} reason=missing_daily_post`
+    );
+    return c.json(
+      {
+        ok: false,
+        postedAs: 'CLIPBOARD',
+        parentId: null,
+        commentId: null,
+        commentText: fallbackCommand,
+        reason: 'missing_daily_post',
+      },
+      200
+    );
+  }
+
+  const postNumber = await getOrAssignPostNumber(dayKey, false);
+  const daily = await getEffectiveDailyMetadata(dayKey, postNumber);
+  const pinnedCommentId = await ensurePinnedDailyResultsComment({
+    postId,
+    dayKey,
+    postNumber,
+    soloName: daily.solo.name,
+    formattedDate: daily.formattedDate,
+  }).catch((err) => {
+    const detail = err instanceof Error ? err.message : String(err);
+    console.warn(
+      `[comment-error] flow=suggest user=${player.username} postId=${postId} dayKey=${dayKey} reason=ensure_pinned_failed detail=${detail}`
+    );
+    return null;
+  });
 
   const res = await submitChallengeSuggestionComment({
     postId,
+    pinnedCommentId,
     username: player.username,
     kind,
     rule,
@@ -1613,14 +1667,58 @@ api.post('/challenge/suggest', async (c) => {
     allowRunAsUser: Boolean(body.allowRunAsUser),
   });
 
+  if (res.postedAs === 'USER') {
+    const nextCount = await redis.incrBy(dailyKey, 1);
+    if (nextCount === 1) {
+      await redis.expire(dailyKey, 48 * 3600);
+    }
+  }
+
   return c.json(
     {
       ok: res.postedAs === 'USER',
       postedAs: res.postedAs,
+      parentId: res.parentId,
+      commentId: res.commentId,
       commentText: res.commentText,
+      reason: res.reason,
     },
     200
   );
+});
+
+api.post('/telemetry/audio-error', async (c) => {
+  const subject = context.userId ?? 'anon';
+  const ok = await checkRateLimit({
+    scope: 'audio-err',
+    subject,
+    maxCount: 15,
+    windowSec: 60,
+  });
+  if (!ok) {
+    return c.json({ ok: false }, 200);
+  }
+  try {
+    const body = await c.req.json<{
+      category?: string;
+      reason?: string;
+      file?: string;
+      detail?: string;
+    }>();
+    const clean = (v: unknown, max = 120) =>
+      typeof v === 'string' ? v.replace(/[\r\n\t]+/g, ' ').trim().slice(0, max) : '';
+    const category = clean(body.category, 64) || 'unknown';
+    const reason = clean(body.reason, 80) || 'unknown';
+    const file = clean(body.file, 120) || 'none';
+    const detail = clean(body.detail, 180);
+    console.warn(
+      `[audio-error] user=${context.username ?? subject} category=${category} reason=${reason} file=${file}${detail ? ` detail=${detail}` : ''}`
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn(`[audio-error] user=${subject} reason=malformed_payload detail=${msg}`);
+  }
+  return c.json({ ok: true }, 200);
 });
 
 api.get('/cup/state', async (c) => {
@@ -2183,6 +2281,12 @@ api.post('/twist/finish', async (c) => {
         offsetsMs: twistOffsets,
         nowMs,
       }).catch(() => undefined);
+    }
+    if (!validation.flaggedUnverified && (rec.rank === null || rec.rank <= 3)) {
+      await syncPinnedResultsAfterDailyFinish({
+        dayKey: token.dayKey,
+        postIdFallback: context.postId,
+      });
     }
   }
   await appendProfileRecentMatch(player.userId, {

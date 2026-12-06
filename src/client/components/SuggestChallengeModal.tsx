@@ -20,6 +20,7 @@ export function SuggestChallengeModal({ open, onClose }: SuggestChallengeModalPr
   const [name, setName] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [clipboardNotice, setClipboardNotice] = useState<string | null>(null);
 
   if (!open) return null;
 
@@ -33,6 +34,7 @@ export function SuggestChallengeModal({ open, onClose }: SuggestChallengeModalPr
   const handleSubmit = async (e: MouseEvent<HTMLButtonElement>) => {
     setSubmitting(true);
     setError(null);
+    setClipboardNotice(null);
     try {
       let allowRunAsUser = false;
       try {
@@ -50,15 +52,19 @@ export function SuggestChallengeModal({ open, onClose }: SuggestChallengeModalPr
       });
 
       if (res.ok && res.postedAs === 'USER') {
-        showToast({ appearance: 'success', text: 'Posted your !challenge comment!' });
+        showToast({
+          appearance: 'success',
+          text: "Posted your !challenge reply under today's pinned comment!",
+        });
         onClose();
         return;
       }
 
       if (res.postedAs === 'CLIPBOARD' && res.commentText) {
         await copyTextToClipboard(res.commentText);
-        showToast({ appearance: 'neutral', text: 'Copied, paste it in the comments' });
-        onClose();
+        const msg = "Comment couldn't post, copied to clipboard, paste it in the comments";
+        setClipboardNotice(msg);
+        showToast({ appearance: 'neutral', text: msg });
         return;
       }
 
@@ -155,7 +161,7 @@ export function SuggestChallengeModal({ open, onClose }: SuggestChallengeModalPr
 
           <div className="subtile space-y-1 rounded-xl p-2.5 text-left">
             <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-ink-3">
-              Exact comment preview (top-level as you)
+              Exact comment preview (reply to today&apos;s pinned comment as you)
             </div>
             <pre
               className="whitespace-pre-wrap break-all font-mono text-[11px] font-semibold text-ink"
@@ -165,17 +171,51 @@ export function SuggestChallengeModal({ open, onClose }: SuggestChallengeModalPr
             </pre>
           </div>
 
+          {clipboardNotice && (
+            <div
+              className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-left text-xs font-semibold text-amber-800 dark:text-amber-200"
+              role="status"
+              data-testid="suggest-clipboard-notice"
+            >
+              {clipboardNotice}
+            </div>
+          )}
+
           {error && <div className="text-xs font-semibold text-danger">{error}</div>}
 
-          <button
-            type="button"
-            disabled={submitting}
-            onClick={(e) => void handleSubmit(e)}
-            className="btn btn-primary w-full"
-          >
-            <Send className="h-4 w-4" />
-            {submitting ? 'Posting !challenge...' : 'Post !challenge Comment'}
-          </button>
+          <div className="flex gap-2">
+            {clipboardNotice ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void copyTextToClipboard(previewCommand).then(() => {
+                      showToast({
+                        appearance: 'neutral',
+                        text: "Comment couldn't post, copied to clipboard, paste it in the comments",
+                      });
+                    });
+                  }}
+                  className="btn btn-secondary flex-1"
+                >
+                  Copy again
+                </button>
+                <button type="button" onClick={onClose} className="btn btn-primary flex-1">
+                  Done
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={(e) => void handleSubmit(e)}
+                className="btn btn-primary w-full"
+              >
+                <Send className="h-4 w-4" />
+                {submitting ? 'Posting !challenge...' : 'Post !challenge Comment'}
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </div>

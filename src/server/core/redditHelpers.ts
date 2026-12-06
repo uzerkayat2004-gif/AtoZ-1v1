@@ -1,6 +1,6 @@
 import { context, reddit, redis } from '@devvit/web/server';
 import { isT1, isT3 } from '@devvit/shared-types/tid.js';
-import { getDailyMetadata, getUtcMonthKey } from '../../shared/calendar';
+import { getAtoZDayIndex, getDailyMetadata, getUtcMonthKey } from '../../shared/calendar';
 import {
   applyCommunityChallengeToMetadata,
   buildWordleEmojiGrid,
@@ -283,8 +283,28 @@ export type UserCommentExecutor = (opts: {
 }>;
 
 /**
+ * Builds a deterministic Top-3 snapshot string across Solo, Daily 1v1, and Twist boards
+ * so run-finish hooks only edit the pinned comment when today's Top 3 actually changed.
+ */
+export function buildPinnedTop3Signature(params: {
+  soloRows: ReadonlyArray<{ rank: number; username: string; displayValue: string }>;
+  duelRows?: ReadonlyArray<{ rank: number; username: string; displayValue: string }> | undefined;
+  twistRows?: ReadonlyArray<{ rank: number; username: string; displayValue: string }> | undefined;
+}): string {
+  const pickTop3 = (
+    rows?: ReadonlyArray<{ rank: number; username: string; displayValue: string }>
+  ) =>
+    (rows ?? [])
+      .slice(0, 3)
+      .map((r) => `${r.rank}:${r.username}:${r.displayValue}`)
+      .join('|');
+  return `solo=[${pickTop3(params.soloRows)}];duel=[${pickTop3(params.duelRows)}];twist=[${pickTop3(params.twistRows)}]`;
+}
+
+/**
  * Ensures the daily post has one stickied app-authored results thread comment
  * and stores its `t1_...` comment ID in Redis per post.
+ * Uses an atomic Redis lock so concurrent requests never create duplicate pinned comments.
  */
 export async function ensurePinnedDailyResultsComment(params: {
   postId: string;
@@ -295,6 +315,9 @@ export async function ensurePinnedDailyResultsComment(params: {
 }): Promise<string | null> {
   const candidatePostId = params.postId.startsWith('t3_') ? params.postId : `t3_${params.postId}`;
   if (!isT3(candidatePostId)) {
+    console.warn(
+      `[comment-error] flow=pinned-create postId=${params.postId} dayKey=${params.dayKey} reason=invalid_post_id`
+    );
     return null;
   }
 
@@ -304,45 +327,92 @@ export async function ensurePinnedDailyResultsComment(params: {
     return existingId;
   }
 
-  const initialBody = formatPinnedDailyResultsComment({
-    postNumber: params.postNumber,
-    formattedDate: params.formattedDate,
-    soloName: params.soloName,
-    soloRows: [],
-    isFinal: false,
-  });
+  const createLockKey = REDIS_KEYS.pinnedCreateLock(candidatePostId);
+  const acquired = await tryAcquireAtomicLock(createLockKey, 20).catch(() => true);
+  if (!acquired) {
+    // Another request is currently creating today's pinned comment; poll briefly for its saved ID.
+    for (let attempt = 0; attempt < 6; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      const createdByOther = await redis.get(redisKey);
+      if (createdByOther && isT1(createdByOther)) {
+        return createdByOther;
+      }
+    }
+    console.warn(
+      `[comment-error] flow=pinned-create postId=${candidatePostId} dayKey=${params.dayKey} reason=create_lock_busy`
+    );
+    return null;
+  }
 
   try {
+    const doubleCheck = await redis.get(redisKey);
+    if (doubleCheck && isT1(doubleCheck)) {
+      return doubleCheck;
+    }
+
+    const initialBody = formatPinnedDailyResultsComment({
+      postNumber: params.postNumber,
+      formattedDate: params.formattedDate,
+      soloName: params.soloName,
+      soloRows: [],
+      isFinal: false,
+    });
+
     const comment = await reddit.submitComment({
       id: candidatePostId,
       text: initialBody,
       runAs: 'APP',
     });
     await comment.distinguish(true).catch((err) => {
-      console.warn(`[pinned] Failed to distinguish/sticky ${comment.id}:`, err);
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn(
+        `[comment-error] flow=pinned-distinguish postId=${candidatePostId} commentId=${comment.id} dayKey=${params.dayKey} reason=${msg}`
+      );
     });
     await redis.set(redisKey, comment.id, {
       expiration: new Date(Date.now() + BOARD_CONFIG.dailyKeyTtlSec * 1000),
     });
+    console.info(
+      `[pinned] Created pinned results comment ${comment.id} on ${candidatePostId} (${params.dayKey})`
+    );
     return comment.id;
   } catch (err) {
-    console.warn(`[pinned] Failed to create pinned results comment on ${candidatePostId}:`, err);
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn(
+      `[comment-error] flow=pinned-create postId=${candidatePostId} dayKey=${params.dayKey} reason=${msg}`
+    );
     return null;
+  } finally {
+    await redis.del(createLockKey).catch(() => undefined);
   }
 }
 
+export type UpdatePinnedResultsDeps = {
+  fetchBoardFn?: typeof fetchBoard | undefined;
+  getCommentByIdFn?: ((id: `t1_${string}`) => Promise<{ edit: (opts: { text: string }) => Promise<unknown> }>) | undefined;
+  ensurePinnedFn?: typeof ensurePinnedDailyResultsComment | undefined;
+};
+
 /**
- * Updates the stickied results comment with live Top 10 rows or freezes it as
+ * Updates the stickied results comment as APP with live Top 10 rows or freezes it as
  * Final results at UTC reset.
+ *
+ * Uses an atomic Redis lock + dirty-flag recheck so two concurrent finishes never
+ * overwrite each other and the latest Top 3 always wins.
  */
 export async function updatePinnedResultsComment(params: {
   postId: string;
   dayKey: string;
   postNumber: number;
   isFinal: boolean;
+  onlyIfTop3Changed?: boolean | undefined;
+  deps?: UpdatePinnedResultsDeps | undefined;
 }): Promise<boolean> {
   const candidatePostId = params.postId.startsWith('t3_') ? params.postId : `t3_${params.postId}`;
   if (!isT3(candidatePostId)) {
+    console.warn(
+      `[comment-error] flow=pinned-update postId=${params.postId} dayKey=${params.dayKey} reason=invalid_post_id`
+    );
     return false;
   }
 
@@ -352,61 +422,194 @@ export async function updatePinnedResultsComment(params: {
     return false;
   }
 
-  const baseDaily = getDailyMetadata(params.dayKey, params.postNumber);
-  let soloName = baseDaily.solo.name;
-  try {
-    const overrideRaw = await redis.get(REDIS_KEYS.dailyChallengeOverride(params.dayKey));
-    if (overrideRaw) {
-      const spec = JSON.parse(overrideRaw) as CommunityChallengeSpec;
-      soloName = applyCommunityChallengeToMetadata(baseDaily, spec).solo.name;
-    }
-  } catch {
-    // Use default daily metadata
-  }
+  const lockKey = REDIS_KEYS.pinnedUpdateLock(candidatePostId);
+  const dirtyKey = REDIS_KEYS.pinnedUpdateDirty(candidatePostId);
+  const sigKey = REDIS_KEYS.pinnedTop3Sig(candidatePostId);
 
-  let commentId: string | null | undefined = await redis.get(
-    REDIS_KEYS.pinnedComment(candidatePostId)
-  );
-  if ((!commentId || !isT1(commentId)) && !params.isFinal) {
-    commentId = await ensurePinnedDailyResultsComment({
-      postId: candidatePostId,
-      dayKey: params.dayKey,
-      postNumber: params.postNumber,
-      soloName,
-      formattedDate: baseDaily.formattedDate,
-    });
-  }
-  if (!commentId || !isT1(commentId)) {
+  const acquired = await tryAcquireAtomicLock(lockKey, 20).catch(() => true);
+  if (!acquired) {
+    // Another run finish is actively editing the pinned comment; mark dirty so the
+    // lock holder immediately re-reads the fresh leaderboard before releasing.
+    await redis
+      .set(dirtyKey, '1', { expiration: new Date(Date.now() + 30 * 1000) })
+      .catch(() => undefined);
+    console.info(
+      `[pinned] Update lock busy for ${candidatePostId} (${params.dayKey}); queued follow-up pass`
+    );
     return false;
   }
 
-  const monthKey = getUtcMonthKey(params.dayKey);
-  const [soloBoard, twistBoard] = await Promise.all([
-    fetchBoard('today-solo', null, params.dayKey, monthKey),
-    fetchBoard('today-twist', null, params.dayKey, monthKey),
-  ]);
-  const twist = getTwistForDay(params.dayKey);
-  const body = formatPinnedDailyResultsComment({
-    postNumber: params.postNumber,
-    formattedDate: baseDaily.formattedDate,
-    soloName,
-    soloRows: soloBoard.rows.slice(0, 10),
-    twistName: twist.name,
-    twistRows: twistBoard.rows.slice(0, 10),
-    isFinal: params.isFinal,
-  });
+  const fetchBoardImpl = params.deps?.fetchBoardFn ?? fetchBoard;
+  const ensurePinnedImpl = params.deps?.ensurePinnedFn ?? ensurePinnedDailyResultsComment;
+  const getCommentByIdImpl =
+    params.deps?.getCommentByIdFn ?? ((id: `t1_${string}`) => reddit.getCommentById(id));
 
+  let editedAny = false;
   try {
-    const existing = await reddit.getCommentById(commentId);
-    await existing.edit({ text: body });
-    if (params.isFinal) {
-      await redis.set(frozenKey, '1', {
-        expiration: new Date(Date.now() + BOARD_CONFIG.dailyKeyTtlSec * 1000),
+    for (let pass = 0; pass < 4; pass++) {
+      await redis.del(dirtyKey).catch(() => undefined);
+
+      const recheckFrozen = await redis.get(frozenKey);
+      if (recheckFrozen === '1') {
+        break;
+      }
+
+      const baseDaily = getDailyMetadata(params.dayKey, params.postNumber);
+      let soloName = baseDaily.solo.name;
+      let duelName = baseDaily.duel.name;
+      try {
+        const overrideRaw = await redis.get(REDIS_KEYS.dailyChallengeOverride(params.dayKey));
+        if (overrideRaw) {
+          const spec = JSON.parse(overrideRaw) as CommunityChallengeSpec;
+          const applied = applyCommunityChallengeToMetadata(baseDaily, spec);
+          soloName = applied.solo.name;
+          duelName = applied.duel.name;
+        }
+      } catch {
+        // Use default daily metadata
+      }
+
+      let commentId: string | null | undefined = await redis.get(
+        REDIS_KEYS.pinnedComment(candidatePostId)
+      );
+      if ((!commentId || !isT1(commentId)) && !params.isFinal) {
+        commentId = await ensurePinnedImpl({
+          postId: candidatePostId,
+          dayKey: params.dayKey,
+          postNumber: params.postNumber,
+          soloName,
+          formattedDate: baseDaily.formattedDate,
+        });
+      }
+      if (!commentId || !isT1(commentId)) {
+        console.warn(
+          `[comment-error] flow=pinned-update postId=${candidatePostId} dayKey=${params.dayKey} isFinal=${params.isFinal} reason=missing_pinned_comment_id`
+        );
+        return editedAny;
+      }
+
+      const monthKey = getUtcMonthKey(params.dayKey);
+      const [soloBoard, duelBoard, twistBoard] = await Promise.all([
+        fetchBoardImpl('today-solo', null, params.dayKey, monthKey),
+        fetchBoardImpl('today-1v1', null, params.dayKey, monthKey),
+        fetchBoardImpl('today-twist', null, params.dayKey, monthKey),
+      ]);
+
+      const nextTop3Sig = buildPinnedTop3Signature({
+        soloRows: soloBoard.rows,
+        duelRows: duelBoard.rows,
+        twistRows: twistBoard.rows,
       });
+
+      let shouldEdit = true;
+      if (params.onlyIfTop3Changed && !params.isFinal) {
+        const prevSig = await redis.get(sigKey);
+        if (prevSig === nextTop3Sig) {
+          shouldEdit = false;
+        }
+      }
+
+      if (shouldEdit) {
+        const twist = getTwistForDay(params.dayKey);
+        const body = formatPinnedDailyResultsComment({
+          postNumber: params.postNumber,
+          formattedDate: baseDaily.formattedDate,
+          soloName,
+          soloRows: soloBoard.rows.slice(0, 10),
+          duelName,
+          duelRows: duelBoard.rows.slice(0, 10),
+          twistName: twist.name,
+          twistRows: twistBoard.rows.slice(0, 10),
+          isFinal: params.isFinal,
+        });
+
+        try {
+          const existing = await getCommentByIdImpl(commentId);
+          await existing.edit({ text: body });
+          editedAny = true;
+          await redis.set(sigKey, nextTop3Sig, {
+            expiration: new Date(Date.now() + BOARD_CONFIG.dailyKeyTtlSec * 1000),
+          });
+          if (params.isFinal) {
+            await redis.set(frozenKey, '1', {
+              expiration: new Date(Date.now() + BOARD_CONFIG.dailyKeyTtlSec * 1000),
+            });
+          }
+          console.info(
+            `[pinned] Updated pinned results comment ${commentId} on ${candidatePostId} (${params.dayKey}, final=${params.isFinal}, pass=${pass + 1})`
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          console.warn(
+            `[comment-error] flow=pinned-update postId=${candidatePostId} commentId=${commentId} dayKey=${params.dayKey} isFinal=${params.isFinal} reason=${msg}`
+          );
+          return editedAny;
+        }
+      }
+
+      if (params.isFinal) {
+        break;
+      }
+      const dirtyAfter = await redis.get(dirtyKey);
+      if (dirtyAfter !== '1') {
+        break;
+      }
     }
-    return true;
+    return editedAny;
+  } finally {
+    await redis.del(lockKey).catch(() => undefined);
+  }
+}
+
+/**
+ * Triggers an immediate APP-authored edit of today's pinned results comment right after
+ * a player finishes a daily challenge run that may have changed today's Top 3.
+ */
+export async function syncPinnedResultsAfterDailyFinish(params: {
+  dayKey: string;
+  postIdFallback?: string | null | undefined;
+  onlyIfTop3Changed?: boolean | undefined;
+  deps?: UpdatePinnedResultsDeps | undefined;
+}): Promise<boolean> {
+  try {
+    let postId = await redis.get(REDIS_KEYS.dailyPost(params.dayKey));
+    if (!postId && params.postIdFallback) {
+      const candidateFallback = params.postIdFallback.startsWith('t3_')
+        ? params.postIdFallback
+        : `t3_${params.postIdFallback}`;
+      if (isT3(candidateFallback)) {
+        const mappedDay = await redis.get(REDIS_KEYS.postDay(candidateFallback));
+        if (mappedDay === params.dayKey) {
+          postId = candidateFallback;
+        }
+      }
+    }
+
+    if (!postId || !isT3(postId.startsWith('t3_') ? postId : `t3_${postId}`)) {
+      console.warn(
+        `[comment-error] flow=pinned-finish-sync dayKey=${params.dayKey} reason=missing_daily_post`
+      );
+      return false;
+    }
+
+    const storedNumRaw = await redis.get(REDIS_KEYS.dayPostNumber(params.dayKey));
+    const parsedNum = storedNumRaw ? Number.parseInt(storedNumRaw, 10) : NaN;
+    const postNumber =
+      Number.isFinite(parsedNum) && parsedNum >= 1 ? parsedNum : getAtoZDayIndex(params.dayKey);
+
+    return await updatePinnedResultsComment({
+      postId,
+      dayKey: params.dayKey,
+      postNumber,
+      isFinal: false,
+      onlyIfTop3Changed: params.onlyIfTop3Changed ?? true,
+      deps: params.deps,
+    });
   } catch (err) {
-    console.warn(`[pinned] Failed to update pinned results comment ${commentId}:`, err);
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn(
+      `[comment-error] flow=pinned-finish-sync dayKey=${params.dayKey} reason=${msg}`
+    );
     return false;
   }
 }
@@ -502,13 +705,21 @@ export async function submitUserOnlyComment(params: {
   text: string;
   expectedUsername: string;
   allowRunAsUser: boolean;
+  flow?: string | undefined;
   executor?: UserCommentExecutor | undefined;
-}): Promise<{ postedAs: 'USER' | 'CLIPBOARD'; commentId: string | null }> {
+}): Promise<{ postedAs: 'USER' | 'CLIPBOARD'; commentId: string | null; reason?: string | undefined }> {
+  const flow = params.flow ?? 'comment';
   if (!params.allowRunAsUser) {
-    return { postedAs: 'CLIPBOARD', commentId: null };
+    console.warn(
+      `[comment-error] flow=${flow} user=${params.expectedUsername} targetId=${params.targetId} reason=user_actions_not_allowed`
+    );
+    return { postedAs: 'CLIPBOARD', commentId: null, reason: 'user_actions_not_allowed' };
   }
   if (!isT1(params.targetId) && !isT3(params.targetId)) {
-    return { postedAs: 'CLIPBOARD', commentId: null };
+    console.warn(
+      `[comment-error] flow=${flow} user=${params.expectedUsername} targetId=${params.targetId} reason=invalid_target_id`
+    );
+    return { postedAs: 'CLIPBOARD', commentId: null, reason: 'invalid_target_id' };
   }
 
   const exec: UserCommentExecutor =
@@ -537,14 +748,25 @@ export async function submitUserOnlyComment(params: {
       actualAuthor.toLowerCase() !== params.expectedUsername.trim().toLowerCase()
     ) {
       if (created.delete) {
-        await created.delete().catch(() => undefined);
+        await created.delete().catch((delErr) => {
+          const delMsg = delErr instanceof Error ? delErr.message : String(delErr);
+          console.warn(
+            `[comment-error] flow=${flow} user=${params.expectedUsername} targetId=${params.targetId} commentId=${created.id} reason=unexpected_author_delete_failed detail=${delMsg}`
+          );
+        });
       }
-      return { postedAs: 'CLIPBOARD', commentId: null };
+      console.warn(
+        `[comment-error] flow=${flow} user=${params.expectedUsername} targetId=${params.targetId} actualAuthor=${actualAuthor ?? 'unknown'} reason=unexpected_author_deleted`
+      );
+      return { postedAs: 'CLIPBOARD', commentId: null, reason: 'unexpected_author_deleted' };
     }
     return { postedAs: 'USER', commentId: created.id };
   } catch (err) {
-    console.warn('[share] User comment unavailable; returning clipboard fallback:', err);
-    return { postedAs: 'CLIPBOARD', commentId: null };
+    const detail = err instanceof Error ? err.message : String(err);
+    console.warn(
+      `[comment-error] flow=${flow} user=${params.expectedUsername} targetId=${params.targetId} reason=submit_comment_failed detail=${detail}`
+    );
+    return { postedAs: 'CLIPBOARD', commentId: null, reason: 'submit_comment_failed' };
   }
 }
 
@@ -567,6 +789,7 @@ export async function submitDailyShareComment(params: {
   parentId: string | null;
   targetType: 'pinned-reply' | 'top-level';
   commentText: string;
+  reason?: string | undefined;
 }> {
   const { gridString } = buildWordleEmojiGrid({
     sequence: params.sequence && params.sequence.length > 0 ? params.sequence : ALPHABET,
@@ -603,7 +826,16 @@ export async function submitDailyShareComment(params: {
         : null;
 
   if (!targetId) {
-    return { postedAs: 'CLIPBOARD', parentId: null, targetType, commentText: core };
+    console.warn(
+      `[comment-error] flow=daily-share user=${params.username} postId=${params.postId} pinnedCommentId=${String(params.pinnedCommentId ?? 'none')} targetType=${targetType} reason=missing_target_id`
+    );
+    return {
+      postedAs: 'CLIPBOARD',
+      parentId: null,
+      targetType,
+      commentText: core,
+      reason: 'missing_target_id',
+    };
   }
 
   const outcome = await submitUserOnlyComment({
@@ -611,6 +843,7 @@ export async function submitDailyShareComment(params: {
     text: core,
     expectedUsername: params.username,
     allowRunAsUser: params.allowRunAsUser,
+    flow: 'daily-share',
     executor: params.executor,
   });
 
@@ -619,11 +852,13 @@ export async function submitDailyShareComment(params: {
     parentId: outcome.postedAs === 'USER' ? targetId : null,
     targetType,
     commentText: core,
+    reason: outcome.reason,
   };
 }
 
 export async function submitChallengeSuggestionComment(params: {
   postId: string;
+  pinnedCommentId?: string | null | undefined;
   username: string;
   kind: 'solo' | 'duel';
   rule: SuggestedChallengeRule;
@@ -631,29 +866,54 @@ export async function submitChallengeSuggestionComment(params: {
   name?: string | undefined;
   allowRunAsUser: boolean;
   executor?: UserCommentExecutor | undefined;
-}): Promise<{ postedAs: 'USER' | 'CLIPBOARD'; commentText: string }> {
+}): Promise<{
+  postedAs: 'USER' | 'CLIPBOARD';
+  parentId: string | null;
+  commentId: string | null;
+  commentText: string;
+  reason?: string | undefined;
+}> {
   const command = formatChallengeSuggestionComment({
     kind: params.kind,
     rule: params.rule,
     limitSec: params.limitSec,
     name: params.name,
   });
-  const candidateId = params.postId.startsWith('t3_') ? params.postId : `t3_${params.postId}`;
-  if (!isT3(candidateId)) {
-    return { postedAs: 'CLIPBOARD', commentText: command };
+
+  const candidatePinnedId = params.pinnedCommentId
+    ? params.pinnedCommentId.startsWith('t1_')
+      ? params.pinnedCommentId
+      : `t1_${params.pinnedCommentId}`
+    : null;
+
+  if (!candidatePinnedId || !isT1(candidatePinnedId)) {
+    console.warn(
+      `[comment-error] flow=suggest user=${params.username} postId=${params.postId} pinnedCommentId=${String(params.pinnedCommentId ?? 'none')} reason=missing_pinned_comment_id`
+    );
+    return {
+      postedAs: 'CLIPBOARD',
+      parentId: null,
+      commentId: null,
+      commentText: command,
+      reason: 'missing_pinned_comment_id',
+    };
   }
 
   const outcome = await submitUserOnlyComment({
-    targetId: candidateId,
+    targetId: candidatePinnedId,
     text: command,
     expectedUsername: params.username,
     allowRunAsUser: params.allowRunAsUser,
+    flow: 'suggest',
     executor: params.executor,
   });
 
   return {
     postedAs: outcome.postedAs,
+    parentId: outcome.postedAs === 'USER' ? candidatePinnedId : null,
+    commentId: outcome.commentId,
     commentText: command,
+    reason: outcome.reason,
   };
 }
 
@@ -663,7 +923,7 @@ export async function pickTopChallengeSuggestionFromPost(
   const candidateId = postId.startsWith('t3_') ? postId : `t3_${postId}`;
   if (!isT3(candidateId)) return null;
   try {
-    const comments = await reddit
+    const topLevelComments = await reddit
       .getComments({
         postId: candidateId,
         sort: 'top',
@@ -672,8 +932,31 @@ export async function pickTopChallengeSuggestionFromPost(
       })
       .all();
 
+    const allComments = [...topLevelComments];
+    const seenIds = new Set(topLevelComments.map((c) => c.id));
+
+    // Also scan replies under the post's pinned daily results comment where !challenge replies live.
+    const pinnedId = await redis.get(REDIS_KEYS.pinnedComment(candidateId)).catch(() => undefined);
+    if (pinnedId && isT1(pinnedId)) {
+      try {
+        const pinnedComment = await reddit.getCommentById(pinnedId);
+        const replies = await pinnedComment.replies.all();
+        for (const r of replies) {
+          if (!seenIds.has(r.id)) {
+            seenIds.add(r.id);
+            allComments.push(r);
+          }
+        }
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        console.warn(
+          `[comment-error] flow=suggest-scan postId=${candidateId} pinnedCommentId=${pinnedId} reason=${detail}`
+        );
+      }
+    }
+
     let best: CommunityChallengeSpec | null = null;
-    for (const c of comments) {
+    for (const c of allComments) {
       if (c.removed || c.spam) continue;
       const author = c.authorName?.trim();
       if (!author || author === '[deleted]' || author === 'AutoModerator') continue;
@@ -691,7 +974,8 @@ export async function pickTopChallengeSuggestionFromPost(
     }
     return best;
   } catch (err) {
-    console.warn(`[challenge] Failed scanning comments on ${candidateId}:`, err);
+    const detail = err instanceof Error ? err.message : String(err);
+    console.warn(`[comment-error] flow=suggest-scan postId=${candidateId} reason=${detail}`);
     return null;
   }
 }

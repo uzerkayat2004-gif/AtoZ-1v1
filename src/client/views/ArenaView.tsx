@@ -3853,8 +3853,10 @@ function ArenaRoundRunner({
               >
                 {ruleAutoPlay.phase === 'loading'
                   ? 'Loading rules...'
-                  : ruleAutoPlay.mutedFallbackSec !== null
-                    ? `Captions · Starting in ${ruleAutoPlay.mutedFallbackSec}s`
+                  : ruleAutoPlay.phase === 'fallback' || ruleAutoPlay.mutedFallbackSec !== null
+                    ? ruleAutoPlay.mutedFallbackSec !== null
+                      ? `Captions only · Starting in ${ruleAutoPlay.mutedFallbackSec}s`
+                      : 'Captions only'
                     : ruleAutoPlay.ruleIds.length > 1
                       ? `Rule ${ruleAutoPlay.activeIndex + 1} of ${ruleAutoPlay.ruleIds.length}`
                       : 'Listening…'}

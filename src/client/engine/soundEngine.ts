@@ -459,6 +459,44 @@ export class SoundEngine {
     }
   }
 
+  private lastAudioErrorSent = new Map<string, number>();
+
+  private reportAudioError(params: {
+    category: string;
+    reason: string;
+    file?: string | undefined;
+    detail?: string | undefined;
+  }): void {
+    const key = `${params.category}:${params.reason}`;
+    const now = Date.now();
+    const prev = this.lastAudioErrorSent.get(key) ?? 0;
+    if (now - prev < 5000) return;
+    this.lastAudioErrorSent.set(key, now);
+
+    console.warn(
+      `[audio-error] category=${params.category} reason=${params.reason} file=${params.file ?? 'none'}${params.detail ? ` detail=${params.detail}` : ''}`
+    );
+
+    if (typeof window !== 'undefined' && typeof fetch === 'function') {
+      try {
+        void Promise.resolve(
+          fetch('/api/telemetry/audio-error', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              category: params.category,
+              reason: params.reason,
+              file: params.file ?? 'none',
+              ...(params.detail ? { detail: params.detail } : {}),
+            }),
+          })
+        ).catch(() => undefined);
+      } catch {
+        // Telemetry must never interrupt audio fallback
+      }
+    }
+  }
+
   private isMusicAudible(): boolean {
     return (
       !this.mix.masterMuted &&
@@ -1878,6 +1916,11 @@ export class SoundEngine {
         .then(async (res) => {
           if (!res.ok) {
             console.info(`[voice] manifest url=${manifestUrl} ok=false error=HTTP_${res.status}`);
+            this.reportAudioError({
+              category: 'manifest',
+              reason: `HTTP_${res.status}`,
+              file: VOICE_MANIFEST_REL,
+            });
             this.voiceManifest = [];
             return;
           }
@@ -1892,6 +1935,12 @@ export class SoundEngine {
         .catch((err) => {
           const msg = err instanceof Error ? err.message : 'manifest fetch failed';
           console.info(`[voice] manifest url=${manifestUrl} ok=false error=${msg}`);
+          this.reportAudioError({
+            category: 'manifest',
+            reason: 'manifest_fetch_failed',
+            file: VOICE_MANIFEST_REL,
+            detail: msg,
+          });
           this.voiceManifest = [];
         });
     }
@@ -2060,6 +2109,12 @@ export class SoundEngine {
     );
     if (!exactMatch) {
       opts?.onPlaybackState?.('fallback', 'missing_feature_explainer_clip');
+      this.reportAudioError({
+        category: clipCategory,
+        reason: 'missing_feature_explainer_clip',
+        file: 'none',
+        detail: `char=${targetChar}`,
+      });
       return {
         ok: false,
         category: clipCategory,
@@ -2260,6 +2315,12 @@ export class SoundEngine {
     }
     if (entries === null) {
       opts?.onPlaybackState?.('fallback', 'load_timeout');
+      this.reportAudioError({
+        category,
+        reason: 'load_timeout',
+        file: VOICE_MANIFEST_REL,
+        detail: 'manifest_timeout',
+      });
       if (opts?.captionOverride && !opts?.suppressCaption) {
         this.emitCaption(category, opts.captionOverride, 3600, { skippable: true });
       }
@@ -2271,6 +2332,11 @@ export class SoundEngine {
       opts?.onPlaybackState?.('fallback', 'no_manifest_entries');
       if (!isCountdownLine) {
         console.info(`[voice] category=${category} file=none ok=false error=no_manifest_entries`);
+        this.reportAudioError({
+          category,
+          reason: 'no_manifest_entries',
+          file: 'none',
+        });
       }
       return { ok: false, category, file: 'none', error: 'no_manifest_entries' };
     }
@@ -2427,6 +2493,11 @@ export class SoundEngine {
         });
       }
       console.info(`[voice] category=${category} file=${pick.file} ok=false error=audiocontext_locked`);
+      this.reportAudioError({
+        category,
+        reason: 'audiocontext_locked',
+        file: pick.file,
+      });
       return {
         ok: false,
         category,
@@ -2463,6 +2534,11 @@ export class SoundEngine {
           });
         }
         console.info(`[voice] category=${category} file=${pick.file} ok=false error=${errMsg}`);
+        this.reportAudioError({
+          category,
+          reason: errMsg,
+          file: pick.file,
+        });
         return {
           ok: false,
           category,

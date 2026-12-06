@@ -98,6 +98,8 @@ export function formatPinnedDailyResultsComment(params: {
   formattedDate: string;
   soloName: string;
   soloRows: readonly PinnedLeaderboardEntry[];
+  duelName?: string | undefined;
+  duelRows?: readonly PinnedLeaderboardEntry[] | undefined;
   twistName?: string | undefined;
   twistRows?: readonly PinnedLeaderboardEntry[] | undefined;
   isFinal: boolean;
@@ -108,7 +110,7 @@ export function formatPinnedDailyResultsComment(params: {
 
   const subtitle = params.isFinal
     ? 'Day closed! Final Top 10 leaderboard below.'
-    : 'Reply with your run from inside the game using **Post my result**!';
+    : 'Reply with your run from inside the game using **Post my result** or suggest tomorrow\'s challenge!';
 
   const formatSection = (title: string, rows: readonly PinnedLeaderboardEntry[]) => {
     if (rows.length === 0) {
@@ -124,6 +126,15 @@ export function formatPinnedDailyResultsComment(params: {
     `${heading}\n${subtitle}`,
     formatSection(`Daily Solo · ${params.soloName} (Top 10)`, params.soloRows),
   ];
+
+  if (params.duelRows && params.duelRows.length > 0) {
+    sections.push(
+      formatSection(
+        `Daily 1v1${params.duelName ? ` · ${params.duelName}` : ''} (Top 10)`,
+        params.duelRows
+      )
+    );
+  }
 
   if (params.twistRows && params.twistRows.length > 0) {
     sections.push(
