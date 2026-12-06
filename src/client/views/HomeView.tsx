@@ -958,11 +958,11 @@ export function HomeView({
                 <button
                   type="button"
                   onClick={loggedIn ? onStartDuelDaily : onRequireLogin}
-                  className="btn btn-secondary btn-sm w-full shrink-0 sm:w-auto"
+                  className="btn btn-primary btn-card-cta w-full shrink-0 sm:w-auto"
                   data-testid="today-1v1-btn"
                 >
                   {!loggedIn ? 'Log in' : '1v1 Me'}
-                  <ArrowRight className="h-3.5 w-3.5" />
+                  <ArrowRight className="h-4 w-4" />
                 </button>
               </div>
 
@@ -997,29 +997,31 @@ export function HomeView({
                     className="space-y-2.5"
                     data-testid="home-more-content"
                   >
-                    {/* Twist, Troll & Cup Top 3 Mini-Boards */}
+                    {/* Twist, Troll & Cup Top 3 Mini-Boards (real players only, no bots) */}
                     {(() => {
-                      const twistRows = init.boards['today-twist']?.rows.slice(0, 3) ?? [];
-                      const trollRows = init.boards['today-troll']?.rows.slice(0, 3) ?? [];
-                      const hasCupChampion = Boolean(
-                        cupSummary.topPodium?.some((p) => p.placeLabel === '#1')
-                      );
-                      const cupRows = hasCupChampion
-                        ? (cupSummary.topPodium ?? []).slice(0, 3).map((p) => ({
-                            username: p.username,
-                            displayValue: p.displayValue || p.placeLabel,
-                            isBot: p.isBot,
-                          }))
-                        : [];
+                      const isHumanRowId = (uid: string) =>
+                        !uid.startsWith('bot:') && !uid.startsWith('bot-') && !uid.startsWith('cupbot-');
+                      const twistRows = (init.boards['today-twist']?.rows ?? [])
+                        .filter((r) => isHumanRowId(r.userId))
+                        .slice(0, 3);
+                      const trollRows = (init.boards['today-troll']?.rows ?? [])
+                        .filter((r) => isHumanRowId(r.userId))
+                        .slice(0, 3);
+                      const cupRows = (cupSummary.topPodium ?? [])
+                        .filter((p) => !p.isBot && isHumanRowId(p.userId))
+                        .slice(0, 3)
+                        .map((p) => ({
+                          displayName: `u/${p.username}`,
+                          displayValue: p.displayValue || p.placeLabel,
+                        }));
 
                       const moreBoards = [
                         {
                           id: 'twist',
                           title: 'Twist',
                           rows: twistRows.map((r) => ({
-                            username: r.username,
+                            displayName: `u/${r.username}`,
                             displayValue: r.displayValue,
-                            isBot: false,
                           })),
                           youText:
                             twistStatus.completed && twistStatus.rank !== null
@@ -1030,9 +1032,8 @@ export function HomeView({
                           id: 'troll',
                           title: 'Troll',
                           rows: trollRows.map((r) => ({
-                            username: r.username,
+                            displayName: `u/${r.username}`,
                             displayValue: r.displayValue,
-                            isBot: false,
                           })),
                           youText:
                             trollStatus?.completed && trollStatus.rank !== null
@@ -1055,38 +1056,48 @@ export function HomeView({
                           {moreBoards.map((board) => (
                             <div
                               key={board.id}
-                              className="subtile flex flex-col justify-between gap-2 rounded-2xl p-3"
+                              className="subtile flex min-h-[132px] flex-col rounded-2xl p-3"
                               data-testid={`home-more-board-${board.id}`}
                             >
-                              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+                              <div className="mb-2 flex items-center justify-between gap-2">
                                 <span className="font-mono text-[11px] font-extrabold uppercase tracking-wider text-accent">
                                   {board.title} Top 3
                                 </span>
-                                <span className="sr-only"> · </span>
-                                <span className="font-mono text-[10px] font-bold text-ink-3">
-                                  You: {board.youText}
-                                </span>
                               </div>
                               {board.rows.length === 0 ? (
-                                <p className="text-xs font-medium text-ink-3">No #1 yet</p>
+                                <div
+                                  className="flex flex-1 items-center justify-center py-2 text-center"
+                                  data-testid={`home-more-board-empty-${board.id}`}
+                                >
+                                  <p className="text-xs font-medium text-ink-3">No scores yet</p>
+                                </div>
                               ) : (
-                                <div className="space-y-1">
+                                <div className="flex-1 space-y-1.5">
                                   {board.rows.map((row, idx) => (
                                     <div
                                       key={`${board.id}-${idx}`}
-                                      className="flex items-start justify-between gap-2 text-xs"
+                                      className="grid grid-cols-[1.5rem_minmax(0,1fr)_auto] items-center gap-2 font-sans text-xs tabular-nums"
                                     >
-                                      <span className="min-w-0 flex-1 break-words text-[11px] font-bold leading-tight text-ink sm:text-xs">
-                                        #{idx + 1}{' '}
-                                        {row.isBot ? `${row.username} [BOT]` : `u/${row.username}`}
+                                      <span className="font-bold text-ink-3">#{idx + 1}</span>
+                                      <span
+                                        className="min-w-0 truncate font-bold text-ink"
+                                        title={row.displayName}
+                                      >
+                                        {row.displayName}
                                       </span>
-                                      <span className="shrink-0 font-mono text-[11px] font-extrabold text-ink-2">
+                                      <span className="shrink-0 text-right font-semibold text-ink-2">
                                         {row.displayValue}
                                       </span>
                                     </div>
                                   ))}
                                 </div>
                               )}
+                              <div
+                                className="mt-2 border-t border-line pt-1.5 font-sans text-[11px] font-semibold text-ink-3"
+                                data-testid={`home-more-board-you-${board.id}`}
+                              >
+                                You: {board.youText}
+                              </div>
                             </div>
                           ))}
                         </div>
@@ -1132,11 +1143,11 @@ export function HomeView({
                       <button
                         type="button"
                         onClick={loggedIn ? onStartTwistDaily : onRequireLogin}
-                        className="btn btn-secondary btn-sm w-full shrink-0 sm:w-auto"
+                        className="btn btn-primary btn-card-cta w-full shrink-0 sm:w-auto"
                         data-testid="play-twist-btn"
                       >
                         {loggedIn ? 'Play Twist' : 'Log in'}
-                        <ArrowRight className="h-3.5 w-3.5" />
+                        <ArrowRight className="h-4 w-4" />
                       </button>
                     </div>
 
@@ -1183,7 +1194,7 @@ export function HomeView({
                         <button
                           type="button"
                           onClick={loggedIn ? onStartTrollDaily : onRequireLogin}
-                          className="btn btn-secondary btn-sm w-full shrink-0 sm:w-auto"
+                          className="btn btn-primary btn-card-cta w-full shrink-0 sm:w-auto"
                           data-testid="play-troll-btn"
                         >
                           {!loggedIn
@@ -1191,7 +1202,7 @@ export function HomeView({
                             : trollStatus.completed
                               ? 'Replay Troll'
                               : 'Play Troll'}
-                          <ArrowRight className="h-3.5 w-3.5" />
+                          <ArrowRight className="h-4 w-4" />
                         </button>
                       </div>
                     )}
@@ -1259,20 +1270,20 @@ export function HomeView({
                               }
                             })
                           }
-                          className="btn btn-primary btn-sm w-full shrink-0 sm:w-auto"
+                          className="btn btn-primary btn-card-cta w-full shrink-0 sm:w-auto"
                           data-testid="today-cup-action-btn"
                         >
-                          <Play className="h-3.5 w-3.5 fill-current" />
+                          <Play className="h-4 w-4 fill-current" />
                           {cupStartingMatch ? 'Starting...' : 'Play Match'}
                         </button>
                       ) : cupDecided ? (
                         <button
                           type="button"
                           onClick={() => switchTab('cup')}
-                          className="btn btn-secondary btn-sm w-full shrink-0 sm:w-auto"
+                          className="btn btn-primary btn-card-cta w-full shrink-0 sm:w-auto"
                           data-testid="today-cup-action-btn"
                         >
-                          <Play className="h-3.5 w-3.5 fill-current" />
+                          <Play className="h-4 w-4 fill-current" />
                           Watch Final
                         </button>
                       ) : cupSummary.canJoin && !cupSummary.joined ? (
@@ -1285,21 +1296,21 @@ export function HomeView({
                               else onJoinCup();
                             })
                           }
-                          className="btn btn-primary btn-sm w-full shrink-0 sm:w-auto"
+                          className="btn btn-primary btn-card-cta w-full shrink-0 sm:w-auto"
                           data-testid="today-cup-action-btn"
                         >
                           {!loggedIn ? 'Log in' : cupJoining ? 'Joining...' : 'Join Cup'}
-                          <ArrowRight className="h-3.5 w-3.5" />
+                          <ArrowRight className="h-4 w-4" />
                         </button>
                       ) : (
                         <button
                           type="button"
                           onClick={() => switchTab('cup')}
-                          className="btn btn-secondary btn-sm w-full shrink-0 sm:w-auto"
+                          className="btn btn-primary btn-card-cta w-full shrink-0 sm:w-auto"
                           data-testid="today-cup-action-btn"
                         >
                           View Cup
-                          <ArrowRight className="h-3.5 w-3.5" />
+                          <ArrowRight className="h-4 w-4" />
                         </button>
                       )}
                     </div>

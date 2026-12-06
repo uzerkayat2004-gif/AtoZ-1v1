@@ -920,10 +920,10 @@ export function MyChallengesView({
                     type="button"
                     disabled={openingId === item.challengeId}
                     onClick={() => handleOpen(item.challengeId)}
-                    className="btn btn-primary btn-sm"
+                    className="btn btn-primary btn-card-cta"
                     data-testid={`my-challenge-open-${item.challengeId}`}
                   >
-                    <ExternalLink className="h-3.5 w-3.5" />
+                    <ExternalLink className="h-4 w-4" />
                     Open
                   </button>
 

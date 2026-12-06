@@ -14,7 +14,7 @@ import {
   getYesterdayDayKey,
   isValidDayKey,
 } from '../../shared/calendar';
-import { BOARD_CONFIG, ELO_CONFIG } from '../../shared/config';
+import { BOARD_CONFIG, ELO_CONFIG, GAME_CONFIG } from '../../shared/config';
 import { resolveCustomChallengeIdForPost } from '../../shared/challengeRouting';
 import {
   analyzeKeyLogHeatmap,
@@ -130,6 +130,7 @@ import {
   getTwistBossTargetForDay,
   getTwistStatus,
   getVoiceSessionState,
+  incrementHumanWinsBoards,
   issueRaceToken,
   issueTwistRaceToken,
   markPlayerRacedToday,
@@ -885,6 +886,20 @@ api.post('/solo/finish', async (c) => {
           dayKey: token.dayKey,
           streak: streakRes.streak,
         });
+      }
+
+      if (!effectiveFlaggedUnverified && !token.countdownSprint) {
+        const sprintCandidateMs =
+          token.sequence.length === GAME_CONFIG.alphabetLength
+            ? effectiveTimeMs
+            : (validation.equivalent26Ms ?? effectiveTimeMs);
+        await updateSprintPbIfFaster(
+          player.userId,
+          sprintCandidateMs,
+          false,
+          nowMs,
+          token.sequence.length === GAME_CONFIG.alphabetLength ? offsetsMs : undefined
+        );
       }
 
       if (boardRes.recorded && !effectiveFlaggedUnverified && (rank === null || rank <= 3)) {
@@ -2288,6 +2303,11 @@ api.post('/twist/finish', async (c) => {
         postIdFallback: context.postId,
       });
     }
+  }
+  if (beatBoss && !validation.flaggedUnverified) {
+    await incrementHumanWinsBoards(player.userId, token.dayKey, token.dayKey.slice(0, 7)).catch(
+      () => undefined
+    );
   }
   await appendProfileRecentMatch(player.userId, {
     id: token.raceId,

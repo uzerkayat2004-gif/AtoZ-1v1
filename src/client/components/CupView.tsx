@@ -706,9 +706,9 @@ export function CupView({
                 <button
                   type="button"
                   onClick={handleWatchGrandFinal}
-                  className="btn btn-primary btn-sm"
+                  className="btn btn-primary btn-card-cta"
                 >
-                  <Play className="h-3.5 w-3.5 fill-current" />
+                  <Play className="h-4 w-4 fill-current" />
                   Watch the Grand Final
                 </button>
               )}

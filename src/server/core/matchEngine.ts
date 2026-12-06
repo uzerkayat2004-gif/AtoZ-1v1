@@ -588,8 +588,9 @@ async function applyMatchCompletionRewards(
     return match;
   }
 
-  // Human vs Human wins count toward Wins Today & Wins This Month (Bots never count)
-  if (!hasBot) {
+  // Human wins in official Ranked 1v1 and Daily 1v1 count toward Wins Today & Wins This Month (Bots never appear on boards)
+  const winnerParticipant = match.players.find((p) => p.userId === winnerId);
+  if (winnerParticipant && !winnerParticipant.isBot && !match.unrankedBotFallback) {
     await incrementHumanWinsBoards(winnerId, match.dayKey, monthKey);
   }
 

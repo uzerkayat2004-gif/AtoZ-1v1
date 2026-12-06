@@ -52,6 +52,7 @@ import {
   createRandomId,
   incrementCupChampionWin,
   incrementCupPodium,
+  incrementHumanWinsBoards,
   markPlayerRacedToday,
   recordFlaggedRun,
   tryAcquireAtomicLock,
@@ -472,14 +473,15 @@ export async function getCupSummaryForInit(
   const topPodium: NonNullable<CupSummary['topPodium']> = [];
   const seenPodium = new Set<string>();
   const pushPodium = (p: CupParticipant | null | undefined, placeLabel: string, displayValue: string) => {
-    if (!p || seenPodium.has(p.userId)) return;
+    // Bots must never appear on any Top 3 podium.
+    if (!p || p.isBot || seenPodium.has(p.userId)) return;
     seenPodium.add(p.userId);
     topPodium.push({
       placeLabel,
       userId: p.userId,
       username: p.username,
       snoovatarUrl: p.snoovatarUrl,
-      isBot: p.isBot,
+      isBot: false,
       displayValue,
     });
   };
@@ -823,6 +825,16 @@ async function finalizeCupSittingInState(params: {
 
   if (!finalMatch) {
     throw new Error('Cup match not found after finalizing.');
+  }
+
+  // Real human Cup match wins count toward Most Wins (Today & This Month)
+  if (
+    finalMatch.status === 'finished' &&
+    !finalMatch.forfeitReason &&
+    finalMatch.winnerUserId &&
+    finalMatch.winnerUserId === profile.userId
+  ) {
+    await incrementHumanWinsBoards(profile.userId, dayKey, dayKey.slice(0, 7)).catch(() => undefined);
   }
 
   return {

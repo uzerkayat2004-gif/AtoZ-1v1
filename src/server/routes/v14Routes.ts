@@ -82,6 +82,7 @@ import {
   getProfile,
   getTrollGremlinTargetForDay,
   getUserRulePbGhosts,
+  incrementHumanWinsBoards,
   issueTrollRaceToken,
   markPlayerRacedToday,
   markVoiceExplainerSeen,
@@ -431,6 +432,11 @@ v14Routes.post('/troll/finish', async (c) => {
       timeMs: totalTimeMs,
       dayKey: token.dayKey,
     });
+  }
+  if (beatGremlin && !validation.flaggedUnverified) {
+    await incrementHumanWinsBoards(player.userId, token.dayKey, token.dayKey.slice(0, 7)).catch(
+      () => undefined
+    );
   }
   await appendProfileRecentMatch(player.userId, {
     id: token.raceId,
