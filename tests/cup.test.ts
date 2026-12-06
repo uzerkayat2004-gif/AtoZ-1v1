@@ -163,26 +163,33 @@ describe('Daily Cup tournament engine', () => {
     expect(resOnePlayed.winnerUserId).toBe(openA.p1!.userId);
     expect(resOnePlayed.forfeitReason).toBe('no-show-p2');
 
-    // Forfeit rule 2: neither played -> better (lower number) seed advances
-    const neitherPlayed = applyMatchForfeit({ ...openA, playedBy: [] });
-    const betterSeed =
-      openA.p1!.seed <= openA.p2!.seed ? openA.p1!.userId : openA.p2!.userId;
-    expect(neitherPlayed.winnerUserId).toBe(betterSeed);
-    expect(neitherPlayed.forfeitReason).toBe('double-no-show-seed');
+    // Forfeit rule 2: human vs human double no-show awards NO human a free win
+    const doubleNoShow = applyMatchForfeit({ ...openA, playedBy: [] });
+    expect(doubleNoShow.status).toBe('finished');
+    expect(doubleNoShow.winnerUserId).toBeNull();
+    expect(doubleNoShow.forfeitReason).toBe('double-no-show-seed');
 
-    // Full GSL closure when window ends resolves 1st seed, 2nd seed, and 2 eliminated players
+    // Forfeit rule 3: human vs bot no-show is a forfeit loss for the human, NEVER a win
+    const singleHumanCup = buildInitialCupGroups({ dayKey: '2026-11-30', humans: [humans[0]!] });
+    const groupWithBot = singleHumanCup.groups[0]!;
+    const humanVsBot = groupWithBot.matches[0];
+    expect(humanVsBot.p1?.isBot).toBe(false);
+    expect(humanVsBot.p2?.isBot).toBe(true);
+    const humanNoShowVsBot = applyMatchForfeit({ ...humanVsBot, playedBy: [] });
+    expect(humanNoShowVsBot.status).toBe('finished');
+    expect(humanNoShowVsBot.winnerUserId).toBe(humanVsBot.p2!.userId);
+    expect(humanNoShowVsBot.forfeitReason).toBe('no-show-p1');
+
+    // Full GSL closure when window ends resolves cleanly without awarding any human a free no-show win
     const resolved = resolveGslGroupStep({
-      group: group0,
+      group: groupWithBot,
       forceCloseForfeits: true,
       bestHumanMsToday: 4200,
       sittings: {},
     });
     expect(resolved.firstSeedUserId).toBeTruthy();
-    expect(resolved.secondSeedUserId).toBeTruthy();
-    expect(resolved.firstSeedUserId).not.toBe(resolved.secondSeedUserId);
-    expect(resolved.eliminatedUserIds).toHaveLength(2);
+    expect(resolved.firstSeedUserId).not.toBe(humanVsBot.p1!.userId);
     expect(resolved.eliminatedUserIds).not.toContain(resolved.firstSeedUserId);
-    expect(resolved.eliminatedUserIds).not.toContain(resolved.secondSeedUserId);
   });
 
   it('scales bot difficulty by round and guarantees Grand Final bots are imperfect', () => {

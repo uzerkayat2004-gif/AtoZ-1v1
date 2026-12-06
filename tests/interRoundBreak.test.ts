@@ -749,7 +749,7 @@ describe('AtoZ v0.0.28 Inter-round 30s break & Ready gate', () => {
     const dayKey = '2026-12-02';
     const dayStartUtc = Date.parse(`${dayKey}T00:00:00.000Z`);
     const signupTime = dayStartUtc + 60 * 60 * 1000; // 01:00 UTC (signup window)
-    const groupsTime = dayStartUtc + 12 * 60 * 60 * 1000 + 5 * 60 * 1000; // 12:05 UTC (groups window)
+    const groupsTime = dayStartUtc + 7 * 60 * 60 * 1000; // 07:00 UTC (inside +6h..+12h groups window)
 
     const profile = makeProfile('t2_p1', 'alice');
     const joined = await joinTodaysCup(dayKey, profile, signupTime);
@@ -860,9 +860,9 @@ describe('AtoZ v0.0.28 Inter-round 30s break & Ready gate', () => {
     const dayKey2 = '2026-12-03';
     const d2Start = Date.parse(`${dayKey2}T00:00:00.000Z`);
     await joinTodaysCup(dayKey2, profile2, d2Start + 60 * 60 * 1000);
-    const view2 = await getCupTournamentView(dayKey2, profile2.userId, d2Start + 12 * 60 * 60 * 1000 + 60_000);
+    const t2Base = d2Start + 7 * 60 * 60 * 1000 + 60_000; // 07:01 UTC (inside +6h..+12h groups window)
+    const view2 = await getCupTournamentView(dayKey2, profile2.userId, t2Base);
     const match2Id = view2.viewerActiveMatch!.matchId;
-    const t2Base = d2Start + 12 * 60 * 60 * 1000 + 60_000;
     await startCupMatchSession(dayKey2, match2Id, profile2, t2Base);
     const cd2 = await startCupRoundCountdown({
       dayKey: dayKey2,

@@ -21,9 +21,11 @@ import {
   getNextUtcResetMs,
 } from '../../shared/calendar';
 import {
+  countRealHumanMatchesPlayed,
   findBestHumanInCup,
   formatRemainingTimeShort,
   getCupFinalBestTimeMs,
+  getCupGroupStandings,
   getCupSimpleStatusChip,
   getViewerCupSummaryLine,
 } from '../../shared/cup';
@@ -117,8 +119,24 @@ function BracketMatchCard({
   );
   const p1Score = match.p1 ? (match.scores[match.p1.userId] ?? 0) : 0;
   const p2Score = match.p2 ? (match.scores[match.p2.userId] ?? 0) : 0;
+  const isFinished = match.status === 'finished';
   const isWaiting = match.status === 'waiting-p2';
-  const watchable = match.status === 'finished' && match.canWatch;
+  const isNoShow =
+    isFinished &&
+    (match.forfeitReason === 'no-show-p1' ||
+      match.forfeitReason === 'no-show-p2' ||
+      match.forfeitReason === 'double-no-show-seed');
+  const isPlayed = isFinished && !match.forfeitReason && match.rounds.length > 0;
+  const isGrandFinal = match.roundKind === 'final';
+  const watchable = isFinished && match.canWatch && match.rounds.length > 0;
+  const p1IsWinner = Boolean(isFinished && match.winnerUserId && match.winnerUserId === match.p1?.userId);
+  const p2IsWinner = Boolean(isFinished && match.winnerUserId && match.winnerUserId === match.p2?.userId);
+  const p1NoShow =
+    isNoShow &&
+    (match.forfeitReason === 'no-show-p1' || match.forfeitReason === 'double-no-show-seed');
+  const p2NoShow =
+    isNoShow &&
+    (match.forfeitReason === 'no-show-p2' || match.forfeitReason === 'double-no-show-seed');
 
   return (
     <div
@@ -138,52 +156,126 @@ function BracketMatchCard({
           {match.roundLabel}
         </span>
 
-        {watchable ? (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onWatch(match);
-            }}
-            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full bg-accent/15 px-2 py-0.5 font-mono text-[9.5px] font-extrabold text-accent"
+        <div className="flex shrink-0 items-center gap-1">
+          {isFinished ? (
+            <>
+              {isNoShow && (
+                <span
+                  className="inline-flex shrink-0 items-center rounded-full bg-rose-500/15 px-1.5 py-0.5 font-mono text-[9px] font-extrabold text-danger"
+                  data-testid="cup-match-noshow-badge"
+                >
+                  No-show
+                </span>
+              )}
+              <span
+                className="inline-flex shrink-0 items-center rounded-full bg-black/6 px-1.5 py-0.5 font-mono text-[9px] font-extrabold text-ink-2 dark:bg-white/10"
+                data-testid="cup-match-final-badge"
+              >
+                Final
+              </span>
+              {watchable && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onWatch(match);
+                  }}
+                  className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full bg-accent/15 px-2 py-0.5 font-mono text-[9.5px] font-extrabold text-accent"
+                  data-testid="cup-match-watch-btn"
+                >
+                  <Play className="h-2.5 w-2.5 fill-current" />
+                  Watch
+                </button>
+              )}
+            </>
+          ) : isWaiting ? (
+            <span className="inline-flex shrink-0 items-center rounded-full bg-amber-500/15 px-2 py-0.5 font-mono text-[9.5px] font-extrabold text-amber-600 dark:text-amber-300">
+              Waiting
+            </span>
+          ) : (
+            <span
+              className="shrink-0 font-mono text-[9px] font-bold text-ink-3"
+              data-testid="cup-match-window-time"
+            >
+              {formatLocalTimeWithZone(match.windowStartAt)}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {!isFinished ? (
+        <div className="space-y-1">
+          <div className="flex items-center justify-between gap-2">
+            <PlayerNameChip
+              player={match.p1}
+              isSelf={Boolean(viewerId && match.p1?.userId === viewerId)}
+              isWinner={false}
+            />
+          </div>
+          <div
+            className="flex items-center justify-between px-1 font-mono text-[9.5px] font-extrabold uppercase tracking-wider text-ink-3"
+            data-testid="cup-match-vs"
           >
-            <Play className="h-2.5 w-2.5 fill-current" />
-            Watch
-          </button>
-        ) : isWaiting ? (
-          <span className="inline-flex shrink-0 items-center rounded-full bg-amber-500/15 px-2 py-0.5 font-mono text-[9.5px] font-extrabold text-amber-600 dark:text-amber-300">
-            Waiting
-          </span>
-        ) : match.forfeitReason ? (
-          <span className="shrink-0 font-mono text-[9.5px] font-bold text-ink-3">
-            Advance
-          </span>
-        ) : null}
-      </div>
-
-      <div className="space-y-1">
-        <div className="flex items-center justify-between gap-2">
-          <PlayerNameChip
-            player={match.p1}
-            isSelf={Boolean(viewerId && match.p1?.userId === viewerId)}
-            isWinner={Boolean(match.winnerUserId && match.winnerUserId === match.p1?.userId)}
-          />
-          <span className="shrink-0 font-mono text-xs font-extrabold text-ink">
-            {match.status === 'pending' ? '—' : p1Score}
-          </span>
+            <span>vs</span>
+            <span>Ends {formatLocalTimeWithZone(match.windowEndAt)}</span>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <PlayerNameChip
+              player={match.p2}
+              isSelf={Boolean(viewerId && match.p2?.userId === viewerId)}
+              isWinner={false}
+            />
+          </div>
         </div>
+      ) : (
+        <div className="space-y-1">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <PlayerNameChip
+                player={match.p1}
+                isSelf={Boolean(viewerId && match.p1?.userId === viewerId)}
+                isWinner={p1IsWinner}
+              />
+              {p1IsWinner && (
+                <span className="shrink-0 rounded-full bg-win/15 px-1.5 py-0.5 font-mono text-[8.5px] font-extrabold text-win">
+                  {isGrandFinal ? 'Champion' : 'Advances'}
+                </span>
+              )}
+              {p1NoShow && (
+                <span className="shrink-0 font-mono text-[8.5px] font-bold text-danger">
+                  No-show
+                </span>
+              )}
+            </div>
+            <span className="shrink-0 font-mono text-xs font-extrabold text-ink">
+              {isPlayed || isNoShow ? p1Score : '—'}
+            </span>
+          </div>
 
-        <div className="flex items-center justify-between gap-2">
-          <PlayerNameChip
-            player={match.p2}
-            isSelf={Boolean(viewerId && match.p2?.userId === viewerId)}
-            isWinner={Boolean(match.winnerUserId && match.winnerUserId === match.p2?.userId)}
-          />
-          <span className="shrink-0 font-mono text-xs font-extrabold text-ink">
-            {match.status === 'pending' ? '—' : p2Score}
-          </span>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <PlayerNameChip
+                player={match.p2}
+                isSelf={Boolean(viewerId && match.p2?.userId === viewerId)}
+                isWinner={p2IsWinner}
+              />
+              {p2IsWinner && (
+                <span className="shrink-0 rounded-full bg-win/15 px-1.5 py-0.5 font-mono text-[8.5px] font-extrabold text-win">
+                  {isGrandFinal ? 'Champion' : 'Advances'}
+                </span>
+              )}
+              {p2NoShow && (
+                <span className="shrink-0 font-mono text-[8.5px] font-bold text-danger">
+                  No-show
+                </span>
+              )}
+            </div>
+            <span className="shrink-0 font-mono text-xs font-extrabold text-ink">
+              {isPlayed || isNoShow ? p2Score : '—'}
+            </span>
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }
@@ -197,6 +289,7 @@ function GslGroupCard({
   viewerId: string | null;
   onWatch: (m: CupMatch) => void;
 }) {
+  const standings = getCupGroupStandings(group);
   return (
     <div className="card space-y-3 rounded-3xl p-4">
       <div className="flex items-center justify-between gap-2">
@@ -211,6 +304,7 @@ function GslGroupCard({
           const is1st = group.firstSeedUserId === p.userId;
           const is2nd = group.secondSeedUserId === p.userId;
           const isElim = group.eliminatedUserIds.includes(p.userId);
+          const rec = standings[p.userId] ?? { wins: 0, losses: 0, played: 0 };
           return (
             <div
               key={p.userId}
@@ -223,16 +317,21 @@ function GslGroupCard({
                 isSelf={p.userId === viewerId}
                 isWinner={is1st || is2nd}
               />
-              {is1st && (
-                <span className="shrink-0 rounded-full bg-win/15 px-1.5 py-0.5 font-mono text-[9px] font-extrabold text-win">
-                  1st
+              <div className="flex shrink-0 items-center gap-1">
+                <span className="font-mono text-[9.5px] font-bold text-ink-3">
+                  {rec.wins}-{rec.losses}
                 </span>
-              )}
-              {is2nd && (
-                <span className="shrink-0 rounded-full bg-accent/15 px-1.5 py-0.5 font-mono text-[9px] font-extrabold text-accent">
-                  2nd
-                </span>
-              )}
+                {is1st && (
+                  <span className="shrink-0 rounded-full bg-win/15 px-1.5 py-0.5 font-mono text-[9px] font-extrabold text-win">
+                    1st
+                  </span>
+                )}
+                {is2nd && (
+                  <span className="shrink-0 rounded-full bg-accent/15 px-1.5 py-0.5 font-mono text-[9px] font-extrabold text-accent">
+                    2nd
+                  </span>
+                )}
+              </div>
             </div>
           );
         })}
@@ -432,6 +531,7 @@ export function CupView({
   );
   const bestHuman = botsWonCup ? findBestHumanInCup(cup) : null;
   const yourResultLine = getViewerCupSummaryLine(cup, viewerId);
+  const viewerMatchesPlayed = countRealHumanMatchesPlayed(cup, viewerId);
 
   const timelineItems = cup.windows.map((w) => {
     const label =
@@ -634,7 +734,10 @@ export function CupView({
         data-testid="cup-your-result-line"
       >
         <span>{yourResultLine}</span>
-        <span className="font-mono text-[11px] font-bold text-ink-3">
+        <span className="font-mono text-[11px] font-bold text-ink-3" data-testid="cup-matches-played">
+          {cup.joined
+            ? `${viewerMatchesPlayed} ${viewerMatchesPlayed === 1 ? 'match' : 'matches'} played · `
+            : ''}
           {cup.entrants.length} entered today
         </span>
       </div>
@@ -646,7 +749,7 @@ export function CupView({
             <div className="space-y-1">
               <div className="inline-flex items-center gap-1.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-accent">
                 <Swords className="h-3.5 w-3.5" />
-                Your Match · {activeMatch.roundLabel} (Bo{activeMatch.seriesFormat})
+                Your match · {activeMatch.roundLabel} (Bo{activeMatch.seriesFormat})
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-bold text-ink-2">vs</span>
@@ -668,9 +771,10 @@ export function CupView({
                 disabled={startingMatch}
                 onClick={() => onPlayMatch(activeMatch)}
                 className="btn btn-primary btn-lg"
+                data-testid="cup-play-match-btn"
               >
                 <Play className="h-4 w-4 fill-current" />
-                {startingMatch ? 'Starting...' : 'Play match'}
+                {startingMatch ? 'Starting...' : 'Your match: Play'}
               </button>
             ) : viewerAlreadySubmittedActive ? (
               <span className="rounded-full bg-amber-500/15 px-3 py-1.5 font-mono text-xs font-extrabold text-amber-600 dark:text-amber-300">

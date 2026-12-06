@@ -543,6 +543,49 @@ export function applyMatchForfeit(match: CupMatch): CupMatch {
   const p1Played = match.playedBy.includes(p1.userId);
   const p2Played = match.playedBy.includes(p2.userId);
 
+  // Bots never no-show: if a human misses the round window against a bot,
+  // it is always a forfeit loss ("No-show") for the human, never a win.
+  if (!p1.isBot && p2.isBot) {
+    if (p1Played) {
+      return {
+        ...match,
+        status: 'finished',
+        winnerUserId: p1.userId,
+        scores: { [p1.userId]: winsNeeded, [p2.userId]: 0 },
+        forfeitReason: 'no-show-p2',
+        canWatch: false,
+      };
+    }
+    return {
+      ...match,
+      status: 'finished',
+      winnerUserId: p2.userId,
+      scores: { [p1.userId]: 0, [p2.userId]: winsNeeded },
+      forfeitReason: 'no-show-p1',
+      canWatch: false,
+    };
+  }
+  if (p1.isBot && !p2.isBot) {
+    if (p2Played) {
+      return {
+        ...match,
+        status: 'finished',
+        winnerUserId: p2.userId,
+        scores: { [p1.userId]: 0, [p2.userId]: winsNeeded },
+        forfeitReason: 'no-show-p1',
+        canWatch: false,
+      };
+    }
+    return {
+      ...match,
+      status: 'finished',
+      winnerUserId: p1.userId,
+      scores: { [p1.userId]: winsNeeded, [p2.userId]: 0 },
+      forfeitReason: 'no-show-p2',
+      canWatch: false,
+    };
+  }
+
   if (p1Played && !p2Played) {
     return {
       ...match,
@@ -564,15 +607,12 @@ export function applyMatchForfeit(match: CupMatch): CupMatch {
     };
   }
 
-  // Neither played: better seed (lower seed number) advances
-  const p1Wins = p1.seed <= p2.seed;
-  const winner = p1Wins ? p1 : p2;
-  const loser = p1Wins ? p2 : p1;
+  // Neither human played: double no-show — NEVER award a human a free win.
   return {
     ...match,
     status: 'finished',
-    winnerUserId: winner.userId,
-    scores: { [winner.userId]: winsNeeded, [loser.userId]: 0 },
+    winnerUserId: null,
+    scores: { [p1.userId]: 0, [p2.userId]: 0 },
     forfeitReason: 'double-no-show-seed',
     canWatch: false,
   };
@@ -873,15 +913,25 @@ export function resolveGslGroupStep(params: {
   }
 
   const finishMid = (m: CupMatch): CupMatch => {
-    if (!m.p1 || !m.p2) return m;
-    let next = autoResolveBotVsBotIfReady(m, bestHumanMsToday, sittings);
-    if (forceCloseForfeits && next.status !== 'finished') {
-      next = applyMatchForfeit(next);
-      onAdvanceLog?.(
-        `[cup] Group ${params.group.name} ${next.matchId} forfeit-resolved -> ${next.winnerUserId} (${next.forfeitReason ?? 'win'})`
-      );
+    if (!m.p1 && !m.p2) return m;
+    if (m.p1 && m.p2) {
+      let next = autoResolveBotVsBotIfReady(m, bestHumanMsToday, sittings);
+      if (forceCloseForfeits && next.status !== 'finished') {
+        next = applyMatchForfeit(next);
+        onAdvanceLog?.(
+          `[cup] Group ${params.group.name} ${next.matchId} forfeit-resolved -> ${next.winnerUserId ?? 'none'} (${next.forfeitReason ?? 'win'})`
+        );
+      }
+      return next;
     }
-    return next;
+    if (forceCloseForfeits && m.status !== 'finished') {
+      const bye = applyMatchForfeit(m);
+      onAdvanceLog?.(
+        `[cup] Group ${params.group.name} ${bye.matchId} bye -> ${bye.winnerUserId ?? 'none'}`
+      );
+      return bye;
+    }
+    return m;
   };
 
   m3 = finishMid(m3);
@@ -1031,9 +1081,18 @@ export function resolvePlayoffBracketStep(params: {
   nowMs: number;
   bestHumanMsToday: number | null;
   sittings: Record<string, CupSittingRecord>;
+  forceCloseForfeits?: boolean;
   onAdvanceLog?: (msg: string) => void;
 }): { playoffMatches: CupMatch[]; champion: CupParticipant | null } {
-  const { groups, bracketSize, nowMs, bestHumanMsToday, sittings, onAdvanceLog } = params;
+  const {
+    groups,
+    bracketSize,
+    nowMs,
+    bestHumanMsToday,
+    sittings,
+    forceCloseForfeits = true,
+    onAdvanceLog,
+  } = params;
   const next = params.playoffMatches.map((m) => ({ ...m, scores: { ...m.scores } }));
 
   const groupsFinished = groups.every(
@@ -1078,10 +1137,15 @@ export function resolvePlayoffBracketStep(params: {
       if (arrIdx < 0) continue;
       let updated = next[arrIdx]!;
       updated = autoResolveBotVsBotIfReady(updated, bestHumanMsToday, sittings);
-      if (updated.status !== 'finished' && updated.p1 && updated.p2 && nowMs >= updated.windowEndAt) {
+      if (
+        forceCloseForfeits &&
+        updated.status !== 'finished' &&
+        (updated.p1 || updated.p2) &&
+        nowMs >= updated.windowEndAt
+      ) {
         updated = applyMatchForfeit(updated);
         onAdvanceLog?.(
-          `[cup] Playoff ${updated.matchId} window closed -> ${updated.winnerUserId} advances (${updated.forfeitReason ?? 'win'})`
+          `[cup] Playoff ${updated.matchId} window closed -> ${updated.winnerUserId ?? 'none'} (${updated.forfeitReason ?? 'win'})`
         );
       }
       next[arrIdx] = updated;
@@ -1122,10 +1186,10 @@ export function resolvePlayoffBracketStep(params: {
   if (finalIdx >= 0) {
     let f = next[finalIdx]!;
     f = autoResolveBotVsBotIfReady(f, bestHumanMsToday, sittings);
-    if (f.status !== 'finished' && f.p1 && f.p2 && nowMs >= f.windowEndAt) {
+    if (forceCloseForfeits && f.status !== 'finished' && (f.p1 || f.p2) && nowMs >= f.windowEndAt) {
       f = applyMatchForfeit(f);
       onAdvanceLog?.(
-        `[cup] Grand Final ${f.matchId} window closed -> Champion ${f.winnerUserId} (${f.forfeitReason ?? 'win'})`
+        `[cup] Grand Final ${f.matchId} window closed -> Champion ${f.winnerUserId ?? 'none'} (${f.forfeitReason ?? 'win'})`
       );
     }
     next[finalIdx] = f;
@@ -1345,5 +1409,276 @@ export function getViewerCupCeremonyOutcome(
     kind: 'eliminated',
     stageLabel: lost ? (STAGE_DEPTH[lost.roundKind]?.label ?? lost.roundLabel) : 'Groups',
     opponentName: opp?.username,
+  };
+}
+
+/**
+ * Returns true if a finished match involving a human has a fake/simulated result
+ * (e.g., a human awarded a win without playing, a double-no-show seed auto-win,
+ * or a finished non-forfeit human match with zero played rounds).
+ */
+export function isFakeHumanCupMatch(match: CupMatch): boolean {
+  if (match.status !== 'finished') return false;
+  const humans = [match.p1, match.p2].filter((p): p is CupParticipant => Boolean(p && !p.isBot));
+  if (humans.length === 0) return false;
+
+  if (match.forfeitReason === 'double-no-show-seed' && match.winnerUserId !== null) {
+    return true;
+  }
+  for (const h of humans) {
+    if (match.winnerUserId === h.userId && match.forfeitReason !== 'bye') {
+      if (!match.playedBy.includes(h.userId)) return true;
+      if (!match.forfeitReason && match.rounds.length === 0) return true;
+    }
+  }
+  if (!match.forfeitReason && match.rounds.length === 0) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Returns true only if the match was genuinely played by its human participant(s)
+ * with recorded round replays.
+ */
+export function isGenuinePlayedHumanCupMatch(match: CupMatch): boolean {
+  if (match.status !== 'finished' || match.forfeitReason || match.rounds.length === 0) return false;
+  const humans = [match.p1, match.p2].filter((p): p is CupParticipant => Boolean(p && !p.isBot));
+  if (humans.length === 0) return false;
+  return humans.every((h) => match.playedBy.includes(h.userId));
+}
+
+/**
+ * Counts only genuinely played finished matches for a given player (never forfeits,
+ * byes, or unplayed/simulated matches).
+ */
+export function countRealHumanMatchesPlayed(
+  cup: {
+    groups: readonly CupGroup[];
+    playoffMatches: readonly CupMatch[];
+  },
+  userId: string | null
+): number {
+  if (!userId) return 0;
+  const all = [...cup.groups.flatMap((g) => g.matches), ...cup.playoffMatches];
+  let count = 0;
+  for (const m of all) {
+    if (
+      m.status === 'finished' &&
+      !m.forfeitReason &&
+      m.rounds.length > 0 &&
+      m.playedBy.includes(userId) &&
+      (m.p1?.userId === userId || m.p2?.userId === userId)
+    ) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/**
+ * Computes real per-player group standings (wins, losses, played) strictly from
+ * finished group matches with real results (never fake/unplayed matches).
+ */
+export function getCupGroupStandings(
+  group: CupGroup
+): Record<string, { wins: number; losses: number; played: number }> {
+  const table: Record<string, { wins: number; losses: number; played: number }> = {};
+  for (const p of group.participants) {
+    table[p.userId] = { wins: 0, losses: 0, played: 0 };
+  }
+  for (const m of group.matches) {
+    if (m.status !== 'finished' || !m.p1 || !m.p2 || isFakeHumanCupMatch(m)) continue;
+    if (!m.winnerUserId) continue;
+    const winnerId = m.winnerUserId;
+    const loserId = winnerId === m.p1.userId ? m.p2.userId : m.p1.userId;
+    const wRow = table[winnerId];
+    const lRow = table[loserId];
+    if (wRow) {
+      wRow.wins += 1;
+      if (!m.forfeitReason && m.rounds.length > 0) wRow.played += 1;
+    }
+    if (lRow) {
+      lRow.losses += 1;
+      if (!m.forfeitReason && m.rounds.length > 0) lRow.played += 1;
+    }
+  }
+  return table;
+}
+
+function samePair(a: CupMatch, b: CupMatch): boolean {
+  if (!a.p1 || !a.p2 || !b.p1 || !b.p2) return false;
+  return (
+    (a.p1.userId === b.p1.userId && a.p2.userId === b.p2.userId) ||
+    (a.p1.userId === b.p2.userId && a.p2.userId === b.p1.userId)
+  );
+}
+
+/**
+ * Detects and repairs any Cup state that contains fake/simulated human match results
+ * (such as old double-no-show-seed human auto-wins or instant playoff forfeits).
+ * Preserves every genuine played human match (e.g. a real opening win) and rebuilds
+ * downstream slots cleanly so the player resumes from the first match they haven't played.
+ */
+export function repairFakeHumanCupState(params: {
+  dayKey: string;
+  bracketSize: CupBracketSize;
+  groups: readonly CupGroup[];
+  playoffMatches: readonly CupMatch[];
+  sittings: Record<string, CupSittingRecord>;
+  champion: CupParticipant | null;
+  bestHumanMsToday: number | null;
+}): {
+  repaired: boolean;
+  groups: CupGroup[];
+  playoffMatches: CupMatch[];
+  champion: CupParticipant | null;
+} {
+  const { dayKey, bracketSize, groups, playoffMatches, sittings, champion, bestHumanMsToday } =
+    params;
+
+  const allMatches = [...groups.flatMap((g) => g.matches), ...playoffMatches];
+  const hasFakeMatch = allMatches.some((m) => isFakeHumanCupMatch(m));
+  const finalMatch = playoffMatches.find((m) => m.roundKind === 'final') ?? null;
+  const hasFakeChampion = Boolean(
+    champion &&
+      !champion.isBot &&
+      (!finalMatch || !isGenuinePlayedHumanCupMatch(finalMatch) || finalMatch.winnerUserId !== champion.userId)
+  );
+
+  if (!hasFakeMatch && !hasFakeChampion) {
+    return {
+      repaired: false,
+      groups: [...groups],
+      playoffMatches: [...playoffMatches],
+      champion,
+    };
+  }
+
+  // Keep every genuine played human match (with real rounds) keyed by matchId
+  const realHumanMatches = new Map<string, CupMatch>();
+  for (const m of allMatches) {
+    if (isGenuinePlayedHumanCupMatch(m)) {
+      realHumanMatches.set(m.matchId, { ...m, canWatch: true });
+    }
+  }
+
+  const windows = getCupWindowSchedule(dayKey, bracketSize);
+  const groupWindow = windows.find((w) => w.phase === 'groups')!;
+
+  const rebuiltGroups: CupGroup[] = groups.map((g) => {
+    const [p1, p2, p3, p4] = g.participants;
+    const groupLetter = String.fromCharCode(65 + g.groupIndex);
+    const makeFresh = (
+      suffix: string,
+      roundKind: CupRoundKind,
+      roundLabel: string,
+      bracketSlot: number,
+      a: CupParticipant | null,
+      b: CupParticipant | null
+    ): CupMatch =>
+      makeEmptyGroupMatch({
+        dayKey,
+        groupIndex: g.groupIndex,
+        suffix,
+        roundKind,
+        roundLabel,
+        bracketSlot,
+        p1: a,
+        p2: b,
+        windowStartAt: groupWindow.startAt,
+        windowEndAt: groupWindow.endAt,
+      });
+
+    let m1 = makeFresh('m1', 'group-open', `Group ${groupLetter} · Opening A`, 0, p1 ?? null, p2 ?? null);
+    let m2 = makeFresh('m2', 'group-open', `Group ${groupLetter} · Opening B`, 1, p3 ?? null, p4 ?? null);
+    const m3 = makeFresh('m3', 'group-winners', `Group ${groupLetter} · Winners`, 2, null, null);
+    const m4 = makeFresh('m4', 'group-elim', `Group ${groupLetter} · Elimination`, 3, null, null);
+    const m5 = makeFresh('m5', 'group-decider', `Group ${groupLetter} · Decider`, 4, null, null);
+
+    const r1 = realHumanMatches.get(m1.matchId);
+    if (r1 && samePair(r1, m1)) m1 = r1;
+    const r2 = realHumanMatches.get(m2.matchId);
+    if (r2 && samePair(r2, m2)) m2 = r2;
+
+    let stepped = resolveGslGroupStep({
+      group: {
+        ...g,
+        matches: [m1, m2, m3, m4, m5],
+        firstSeedUserId: null,
+        secondSeedUserId: null,
+        eliminatedUserIds: [],
+      },
+      forceCloseForfeits: false,
+      bestHumanMsToday,
+      sittings,
+    });
+
+    // Restore genuinely played M3/M4 if participants match, then re-step
+    const nextMatches = [...stepped.matches] as [CupMatch, CupMatch, CupMatch, CupMatch, CupMatch];
+    for (const idx of [2, 3] as const) {
+      const cur = nextMatches[idx];
+      const real = realHumanMatches.get(cur.matchId);
+      if (real && samePair(real, cur)) {
+        nextMatches[idx] = real;
+      }
+    }
+    stepped = resolveGslGroupStep({
+      group: { ...stepped, matches: nextMatches },
+      forceCloseForfeits: false,
+      bestHumanMsToday,
+      sittings,
+    });
+
+    // Restore genuinely played M5 (Decider) if participants match
+    const deciderReal = realHumanMatches.get(stepped.matches[4].matchId);
+    if (deciderReal && samePair(deciderReal, stepped.matches[4])) {
+      const mList = [...stepped.matches] as [CupMatch, CupMatch, CupMatch, CupMatch, CupMatch];
+      mList[4] = deciderReal;
+      stepped = resolveGslGroupStep({
+        group: { ...stepped, matches: mList },
+        forceCloseForfeits: false,
+        bestHumanMsToday,
+        sittings,
+      });
+    }
+
+    return stepped;
+  });
+
+  // Rebuild playoffs cleanly without forfeiting unplayed human matches
+  let rebuiltPlayoffs = createPlayoffScaffold(dayKey, bracketSize);
+  for (let pass = 0; pass < 4; pass++) {
+    const step = resolvePlayoffBracketStep({
+      groups: rebuiltGroups,
+      playoffMatches: rebuiltPlayoffs,
+      bracketSize,
+      nowMs: 0,
+      bestHumanMsToday,
+      sittings,
+      forceCloseForfeits: false,
+    });
+    rebuiltPlayoffs = step.playoffMatches.map((m) => {
+      const real = realHumanMatches.get(m.matchId);
+      return real && samePair(real, m) ? real : m;
+    });
+  }
+  const finalStep = resolvePlayoffBracketStep({
+    groups: rebuiltGroups,
+    playoffMatches: rebuiltPlayoffs,
+    bracketSize,
+    nowMs: 0,
+    bestHumanMsToday,
+    sittings,
+    forceCloseForfeits: false,
+  });
+  rebuiltPlayoffs = finalStep.playoffMatches;
+  const nextChampion = finalStep.champion;
+
+  return {
+    repaired: true,
+    groups: rebuiltGroups,
+    playoffMatches: rebuiltPlayoffs,
+    champion: nextChampion,
   };
 }

@@ -36,6 +36,16 @@ import {
   markPlayerReadyInState,
   type ReadyCountdownState,
 } from '../../shared/readyStateMachine';
+import {
+  applyRuleGatePlaybackState,
+  applyRuleGateSequenceFinished,
+  applyRuleGateSkip,
+  applyRuleGateStep,
+  createRuleGateState,
+  resolveReadyScreenKeyAction,
+  type RuleGateSource,
+  type RuleGateState,
+} from '../../shared/ruleGate';
 import { generateSequence } from '../../shared/sequences';
 import {
   scrambleQwertyRows,
@@ -815,21 +825,9 @@ function ArenaRoundRunner({
     return activeRuleIds.join('+');
   }, [activeRuleIds, session]);
 
-  const shouldAutoStartCountdownAfterRule = useMemo<boolean>(() => {
-    if (session.kind === 'solo') return session.race.mode === 'solo-daily';
-    if (session.kind === 'live-match') return (liveMatch ?? session.match).mode === 'duel-daily';
-    if (session.kind === 'custom-challenge') return true;
-    return false;
-  }, [liveMatch, session]);
-
   const [voicePlaying, setVoicePlaying] = useState(() => soundEngine.isVoicePlaying());
   const [hearRulesStatus, setHearRulesStatus] = useState<'idle' | ExplainerPlaybackState>('idle');
-  const [ruleAutoPlay, setRuleAutoPlay] = useState<{
-    ruleIds: string[];
-    activeIndex: number;
-    phase: ExplainerPlaybackState;
-    mutedFallbackSec: number | null;
-  } | null>(null);
+  const [ruleAutoPlay, setRuleAutoPlay] = useState<RuleGateState | null>(null);
   const [roundOverlay, setRoundOverlay] = useState<{
     key: string;
     roundNumber: number;
@@ -842,7 +840,6 @@ function ArenaRoundRunner({
   } | null>(null);
 
   const ruleAutoPlayCancelledRef = useRef(false);
-  const ruleAutoPlayTimerRef = useRef<number | null>(null);
   const triggerStartGoRef = useRef<(() => Promise<void>) | null>(null);
   const triggerBreakOrReadyRef = useRef<(() => Promise<void>) | null>(null);
   const shownRoundOverlayKeysRef = useRef<Set<string>>(new Set());
@@ -854,10 +851,6 @@ function ArenaRoundRunner({
 
   useEffect(() => {
     return () => {
-      if (ruleAutoPlayTimerRef.current !== null) {
-        window.clearInterval(ruleAutoPlayTimerRef.current);
-        ruleAutoPlayTimerRef.current = null;
-      }
       if (roundOverlayTimerRef.current !== null) {
         window.clearTimeout(roundOverlayTimerRef.current);
         roundOverlayTimerRef.current = null;
@@ -869,25 +862,61 @@ function ArenaRoundRunner({
     };
   }, []);
 
-  const finishRuleAutoPlayAndStartCountdown = useCallback(() => {
-    if (ruleAutoPlayTimerRef.current !== null) {
-      window.clearInterval(ruleAutoPlayTimerRef.current);
-      ruleAutoPlayTimerRef.current = null;
-    }
-    setRuleAutoPlay(null);
-    if (!shouldAutoStartCountdownAfterRule) return;
-    if (session.kind === 'live-match') {
-      if (!isTabHidden()) {
-        void triggerBreakOrReadyRef.current?.();
-      }
-    } else {
-      void triggerStartGoRef.current?.();
-    }
-  }, [session.kind, shouldAutoStartCountdownAfterRule]);
+  const isVoiceMutedForRules =
+    audioProfile === 'mute' ||
+    settings.masterMuted ||
+    !settings.voiceEnabled ||
+    settings.voiceVolume <= 0.01;
 
-  // v0.0.31 Part 1: Auto-play today's rule clip(s) ONCE per player, per day, per challenge
-  // BEFORE the countdown. Shows the rule text card with a Skip button while playing.
-  // If voice is muted/off, shows the card for 4s silently with Skip, then starts countdown.
+  const startRuleCardPlayback = useCallback(
+    (ruleIds: string[], source: RuleGateSource, options?: { startReady?: boolean }) => {
+      if (ruleIds.length === 0) return;
+      ruleAutoPlayCancelledRef.current = false;
+      const startReady = Boolean(options?.startReady);
+      const voiceOff = startReady || isVoiceMutedForRules;
+
+      setRuleAutoPlay(createRuleGateState(ruleIds, { voiceOff, source, startReady }));
+
+      if (startReady) {
+        setHearRulesStatus('idle');
+        return;
+      }
+      if (voiceOff) {
+        setHearRulesStatus('fallback');
+        return;
+      }
+
+      setHearRulesStatus('loading');
+      soundEngine.unlockFromGesture();
+      void soundEngine
+        .playRuleExplainerSequence(ruleIds, {
+          skippable: true,
+          suppressCaption: true,
+          loadTimeoutMs: 3000,
+          onPlaybackState: (pbState) => {
+            if (ruleAutoPlayCancelledRef.current) return;
+            setHearRulesStatus(pbState);
+            setRuleAutoPlay((prev) => applyRuleGatePlaybackState(prev, pbState));
+          },
+          onStep: (idx) => {
+            if (!ruleAutoPlayCancelledRef.current) {
+              setRuleAutoPlay((prev) => applyRuleGateStep(prev, idx));
+            }
+          },
+        })
+        .then((outcomes) => {
+          if (ruleAutoPlayCancelledRef.current) return;
+          const anyPlayed = outcomes.some((o) => o.ok);
+          setHearRulesStatus(anyPlayed ? 'idle' : 'fallback');
+          // Rule card stays on screen with big Start button — never auto-start countdown.
+          setRuleAutoPlay((prev) => applyRuleGateSequenceFinished(prev, outcomes));
+        });
+    },
+    [isVoiceMutedForRules]
+  );
+
+  // Show the rule card and play today's rule clip(s) once per day per challenge.
+  // Never auto-starts the countdown when voice ends, is skipped, or falls back to Captions only.
   useEffect(() => {
     if (!ruleSeenKey || activeRuleIds.length === 0 || tauntPlayedRef.current) return;
     const isOnReadyScreen =
@@ -899,135 +928,33 @@ function ArenaRoundRunner({
       Boolean(seenExplainersToday?.[ruleSeenKey]) ||
       (activeRuleId ? Boolean(seenExplainersToday?.[activeRuleId]) : false);
     tauntPlayedRef.current = true;
-    if (alreadySeen) return;
+    if (alreadySeen) {
+      if (session.kind === 'cup-match' && cupRound === 1) {
+        queueMicrotask(() => {
+          startRuleCardPlayback(activeRuleIds, 'entry', { startReady: true });
+        });
+      }
+      return;
+    }
 
     onMarkExplainerSeen?.(ruleSeenKey);
     if (activeRuleId && activeRuleId !== ruleSeenKey) {
       onMarkExplainerSeen?.(activeRuleId);
     }
 
-    // Non-auto-countdown modes (Twist/Troll/Cup/Ranked) keep lightweight voice explainer on Ready
-    if (!shouldAutoStartCountdownAfterRule) {
-      void soundEngine.playRuleExplainerSequence(activeRuleIds, { skippable: true });
-      return;
-    }
-
-    ruleAutoPlayCancelledRef.current = false;
-    const voiceOff =
-      audioProfile === 'mute' ||
-      settings.masterMuted ||
-      !settings.voiceEnabled ||
-      settings.voiceVolume <= 0.01;
-
-    const startSilentFallbackTimer = () => {
-      let remaining = 4;
-      setRuleAutoPlay({
-        ruleIds: activeRuleIds,
-        activeIndex: 0,
-        phase: 'fallback',
-        mutedFallbackSec: remaining,
-      });
-      if (ruleAutoPlayTimerRef.current !== null) {
-        window.clearInterval(ruleAutoPlayTimerRef.current);
-      }
-      ruleAutoPlayTimerRef.current = window.setInterval(() => {
-        if (ruleAutoPlayCancelledRef.current) {
-          if (ruleAutoPlayTimerRef.current !== null) {
-            window.clearInterval(ruleAutoPlayTimerRef.current);
-            ruleAutoPlayTimerRef.current = null;
-          }
-          return;
-        }
-        remaining -= 1;
-        if (remaining <= 0) {
-          if (ruleAutoPlayTimerRef.current !== null) {
-            window.clearInterval(ruleAutoPlayTimerRef.current);
-            ruleAutoPlayTimerRef.current = null;
-          }
-          finishRuleAutoPlayAndStartCountdown();
-        } else {
-          setRuleAutoPlay((prev) =>
-            prev ? { ...prev, phase: 'fallback', mutedFallbackSec: remaining } : prev
-          );
-        }
-      }, 1000);
-    };
-
-    if (voiceOff) {
-      queueMicrotask(() => {
-        if (!ruleAutoPlayCancelledRef.current) {
-          startSilentFallbackTimer();
-        }
-      });
-      return;
-    }
-
-    // Show "Loading rules..." while fetching/decoding — NEVER play the speaking/hearing animation silently!
     queueMicrotask(() => {
-      if (!ruleAutoPlayCancelledRef.current) {
-        setRuleAutoPlay({
-          ruleIds: activeRuleIds,
-          activeIndex: 0,
-          phase: 'loading',
-          mutedFallbackSec: null,
-        });
-      }
+      startRuleCardPlayback(activeRuleIds, 'entry');
     });
-    soundEngine.unlockFromGesture();
-    let startedFallback = false;
-    void soundEngine
-      .playRuleExplainerSequence(activeRuleIds, {
-        skippable: true,
-        suppressCaption: true,
-        loadTimeoutMs: 3000,
-        onPlaybackState: (pbState) => {
-          if (ruleAutoPlayCancelledRef.current) return;
-          if (pbState === 'playing') {
-            setRuleAutoPlay((prev) =>
-              prev ? { ...prev, phase: 'playing', mutedFallbackSec: null } : prev
-            );
-          } else if (pbState === 'loading') {
-            setRuleAutoPlay((prev) =>
-              prev && prev.phase !== 'playing'
-                ? { ...prev, phase: 'loading', mutedFallbackSec: null }
-                : prev
-            );
-          } else if (pbState === 'fallback' && !startedFallback) {
-            startedFallback = true;
-            startSilentFallbackTimer();
-          }
-        },
-        onStep: (idx) => {
-          if (!ruleAutoPlayCancelledRef.current) {
-            setRuleAutoPlay((prev) => (prev ? { ...prev, activeIndex: idx } : prev));
-          }
-        },
-      })
-      .then((outcomes) => {
-        if (ruleAutoPlayCancelledRef.current || startedFallback) return;
-        const anyPlayed = outcomes.some((o) => o.ok);
-        // If browser blocked audio or load exceeded timeout, show 4s readable fallback regardless of load latency
-        if (!anyPlayed) {
-          startedFallback = true;
-          startSilentFallbackTimer();
-          return;
-        }
-        finishRuleAutoPlayAndStartCountdown();
-      });
   }, [
     activeRuleId,
     activeRuleIds,
-    audioProfile,
-    finishRuleAutoPlayAndStartCountdown,
+    cupRound,
     initialMatchStatus,
     onMarkExplainerSeen,
     ruleSeenKey,
     seenExplainersToday,
     session.kind,
-    settings.masterMuted,
-    settings.voiceEnabled,
-    settings.voiceVolume,
-    shouldAutoStartCountdownAfterRule,
+    startRuleCardPlayback,
     typingState.phase,
   ]);
 
@@ -1035,8 +962,23 @@ function ArenaRoundRunner({
     ruleAutoPlayCancelledRef.current = true;
     soundEngine.unlockFromGesture();
     soundEngine.stopActiveVoice();
-    finishRuleAutoPlayAndStartCountdown();
-  }, [finishRuleAutoPlayAndStartCountdown]);
+    setHearRulesStatus('idle');
+    // Stop voice and keep the rule card + Start button on screen.
+    setRuleAutoPlay((prev) => applyRuleGateSkip(prev));
+  }, []);
+
+  const handleStartFromRuleCard = useCallback(() => {
+    ruleAutoPlayCancelledRef.current = true;
+    soundEngine.unlockFromGesture();
+    soundEngine.stopActiveVoice();
+    setHearRulesStatus('idle');
+    if (session.kind === 'live-match') {
+      void triggerBreakOrReadyRef.current?.();
+      return;
+    }
+    setRuleAutoPlay(null);
+    void triggerStartGoRef.current?.();
+  }, [session.kind]);
 
   const handleSkipRoundOverlay = useCallback(() => {
     if (roundOverlayTimerRef.current !== null) {
@@ -1065,28 +1007,14 @@ function ArenaRoundRunner({
 
   const handleHearRules = useCallback(() => {
     if (activeRuleIds.length === 0) return;
-    soundEngine.unlockFromGesture();
-    setHearRulesStatus('loading');
-    void soundEngine
-      .playRuleExplainerSequence(activeRuleIds, {
-        skippable: true,
-        loadTimeoutMs: 3000,
-        onPlaybackState: (state) => {
-          setHearRulesStatus(state);
-        },
-      })
-      .then((outcomes) => {
-        if (!outcomes.some((o) => o.ok)) {
-          setHearRulesStatus('fallback');
-        } else {
-          setHearRulesStatus('idle');
-        }
-      });
-  }, [activeRuleIds]);
+    startRuleCardPlayback(activeRuleIds, 'hear-rules');
+  }, [activeRuleIds, startRuleCardPlayback]);
 
   const handleSkipVoice = useCallback(() => {
+    ruleAutoPlayCancelledRef.current = true;
     soundEngine.stopActiveVoice();
     setHearRulesStatus('idle');
+    setRuleAutoPlay((prev) => applyRuleGateSkip(prev));
   }, []);
 
   useEffect(() => {
@@ -2608,6 +2536,11 @@ function ArenaRoundRunner({
       const keyTs = keyDownTsPerf ?? performance.now();
       const current = typingRef.current;
 
+      // Keypresses or clicks before pressing Start never count as errors or false starts.
+      if (current.phase === 'ready') {
+        return;
+      }
+
       if (current.phase === 'racing') {
         if (opts?.source === 'pointer') {
           usedPointerInputRef.current = true;
@@ -3005,20 +2938,39 @@ function ArenaRoundRunner({
 
       const keyTs = performance.now();
       if (typingRef.current.phase === 'ready') {
-        if (e.key === ' ' || e.key === 'Enter') {
+        const selfIsReady =
+          session.kind === 'live-match' && liveMatch
+            ? Boolean(liveMatch.readyBy?.[viewerUserId])
+            : session.kind === 'cup-match' && activeCup
+              ? Boolean(activeCup.readyBy?.[viewerUserId])
+              : false;
+        const action = resolveReadyScreenKeyAction(e.key, {
+          hasRoundOverlay: Boolean(roundOverlay),
+          hasRuleCard: Boolean(ruleAutoPlay),
+          isLiveReadyCheck,
+          isRoundBreak,
+          selfReady: selfIsReady,
+        });
+        if (action === 'dismiss-round-overlay') {
           e.preventDefault();
-          if (roundOverlay) {
-            handleSkipRoundOverlay();
-          } else if (ruleAutoPlay) {
-            handleSkipRuleAutoPlay();
-          } else if (isLiveReadyCheck || isRoundBreak) {
+          handleSkipRoundOverlay();
+          return;
+        }
+        if (action === 'start-from-rule-card') {
+          e.preventDefault();
+          handleStartFromRuleCard();
+          return;
+        }
+        if (action === 'start') {
+          e.preventDefault();
+          if (isLiveReadyCheck || isRoundBreak) {
             void triggerBreakOrReady();
           } else {
             void triggerStartGo();
           }
           return;
         }
-        if (extractLetter(e.key)) {
+        if (e.key === ' ' || extractLetter(e.key)) {
           e.preventDefault();
         }
         return;
@@ -3069,13 +3021,15 @@ function ArenaRoundRunner({
       window.removeEventListener('keyup', onKeyUp);
     };
   }, [
+    activeCup,
     audioProfile,
     handleLetterInput,
     handleSkipRoundOverlay,
-    handleSkipRuleAutoPlay,
+    handleStartFromRuleCard,
     isClickOnlyMode,
     isLiveReadyCheck,
     isRoundBreak,
+    liveMatch,
     roundOverlay,
     ruleAutoPlay,
     session.kind,
@@ -3085,6 +3039,7 @@ function ArenaRoundRunner({
     triggerBreakOrReady,
     triggerClickOnlyBlockedFeedback,
     triggerStartGo,
+    viewerUserId,
   ]);
 
   // Note: We intentionally do NOT forfeit on `pagehide` so page reloads during an inter-round
@@ -3829,7 +3784,7 @@ function ArenaRoundRunner({
           </div>
         )}
 
-        {/* Rule Auto-Play Card (v0.0.31 Part 1: first time today before countdown) */}
+        {/* Rule Card (stays on screen with big Start button — never auto-starts countdown) */}
         {ruleAutoPlay && (typingState.phase === 'ready' || isReadyCheck) && !isRoundBreak && (
           <div
             className="card-glass space-y-3 border border-accent/35 p-4 text-center shadow-lg sm:p-5"
@@ -3839,10 +3794,12 @@ function ArenaRoundRunner({
               <span className="inline-flex items-center gap-1.5 rounded-full bg-accent/15 px-2.5 py-1 font-mono text-[10px] font-extrabold uppercase tracking-wider text-accent">
                 {ruleAutoPlay.phase === 'loading' ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : ruleAutoPlay.phase === 'fallback' || ruleAutoPlay.mutedFallbackSec !== null ? (
+                ) : ruleAutoPlay.phase === 'fallback' ? (
                   <VolumeX className="h-3.5 w-3.5" />
-                ) : (
+                ) : ruleAutoPlay.phase === 'playing' ? (
                   <Volume2 className="h-3.5 w-3.5 animate-pulse" />
+                ) : (
+                  <Check className="h-3.5 w-3.5" />
                 )}
                 Today&apos;s Rule
               </span>
@@ -3853,13 +3810,13 @@ function ArenaRoundRunner({
               >
                 {ruleAutoPlay.phase === 'loading'
                   ? 'Loading rules...'
-                  : ruleAutoPlay.phase === 'fallback' || ruleAutoPlay.mutedFallbackSec !== null
-                    ? ruleAutoPlay.mutedFallbackSec !== null
-                      ? `Captions only · Starting in ${ruleAutoPlay.mutedFallbackSec}s`
-                      : 'Captions only'
-                    : ruleAutoPlay.ruleIds.length > 1
-                      ? `Rule ${ruleAutoPlay.activeIndex + 1} of ${ruleAutoPlay.ruleIds.length}`
-                      : 'Listening…'}
+                  : ruleAutoPlay.phase === 'fallback'
+                    ? 'Captions only'
+                    : ruleAutoPlay.phase === 'ready'
+                      ? 'Ready to start'
+                      : ruleAutoPlay.ruleIds.length > 1
+                        ? `Rule ${ruleAutoPlay.activeIndex + 1} of ${ruleAutoPlay.ruleIds.length}`
+                        : 'Listening…'}
               </span>
             </div>
 
@@ -3888,16 +3845,112 @@ function ArenaRoundRunner({
               })}
             </div>
 
-            <div className="flex items-center justify-center gap-2 pt-0.5">
-              <button
-                type="button"
-                onClick={handleSkipRuleAutoPlay}
-                className="btn btn-primary btn-sm px-5"
-                data-testid="rule-autoplay-skip-btn"
+            {isClickOnlyMode && (
+              <div
+                className="rounded-xl bg-amber-500/15 px-3 py-1.5 text-xs font-extrabold text-amber-700 dark:text-amber-300"
+                data-testid="click-only-rule-notice"
               >
-                <SkipForward className="h-3.5 w-3.5" />
-                Skip
-              </button>
+                Mouse only. Your real keyboard won&apos;t work in this one.
+              </div>
+            )}
+
+            {isReadyCheck && liveMatch && (
+              <div className="space-y-2 rounded-2xl border border-black/8 bg-black/[0.02] p-2.5 dark:border-white/10 dark:bg-white/[0.03]">
+                <div className="flex items-center justify-between text-[11px] font-bold text-ink-3">
+                  <span>
+                    {liveMatch.seriesFormat === 1 ? '1 round' : `Bo${liveMatch.seriesFormat}`}
+                  </span>
+                  <span className="font-mono text-accent">{readyLeftSec}s left</span>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="subtile flex items-center justify-between gap-2 rounded-xl px-2.5 py-1.5">
+                    <span className="min-w-0 truncate text-xs font-bold text-ink">
+                      {selfPlayer?.username ?? 'You'}
+                    </span>
+                    <span
+                      className={`shrink-0 font-mono text-[11px] font-extrabold ${
+                        selfReady ? 'text-win' : 'text-ink-3'
+                      }`}
+                    >
+                      {selfReady ? 'Ready ✔' : 'Waiting...'}
+                    </span>
+                  </div>
+                  <div className="subtile flex items-center justify-between gap-2 rounded-xl px-2.5 py-1.5">
+                    <span className="min-w-0 truncate text-xs font-bold text-ink">
+                      {oppPlayer?.username ?? 'Opponent'}
+                    </span>
+                    <span
+                      className={`shrink-0 font-mono text-[11px] font-extrabold ${
+                        oppReady ? 'text-win' : 'text-ink-3'
+                      }`}
+                    >
+                      {oppPlayer && liveMatch.awayBy?.[oppPlayer.userId]
+                        ? 'Away (tab hidden)...'
+                        : oppReady
+                          ? 'Ready ✔'
+                          : 'Waiting...'}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-0.5">
+              {isReadyCheck && selfReady ? (
+                <div
+                  className="font-mono text-xs font-extrabold text-win"
+                  data-testid="waiting-for-opponent"
+                >
+                  Waiting for opponent…
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={
+                    isReadyCheck ? readyActionPending : startingGo || !audioReady
+                  }
+                  onClick={handleStartFromRuleCard}
+                  className="btn btn-primary btn-lg px-8"
+                  data-testid="rule-start-btn"
+                >
+                  <Play className="h-4 w-4 fill-current" />
+                  {isReadyCheck
+                    ? readyActionPending
+                      ? 'Confirming...'
+                      : 'Start'
+                    : !audioReady
+                      ? 'Loading audio...'
+                      : startingGo
+                        ? 'Starting...'
+                        : 'Start'}
+                </button>
+              )}
+              {(ruleAutoPlay.phase === 'loading' || ruleAutoPlay.phase === 'playing') && (
+                <button
+                  type="button"
+                  onClick={handleSkipRuleAutoPlay}
+                  className="btn btn-ghost btn-sm px-4 text-xs text-danger"
+                  data-testid="rule-autoplay-skip-btn"
+                >
+                  <SkipForward className="h-3.5 w-3.5" />
+                  Skip
+                </button>
+              )}
+              {(ruleAutoPlay.phase === 'ready' || ruleAutoPlay.phase === 'fallback') &&
+                activeRuleId && (
+                  <button
+                    type="button"
+                    onClick={handleHearRules}
+                    className="btn btn-ghost btn-sm text-xs text-ink-2"
+                    data-testid="hear-rules-btn"
+                  >
+                    <Volume2 className="h-3.5 w-3.5 text-accent" />
+                    Hear rules
+                  </button>
+                )}
+            </div>
+            <div className="font-mono text-[11px] font-bold uppercase tracking-wider text-ink-3">
+              Tap Start or press Enter
             </div>
           </div>
         )}
@@ -4091,8 +4144,8 @@ function ArenaRoundRunner({
             )}
             <div className="font-mono text-xs font-bold uppercase tracking-wider text-ink-3">
               {isClickOnlyMode
-                ? 'Tap START or press Space / Enter · Click keys below once GO! appears'
-                : 'Ready when you are · Press Space / Enter or tap START'}
+                ? 'Tap Start or press Enter · Click keys below once GO! appears'
+                : 'Ready when you are · Press Enter or tap Start'}
             </div>
             <div className="flex flex-wrap items-center justify-center gap-2">
               <button
@@ -4100,9 +4153,10 @@ function ArenaRoundRunner({
                 disabled={startingGo || !audioReady}
                 onClick={() => void triggerStartGo()}
                 className="btn btn-primary btn-lg px-8"
+                data-testid="rule-start-btn"
               >
                 <Play className="h-4 w-4 fill-current" />
-                {!audioReady ? 'Loading audio...' : startingGo ? 'Starting...' : 'START'}
+                {!audioReady ? 'Loading audio...' : startingGo ? 'Starting...' : 'Start'}
               </button>
               {activeRuleId && (
                 <button
@@ -4223,13 +4277,17 @@ function ArenaRoundRunner({
                 disabled={readyActionPending}
                 onClick={() => void triggerBreakOrReady()}
                 className="btn btn-primary btn-lg w-full"
+                data-testid="rule-start-btn"
               >
-                <Check className="h-4 w-4" />
-                {readyActionPending ? 'Confirming...' : 'READY'}
+                <Play className="h-4 w-4 fill-current" />
+                {readyActionPending ? 'Confirming...' : 'Start'}
               </button>
             ) : (
-              <div className="font-mono text-xs font-bold text-win">
-                You are ready! Waiting for opponent...
+              <div
+                className="font-mono text-xs font-bold text-win"
+                data-testid="waiting-for-opponent"
+              >
+                Waiting for opponent…
               </div>
             )}
             {isClickOnlyMode && (

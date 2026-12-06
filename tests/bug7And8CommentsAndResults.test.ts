@@ -398,7 +398,7 @@ describe('Bug 6, Bug 7 & Bug 8: Audio error telemetry, Suggestion replies & Pinn
 
   it('Bug 6: ArenaView shows "Captions only" (never silent "Listening…") on fallback and SoundEngine logs audio errors to Devvit telemetry', async () => {
     const arenaSrc = fs.readFileSync(path.resolve('src/client/views/ArenaView.tsx'), 'utf8');
-    expect(arenaSrc).toContain("ruleAutoPlay.phase === 'fallback' || ruleAutoPlay.mutedFallbackSec !== null");
+    expect(arenaSrc).toContain("ruleAutoPlay.phase === 'fallback'");
     expect(arenaSrc).toContain('Captions only');
 
     const telemetryBodies: Array<Record<string, unknown>> = [];

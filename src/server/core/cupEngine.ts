@@ -14,6 +14,9 @@ import {
   extractOffsetsFromBotSchedule,
   getCupPhaseAtTime,
   getCupWindowSchedule,
+  isFakeHumanCupMatch,
+  isGenuinePlayedHumanCupMatch,
+  repairFakeHumanCupState,
   resolveCupSeriesMatch,
   resolveGslGroupStep,
   resolvePlayoffBracketStep,
@@ -173,6 +176,26 @@ async function applyCupProgression(
   const bestHumanMsToday = await getBestHumanMsToday(next.dayKey);
 
   if (next.groupsLocked) {
+    // Repair any fake/simulated human results (e.g. old seed-forfeit wins) while keeping real played matches
+    const repaired = repairFakeHumanCupState({
+      dayKey: next.dayKey,
+      bracketSize: next.bracketSize,
+      groups: next.groups,
+      playoffMatches: next.playoffMatches,
+      sittings: next.sittings,
+      champion: next.champion,
+      bestHumanMsToday,
+    });
+    if (repaired.repaired) {
+      next.groups = repaired.groups;
+      next.playoffMatches = repaired.playoffMatches;
+      next.champion = repaired.champion;
+      if (!next.champion) {
+        next.championRewardApplied = false;
+      }
+      console.info(`[cup] Repaired fake human Cup results for ${next.dayKey}`);
+    }
+
     const postLockSchedule = getCupWindowSchedule(next.dayKey, next.bracketSize);
     const groupEndAt = postLockSchedule.find((w) => w.phase === 'groups')!.endAt;
     const forceCloseGroups = nowMs >= groupEndAt;
@@ -307,8 +330,20 @@ export async function syncCupStateForDay(
   const preLockSchedule = getCupWindowSchedule(dayKey, existing.bracketSize);
   const joinEndAt = preLockSchedule.find((w) => w.phase === 'joining')!.endAt;
   const needsLock = !existing.groupsLocked && nowMs >= joinEndAt;
+  const finalMatch = existing.playoffMatches.find((m) => m.roundKind === 'final') ?? null;
+  const hasFakeHumanResult =
+    existing.groups.some((g) => g.matches.some((m) => isFakeHumanCupMatch(m))) ||
+    existing.playoffMatches.some((m) => isFakeHumanCupMatch(m)) ||
+    Boolean(
+      existing.champion &&
+        !existing.champion.isBot &&
+        (!finalMatch ||
+          !isGenuinePlayedHumanCupMatch(finalMatch) ||
+          finalMatch.winnerUserId !== existing.champion.userId)
+    );
   const needsAdvance =
     needsLock ||
+    hasFakeHumanResult ||
     (!existing.champion && expectedWindow.phase !== existing.phase) ||
     (!existing.champion && expectedWindow.phase === 'finished');
 
