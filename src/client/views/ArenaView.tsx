@@ -25,7 +25,6 @@ import { LIVE_MATCH_CONFIG, MATCH_EMOTES, getMatchRealtimeChannel } from '../../
 import { computeGhostCursorAtElapsed } from '../../shared/ghosts';
 import {
   isKeyGuideAllowed,
-  QWERTY_ROWS,
   remapPhysicalKeyForDisplayedRows,
   resolveEffectiveQwertyRows,
 } from '../../shared/qwertyLayout';
@@ -560,14 +559,6 @@ function ArenaRoundRunner({
     return scrambleQwertyRows(`troll-shuffle:${session.trollSession.dayKey}`);
   }, [session]);
 
-  const trollKeySwappedRows = useMemo(() => {
-    if (!trollKeySwapPair) return undefined;
-    const [a, b] = trollKeySwapPair;
-    return QWERTY_ROWS.map((row) =>
-      row.map((ch) => (ch === a ? b : ch === b ? a : ch))
-    );
-  }, [trollKeySwapPair]);
-
   const dojoBotSchedule = useMemo(() => {
     if (session.kind !== 'bot-dojo') return null;
     if (activeDojo) return activeDojo.botSchedule;
@@ -621,6 +612,7 @@ function ArenaRoundRunner({
   const trollColorLieUntilPerfRef = useRef(0);
   const trollSlowMotionUntilPerfRef = useRef(0);
   const trollKeySwapRemainingRef = useRef(0);
+  const trollKeySwapPairRef = useRef<[string, string] | null>(null);
   const trollDoubleTapPendingRef = useRef<string | null>(null);
 
   // Frame-accurate audio-clock countdown refs
@@ -2697,6 +2689,7 @@ function ArenaRoundRunner({
           if (trollKeySwapRemainingRef.current > 0) {
             trollKeySwapRemainingRef.current -= 1;
             if (trollKeySwapRemainingRef.current <= 0) {
+              trollKeySwapPairRef.current = null;
               setTrollKeySwapPair(null);
             }
           }
@@ -2768,8 +2761,10 @@ function ArenaRoundRunner({
             } else if (matchedPrank.kind === 'key-swap') {
               const targetNext = hitState.sequence[hitState.cursor] ?? 'Z';
               const swapChar = matchedPrank.swapWithLetter ?? 'X';
+              const pair: [string, string] = [targetNext, swapChar];
               trollKeySwapRemainingRef.current = 3;
-              setTrollKeySwapPair([targetNext, swapChar]);
+              trollKeySwapPairRef.current = pair;
+              setTrollKeySwapPair(pair);
               setTrollBanner(`🔁 KEY SWAP! ${targetNext} ↔ ${swapChar} swapped for 3 letters!`);
             } else if (matchedPrank.kind === 'double-tap') {
               const targetNext = hitState.sequence[hitState.cursor] ?? null;
@@ -2991,12 +2986,17 @@ function ArenaRoundRunner({
 
       let resolvedLetter = letter;
       if (session.kind === 'troll' && typingRef.current.phase === 'racing') {
-        const effectiveRows = resolveEffectiveQwertyRows({
-          shuffledRows: keyTs < trollShuffleUntilPerfRef.current ? trollShuffledRows : undefined,
-          swappedPair: trollKeySwapRemainingRef.current > 0 ? trollKeySwapPair : null,
-          mirrored: keyTs < trollMirrorUntilPerfRef.current,
-        });
-        resolvedLetter = remapPhysicalKeyForDisplayedRows(letter, effectiveRows);
+        const shuffleOn = keyTs < trollShuffleUntilPerfRef.current;
+        const swapPair = trollKeySwapRemainingRef.current > 0 ? trollKeySwapPairRef.current : null;
+        const mirrorOn = keyTs < trollMirrorUntilPerfRef.current;
+        if (shuffleOn || swapPair || mirrorOn) {
+          const effectiveRows = resolveEffectiveQwertyRows({
+            shuffledRows: shuffleOn ? trollShuffledRows : undefined,
+            swappedPair: swapPair,
+            mirrored: mirrorOn,
+          });
+          resolvedLetter = remapPhysicalKeyForDisplayedRows(letter, effectiveRows);
+        }
       }
 
       handleLetterInput(resolvedLetter, keyTs, {
@@ -3034,7 +3034,6 @@ function ArenaRoundRunner({
     ruleAutoPlay,
     session.kind,
     settings.keyUpSound,
-    trollKeySwapPair,
     trollShuffledRows,
     triggerBreakOrReady,
     triggerClickOnlyBlockedFeedback,
@@ -3198,6 +3197,15 @@ function ArenaRoundRunner({
 
   const trollShuffleScrambled = session.kind === 'troll' && trollShuffleActive;
   const trollShuffleShaking = trollShake;
+  const trollEffectiveCustomRows = useMemo(() => {
+    if (session.kind !== 'troll') return undefined;
+    if (!trollShuffleScrambled && !trollKeySwapPair && !trollMirror) return undefined;
+    return resolveEffectiveQwertyRows({
+      shuffledRows: trollShuffleScrambled ? trollShuffledRows : undefined,
+      swappedPair: trollKeySwapPair,
+      mirrored: trollMirror,
+    });
+  }, [session.kind, trollKeySwapPair, trollMirror, trollShuffleScrambled, trollShuffledRows]);
 
   const selfScore =
     session.kind === 'live-match' && liveMatch
@@ -4661,11 +4669,7 @@ function ArenaRoundRunner({
             requireShift={requireShift}
             shiftActive={shiftLocked}
             onToggleShift={requireShift ? handleToggleShift : undefined}
-            customRows={
-              trollShuffleScrambled
-                ? trollShuffledRows
-                : trollKeySwappedRows
-            }
+            customRows={trollEffectiveCustomRows}
             modeBadge={keyboardModeBadge}
             onLetterPress={(l) => handleLetterInput(l, undefined, { source: 'pointer' })}
           />

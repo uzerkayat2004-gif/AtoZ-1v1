@@ -72,14 +72,14 @@ export function ResultImageActions({ spec, compact = false }: ResultImageActions
   };
 
   const iconFor = (action: ShareImageActionId) => {
-    if (action === 'share') return <Share2 className="h-4 w-4 shrink-0" />;
-    if (action === 'download') return <Download className="h-4 w-4 shrink-0" />;
-    return <Copy className="h-4 w-4 shrink-0" />;
+    if (action === 'share') return <Share2 className="h-3.5 w-3.5 shrink-0" />;
+    if (action === 'download') return <Download className="h-3.5 w-3.5 shrink-0" />;
+    return <Copy className="h-3.5 w-3.5 shrink-0" />;
   };
 
   return (
     <div className="space-y-1.5" data-testid="result-image-actions">
-      <div className="flex items-center gap-2">
+      <div className="grid grid-cols-3 gap-1.5">
         {orderedActions.map((action) => {
           const isBusy = busyAction === action;
           return (
@@ -89,12 +89,12 @@ export function ResultImageActions({ spec, compact = false }: ResultImageActions
               disabled={Boolean(busyAction)}
               onClick={() => void handleAction(action)}
               data-action-id={action}
-              className={`btn btn-secondary min-w-0 flex-1 whitespace-nowrap ${
-                compact ? 'btn-sm px-2 text-xs' : 'px-2.5 py-2 text-xs'
+              className={`btn btn-secondary h-auto min-w-0 flex-col justify-center gap-1 whitespace-nowrap px-1.5 ${
+                compact ? 'py-1.5 text-[11px] leading-tight' : 'min-h-[46px] py-2 text-[11px] leading-tight'
               }`}
             >
               {iconFor(action)}
-              <span className="truncate">{isBusy ? 'Working…' : labelFor(action)}</span>
+              <span>{isBusy ? 'Working…' : labelFor(action)}</span>
             </button>
           );
         })}

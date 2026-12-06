@@ -114,6 +114,8 @@ import {
 } from '../core/redditHelpers';
 import {
   REDIS_KEYS,
+  type StoredRaceToken,
+  type StoredTwistToken,
   appendNormalizedRecentTime,
   appendProfileRecentMatch,
   applyDailyCompletionStreak,
@@ -133,6 +135,7 @@ import {
   getSoloStatus,
   getTrollStatus,
   getTwistBossTargetForDay,
+  peekUnusedRaceTokenByKey,
   getTwistStatus,
   getVoiceSessionState,
   incrementHumanWinsBoards,
@@ -642,11 +645,18 @@ api.post('/solo/finish', async (c) => {
     return c.json({ error: 'Missing raceId.' }, 400);
   }
 
-  const token = await consumeRaceToken(body.raceId, player.userId);
-  if (!token) {
+  const raceKey = REDIS_KEYS.race(body.raceId);
+  const peekedToken = await peekUnusedRaceTokenByKey<StoredRaceToken>(raceKey, player.userId);
+  if (!peekedToken || peekedToken.serverStartAt === null) {
     return c.json({ error: 'Invalid, expired, or already-used raceId.' }, 409);
   }
+  const token = { ...peekedToken, serverStartAt: peekedToken.serverStartAt };
+  const inflightKey = `${raceKey}:inflight`;
+  if (!(await tryAcquireAtomicLock(inflightKey, 15))) {
+    return c.json({ error: 'Submission already in progress. Please wait.' }, 409);
+  }
 
+  try {
   const nowMs = Date.now();
   const keyLog: KeyLogEntry[] = Array.isArray(body.keyLog) ? body.keyLog : [];
   const soloSuddenDeathFailed = Boolean(token.suddenDeath && keyLog.some((e) => !e[2]));
@@ -766,6 +776,7 @@ api.post('/solo/finish', async (c) => {
       sharedToday: false,
       profile: existingProfile,
     };
+    await consumeRaceToken(body.raceId, player.userId);
     return c.json(unscoredResponse, 200);
   }
 
@@ -1083,7 +1094,11 @@ api.post('/solo/finish', async (c) => {
     profile: finalProfile,
   };
 
+  await consumeRaceToken(body.raceId, player.userId);
   return c.json(response, 200);
+  } finally {
+    await redis.del(inflightKey).catch(() => undefined);
+  }
 });
 
 api.post('/queue/join', async (c) => {
@@ -2202,11 +2217,19 @@ api.post('/twist/finish', async (c) => {
     return c.json({ error: 'Missing raceId.' }, 400);
   }
 
-  const token = await consumeTwistRaceToken(body.raceId, player.userId);
+  const twistKey = REDIS_KEYS.twistRace(body.raceId);
+  const token = /^twist_[a-z0-9]+_[a-f0-9]{12}$/i.test(body.raceId)
+    ? await peekUnusedRaceTokenByKey<StoredTwistToken>(twistKey, player.userId)
+    : null;
   if (!token) {
     return c.json({ error: 'Invalid, expired, or already-used raceId.' }, 409);
   }
+  const twistInflightKey = `${twistKey}:inflight`;
+  if (!(await tryAcquireAtomicLock(twistInflightKey, 15))) {
+    return c.json({ error: 'Submission already in progress. Please wait.' }, 409);
+  }
 
+  try {
   const nowMs = Date.now();
   const twist = getTwistSpecById(token.twistId);
   const boss = DAILY_BOSSES.find((b) => b.id === token.bossId) ?? pickBossForDay(token.dayKey);
@@ -2307,6 +2330,7 @@ api.post('/twist/finish', async (c) => {
       beatenByCount: 0,
       profile: existingProfile,
     };
+    await consumeTwistRaceToken(body.raceId, player.userId);
     return c.json(unscoredResponse, 200);
   }
 
@@ -2413,5 +2437,9 @@ api.post('/twist/finish', async (c) => {
     profile: updatedProfile,
   };
 
+  await consumeTwistRaceToken(body.raceId, player.userId);
   return c.json(response, 200);
+  } finally {
+    await redis.del(twistInflightKey).catch(() => undefined);
+  }
 });

@@ -2862,6 +2862,21 @@ export async function consumeTrollRaceToken(
   }
 }
 
+export async function peekUnusedRaceTokenByKey<T extends { userId: string; used?: boolean }>(
+  key: string,
+  userId: string
+): Promise<T | null> {
+  const raw = await redis.get(key);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as T;
+    if (parsed.used || parsed.userId !== userId) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
 export async function recordTrollDailyFinish(params: {
   userId: string;
   dayKey: string;

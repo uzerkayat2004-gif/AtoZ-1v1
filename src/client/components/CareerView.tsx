@@ -635,7 +635,10 @@ export function CareerView({
       </div>
 
       {/* 6. Letter Heatmap (Fastest & Slowest explicitly summarized) */}
-      <div className="card space-y-3 rounded-3xl p-4 sm:p-5" data-testid="career-letter-heatmap">
+      <div
+        className="card @container space-y-3 rounded-3xl p-4 sm:p-5"
+        data-testid="career-letter-heatmap"
+      >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-sm font-extrabold text-ink sm:text-base">Letter Speed Heatmap</h2>
@@ -659,7 +662,7 @@ export function CareerView({
           </div>
         </div>
 
-        <div className="grid grid-cols-7 gap-1.5 sm:grid-cols-13">
+        <div className="grid grid-cols-7 gap-1.5 @[520px]:grid-cols-9 @[760px]:grid-cols-13">
           {letterEntries.map((item) => {
             const isSlow = slowSet.has(item.letter);
             const ratio = item.avgMs !== null ? item.avgMs / Math.max(150, maxAvg) : 0;
@@ -674,10 +677,12 @@ export function CareerView({
             return (
               <div
                 key={item.letter}
-                className={`flex flex-col items-center justify-center rounded-xl border py-1.5 ${cls}`}
+                className={`flex min-w-0 flex-col items-center justify-center overflow-hidden rounded-xl border px-0.5 py-2 text-center ${cls}`}
               >
-                <span className="font-mono text-xs font-extrabold">{item.letter}</span>
-                <span className="font-mono text-[9px] font-bold opacity-85">
+                <span className="font-mono text-xs font-extrabold leading-tight sm:text-sm">
+                  {item.letter}
+                </span>
+                <span className="mt-0.5 whitespace-nowrap font-mono text-[9px] font-bold leading-none opacity-85 sm:text-[10px]">
                   {item.avgMs !== null ? `${item.avgMs}ms` : '—'}
                 </span>
               </div>
