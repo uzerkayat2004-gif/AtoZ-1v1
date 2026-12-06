@@ -14,6 +14,9 @@ import {
   extractOffsetsFromBotSchedule,
   getCupPhaseAtTime,
   getCupWindowSchedule,
+  isFakeHumanCupMatch,
+  isGenuinePlayedHumanCupMatch,
+  repairFakeHumanCupState,
   resolveCupSeriesMatch,
   resolveGslGroupStep,
   resolvePlayoffBracketStep,
@@ -49,6 +52,7 @@ import {
   createRandomId,
   incrementCupChampionWin,
   incrementCupPodium,
+  incrementHumanWinsBoards,
   markPlayerRacedToday,
   recordFlaggedRun,
   tryAcquireAtomicLock,
@@ -173,6 +177,26 @@ async function applyCupProgression(
   const bestHumanMsToday = await getBestHumanMsToday(next.dayKey);
 
   if (next.groupsLocked) {
+    // Repair any fake/simulated human results (e.g. old seed-forfeit wins) while keeping real played matches
+    const repaired = repairFakeHumanCupState({
+      dayKey: next.dayKey,
+      bracketSize: next.bracketSize,
+      groups: next.groups,
+      playoffMatches: next.playoffMatches,
+      sittings: next.sittings,
+      champion: next.champion,
+      bestHumanMsToday,
+    });
+    if (repaired.repaired) {
+      next.groups = repaired.groups;
+      next.playoffMatches = repaired.playoffMatches;
+      next.champion = repaired.champion;
+      if (!next.champion) {
+        next.championRewardApplied = false;
+      }
+      console.info(`[cup] Repaired fake human Cup results for ${next.dayKey}`);
+    }
+
     const postLockSchedule = getCupWindowSchedule(next.dayKey, next.bracketSize);
     const groupEndAt = postLockSchedule.find((w) => w.phase === 'groups')!.endAt;
     const forceCloseGroups = nowMs >= groupEndAt;
@@ -307,8 +331,20 @@ export async function syncCupStateForDay(
   const preLockSchedule = getCupWindowSchedule(dayKey, existing.bracketSize);
   const joinEndAt = preLockSchedule.find((w) => w.phase === 'joining')!.endAt;
   const needsLock = !existing.groupsLocked && nowMs >= joinEndAt;
+  const finalMatch = existing.playoffMatches.find((m) => m.roundKind === 'final') ?? null;
+  const hasFakeHumanResult =
+    existing.groups.some((g) => g.matches.some((m) => isFakeHumanCupMatch(m))) ||
+    existing.playoffMatches.some((m) => isFakeHumanCupMatch(m)) ||
+    Boolean(
+      existing.champion &&
+        !existing.champion.isBot &&
+        (!finalMatch ||
+          !isGenuinePlayedHumanCupMatch(finalMatch) ||
+          finalMatch.winnerUserId !== existing.champion.userId)
+    );
   const needsAdvance =
     needsLock ||
+    hasFakeHumanResult ||
     (!existing.champion && expectedWindow.phase !== existing.phase) ||
     (!existing.champion && expectedWindow.phase === 'finished');
 
@@ -437,14 +473,15 @@ export async function getCupSummaryForInit(
   const topPodium: NonNullable<CupSummary['topPodium']> = [];
   const seenPodium = new Set<string>();
   const pushPodium = (p: CupParticipant | null | undefined, placeLabel: string, displayValue: string) => {
-    if (!p || seenPodium.has(p.userId)) return;
+    // Bots must never appear on any Top 3 podium.
+    if (!p || p.isBot || seenPodium.has(p.userId)) return;
     seenPodium.add(p.userId);
     topPodium.push({
       placeLabel,
       userId: p.userId,
       username: p.username,
       snoovatarUrl: p.snoovatarUrl,
-      isBot: p.isBot,
+      isBot: false,
       displayValue,
     });
   };
@@ -584,6 +621,7 @@ type StoredCupSession = {
   breakDeadlineAt: number;
   roundStartAt: number;
   readyBy: Record<string, boolean>;
+  botReadyAt?: number | undefined;
   roundResults: CupRoundResultSummary[];
   completedRounds: CupFinishMatchRequest['rounds'];
   validatedRounds: CupSittingRecord['rounds'];
@@ -611,12 +649,17 @@ function syncCupSessionClock(session: StoredCupSession, nowMs: number): boolean 
         status: 'round-over',
         playerIds: [session.userId, oppKey],
         readyBy: session.readyBy,
+        ...(session.botReadyAt ? { botReadyAtByUser: { [oppKey]: session.botReadyAt } } : {}),
         readyDeadlineAt: session.breakDeadlineAt,
         roundStartAt: session.roundStartAt,
       },
       nowMs,
       countdownMs: LIVE_MATCH_CONFIG.readyCountdownMs,
     });
+    if (next.readyBy !== session.readyBy) {
+      session.readyBy = next.readyBy;
+      changed = true;
+    }
     if (next.status === 'countdown') {
       session.sessionStatus = 'countdown';
       session.roundStartAt = next.roundStartAt;
@@ -647,6 +690,7 @@ function toCupStartResponse(session: StoredCupSession): CupStartMatchResponse {
     breakDeadlineAt: session.breakDeadlineAt,
     roundStartAt: session.roundStartAt,
     readyBy: session.readyBy,
+    ...(session.botReadyAt ? { botReadyAt: session.botReadyAt } : {}),
     roundResults: session.roundResults,
     completedRounds: session.completedRounds,
   };
@@ -781,6 +825,16 @@ async function finalizeCupSittingInState(params: {
 
   if (!finalMatch) {
     throw new Error('Cup match not found after finalizing.');
+  }
+
+  // Real human Cup match wins count toward Most Wins (Today & This Month)
+  if (
+    finalMatch.status === 'finished' &&
+    !finalMatch.forfeitReason &&
+    finalMatch.winnerUserId &&
+    finalMatch.winnerUserId === profile.userId
+  ) {
+    await incrementHumanWinsBoards(profile.userId, dayKey, dayKey.slice(0, 7)).catch(() => undefined);
   }
 
   return {
@@ -1018,6 +1072,7 @@ export async function markCupMatchReady(params: {
       status: 'round-over',
       playerIds: [session.userId, oppKey],
       readyBy: session.readyBy,
+      ...(session.botReadyAt ? { botReadyAtByUser: { [oppKey]: session.botReadyAt } } : {}),
       readyDeadlineAt: session.breakDeadlineAt,
       roundStartAt: session.roundStartAt,
     },
@@ -1027,7 +1082,8 @@ export async function markCupMatchReady(params: {
   });
 
   session.readyBy = next.readyBy;
-  session.sessionStatus = next.status === 'racing' ? 'racing' : 'countdown';
+  session.sessionStatus =
+    next.status === 'racing' ? 'racing' : next.status === 'countdown' ? 'countdown' : 'round-break';
   session.roundStartAt = next.roundStartAt;
   await saveCupSessionState(session, nowMs);
   return { ok: true, session: toCupStartResponse(session) };
@@ -1182,6 +1238,8 @@ export async function submitCupRoundFinish(params: {
       ghostTimeMs,
       won: wonRound,
       playerAccuracyPct: computeAccuracy(validation.reachedIndex, validation.mistakesInLog),
+      playerCursor: validation.reachedIndex,
+      oppCursor: ALPHABET.length,
     },
   ];
   session.playerScore += wonRound ? 1 : 0;
@@ -1219,6 +1277,7 @@ export async function submitCupRoundFinish(params: {
   session.currentRound = params.round + 1;
   session.sessionStatus = 'round-break';
   session.readyBy = breakState.readyBy;
+  session.botReadyAt = breakState.botReadyAtByUser?.[oppKey];
   session.breakDeadlineAt = breakState.readyDeadlineAt;
   session.roundStartAt = 0;
   await saveCupSessionState(session, nowMs);

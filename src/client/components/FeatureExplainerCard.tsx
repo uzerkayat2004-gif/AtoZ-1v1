@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import {
   BarChart3,
   Bot,
+  Loader2,
   Shield,
   Swords,
   Trophy,
@@ -11,11 +12,13 @@ import {
   Zap,
 } from 'lucide-react';
 import type { FeatureExplainerDefinition, FeatureExplainerId } from '../../shared/featureExplainers';
+import type { ExplainerPlaybackState } from '../engine/soundEngine';
 
 type FeatureExplainerCardProps = {
   feature: FeatureExplainerDefinition | null;
   announcerName: string;
   soundMuted: boolean;
+  audioStatus?: ExplainerPlaybackState | undefined;
   onDismiss: () => void;
 };
 
@@ -44,6 +47,7 @@ export function FeatureExplainerCard({
   feature,
   announcerName,
   soundMuted,
+  audioStatus,
   onDismiss,
 }: FeatureExplainerCardProps) {
   useEffect(() => {
@@ -95,15 +99,21 @@ export function FeatureExplainerCard({
               <div
                 className="mt-0.5 inline-flex items-center gap-1 text-xs font-semibold text-ink-3"
                 data-testid="feature-explainer-audio-status"
+                data-audio-status={soundMuted ? 'fallback' : (audioStatus ?? 'playing')}
               >
-                {soundMuted ? (
+                {soundMuted || audioStatus === 'fallback' ? (
                   <>
                     <VolumeX className="h-3.5 w-3.5" />
-                    <span>Muted · Text only</span>
+                    <span>{soundMuted ? 'Muted · Text only' : 'Captions only'}</span>
+                  </>
+                ) : audioStatus === 'loading' ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
+                    <span>Loading rules...</span>
                   </>
                 ) : (
                   <>
-                    <Volume2 className="h-3.5 w-3.5 text-accent" />
+                    <Volume2 className="h-3.5 w-3.5 animate-pulse text-accent" />
                     <span>{announcerName}</span>
                   </>
                 )}

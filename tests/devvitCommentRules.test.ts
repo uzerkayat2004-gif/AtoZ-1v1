@@ -87,8 +87,10 @@ describe('Devvit User Comment & Pinned Thread Rules (v0.0.12)', () => {
     expect(deniedShare.parentId).toBeNull();
     expect(deniedShare.commentText).toContain('⏱ 4.321s');
 
+    const appFallbackExec = vi.fn(async () => ({ id: 't1_app_suggest', authorName: 'atoz-1v1' }));
     const deniedSuggest = await submitChallengeSuggestionComment({
       postId: 't3_post123',
+      pinnedCommentId: 't1_pinned999',
       username: 'uzkay2525',
       kind: 'solo',
       rule: 'reverse',
@@ -96,9 +98,14 @@ describe('Devvit User Comment & Pinned Thread Rules (v0.0.12)', () => {
       name: 'Flip Run',
       allowRunAsUser: false,
       executor: mockExecNoUser,
+      appExecutor: appFallbackExec,
     });
     expect(mockExecNoUser).not.toHaveBeenCalled();
-    expect(deniedSuggest.postedAs).toBe('CLIPBOARD');
+    expect(appFallbackExec).toHaveBeenCalledTimes(1);
+    expect(deniedSuggest.postedAs).toBe('APP');
+    expect(deniedSuggest.parentId).toBe('t1_pinned999');
+    expect(deniedSuggest.reason).toBe('user_actions_not_allowed');
+    expect(deniedSuggest.commentText).toContain('Suggested by u/uzkay2525');
     expect(deniedSuggest.commentText).toContain('!challenge mode=solo');
 
     // Throwing USER executor still returns CLIPBOARD cleanly (never retries as APP)
@@ -152,8 +159,10 @@ describe('Devvit User Comment & Pinned Thread Rules (v0.0.12)', () => {
     expect(shareRes.postedAs).toBe('CLIPBOARD');
 
     const deletedSuggestSpy = vi.fn(async () => undefined);
+    const appCalls: Array<{ id: string; text: string; runAs: 'APP' }> = [];
     const suggestRes = await submitChallengeSuggestionComment({
       postId: 't3_post123',
+      pinnedCommentId: 't1_pinned999',
       username: 'non_owner_player',
       kind: 'duel',
       rule: 'classic',
@@ -164,10 +173,20 @@ describe('Devvit User Comment & Pinned Thread Rules (v0.0.12)', () => {
         authorName: 'atoz-1v1',
         delete: deletedSuggestSpy,
       }),
+      appExecutor: async (opts) => {
+        appCalls.push(opts);
+        return { id: 't1_attributed_app_reply', authorName: 'atoz-1v1' };
+      },
     });
 
     expect(deletedSuggestSpy).toHaveBeenCalledTimes(1);
-    expect(suggestRes.postedAs).toBe('CLIPBOARD');
+    expect(appCalls).toHaveLength(1);
+    expect(appCalls[0]!.id).toBe('t1_pinned999');
+    expect(appCalls[0]!.text).toContain('Suggested by u/non_owner_player');
+    expect(appCalls[0]!.text).toContain('!challenge mode=duel | rule=classic | limit=25s');
+    expect(suggestRes.postedAs).toBe('APP');
+    expect(suggestRes.commentId).toBe('t1_attributed_app_reply');
+    expect(suggestRes.reason).toBe('unexpected_author_deleted');
   });
 
   it('allows optional short user note to post top-level strictly as USER', async () => {
@@ -224,16 +243,18 @@ describe('Devvit User Comment & Pinned Thread Rules (v0.0.12)', () => {
     expect(res.parentId).toBeNull();
   });
 
-  it('contains zero APP comment submission paths for scores or challenge suggestions in source', () => {
+  it('contains zero APP comment submission paths for daily score shares and only attributed APP fallback for suggestions', () => {
     const helpersSrc = fs.readFileSync(
       path.resolve('src/server/core/redditHelpers.ts'),
       'utf8'
     );
-    const shareSectionStart = helpersSrc.indexOf('export async function submitUserOnlyComment');
-    expect(shareSectionStart).toBeGreaterThan(-1);
-    const shareSection = helpersSrc.slice(shareSectionStart);
-    expect(shareSection).not.toContain("runAs: 'APP'");
-    expect(shareSection).not.toContain('runAs: "APP"');
+    const shareStart = helpersSrc.indexOf('export async function submitUserOnlyComment');
+    const suggestStart = helpersSrc.indexOf('export async function submitChallengeSuggestionComment');
+    expect(shareStart).toBeGreaterThan(-1);
+    expect(suggestStart).toBeGreaterThan(shareStart);
+    const dailyShareSection = helpersSrc.slice(shareStart, suggestStart);
+    expect(dailyShareSection).not.toContain("runAs: 'APP'");
+    expect(dailyShareSection).not.toContain('runAs: "APP"');
 
     const devvitCfg = JSON.parse(
       fs.readFileSync(path.resolve('devvit.json'), 'utf8')

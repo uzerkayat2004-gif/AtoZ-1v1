@@ -120,7 +120,7 @@ function ruleToCustomSpec(rule: RuleDefinition): CustomChallengeRuleSpec {
     explainerClipId: rule.explainerClipId,
     label: rule.name,
     description: rule.description,
-    clickOnly: Boolean(rule.clickOnly),
+    clickOnly: Boolean(rule.clickOnly || rule.mirrored),
     suddenDeath: Boolean(rule.suddenDeath),
     blackoutImmediate: Boolean(rule.blackoutImmediate),
     mirrored: Boolean(rule.mirrored),

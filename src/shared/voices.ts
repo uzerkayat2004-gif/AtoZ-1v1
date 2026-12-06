@@ -258,7 +258,28 @@ export type VoiceCategory =
   | 'round_5_lose'
   | 'round_5_draw'
   | 'match_win'
-  | 'match_lose';
+  | 'match_lose'
+  | 'mouse_only_keyboard_off';
+
+export type ToRecordVoiceLineSpec = {
+  category: VoiceCategory;
+  script: string;
+  status: 'TO RECORD';
+  notes: string;
+};
+
+export const VOICE_LINES_TO_RECORD: readonly ToRecordVoiceLineSpec[] = [
+  {
+    category: 'mouse_only_keyboard_off',
+    script: 'Mouse only. Your keyboard is off.',
+    status: 'TO RECORD',
+    notes: 'Play when a player presses physical keyboard keys during Mouse-Only / Mirrored modes.',
+  },
+] as const;
+
+export const TO_RECORD_VOICE_CATEGORIES = new Set<VoiceCategory>(
+  VOICE_LINES_TO_RECORD.map((line) => line.category)
+);
 
 export function resolveRoundResultVoiceCategory(
   roundNumber: number,

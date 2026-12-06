@@ -168,7 +168,7 @@ describe('v0.0.37 Bug fixes, version alignment, and evergreen demo post', () => 
     const pkg = JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8')) as {
       version: string;
     };
-    expect(APP_VERSION).toBe('0.0.38');
+    expect(APP_VERSION).toBe('0.0.44');
     expect(pkg.version).toBe(APP_VERSION);
   });
 
@@ -191,11 +191,13 @@ describe('v0.0.37 Bug fixes, version alignment, and evergreen demo post', () => 
     const dojoBlock = homeSrc.slice(homeSrc.indexOf('bot-dojo-presets'));
     expect(dojoBlock.slice(0, 800)).not.toContain('truncate');
 
-    // Bug #2: AvatarBadge, BoardsView RankedPodium/Mini-boards, and HomeView podium/mini-boards allow wrapping
+    // Bug #2: AvatarBadge, BoardsView RankedPodium/Mini-boards, and HomeView main podium allow wrapping
+    // (Compact More Top 3 cards intentionally use ellipsis truncation per Fix 2)
     expect(avatarSrc).not.toContain('truncate');
     expect(boardsSrc).not.toContain('truncate font-bold text-ink');
     expect(boardsSrc).not.toContain('truncate text-xs font-bold text-ink');
-    expect(homeSrc).not.toContain('min-w-0 truncate font-bold text-ink');
+    const mainPodiumBlock = homeSrc.slice(0, homeSrc.indexOf('home-more-boards'));
+    expect(mainPodiumBlock).not.toContain('min-w-0 truncate font-bold text-ink');
   });
 
   it('replaces hardcoded 1v1 corner badge on keyboard with modeBadge and hides/updates for Solo Sprint & Today Solo', () => {

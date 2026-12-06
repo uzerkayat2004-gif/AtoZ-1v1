@@ -98,6 +98,8 @@ export function formatPinnedDailyResultsComment(params: {
   formattedDate: string;
   soloName: string;
   soloRows: readonly PinnedLeaderboardEntry[];
+  duelName?: string | undefined;
+  duelRows?: readonly PinnedLeaderboardEntry[] | undefined;
   twistName?: string | undefined;
   twistRows?: readonly PinnedLeaderboardEntry[] | undefined;
   isFinal: boolean;
@@ -108,7 +110,7 @@ export function formatPinnedDailyResultsComment(params: {
 
   const subtitle = params.isFinal
     ? 'Day closed! Final Top 10 leaderboard below.'
-    : 'Reply with your run from inside the game using **Post my result**!';
+    : 'Reply with your run from inside the game using **Post my result** or suggest tomorrow\'s challenge!';
 
   const formatSection = (title: string, rows: readonly PinnedLeaderboardEntry[]) => {
     if (rows.length === 0) {
@@ -124,6 +126,15 @@ export function formatPinnedDailyResultsComment(params: {
     `${heading}\n${subtitle}`,
     formatSection(`Daily Solo · ${params.soloName} (Top 10)`, params.soloRows),
   ];
+
+  if (params.duelRows && params.duelRows.length > 0) {
+    sections.push(
+      formatSection(
+        `Daily 1v1${params.duelName ? ` · ${params.duelName}` : ''} (Top 10)`,
+        params.duelRows
+      )
+    );
+  }
 
   if (params.twistRows && params.twistRows.length > 0) {
     sections.push(
@@ -261,6 +272,14 @@ export function formatChallengeSuggestionComment(input: {
   return parts.join(' | ');
 }
 
+export function formatAppAttributedSuggestionComment(username: string, command: string): string {
+  const cleanUser = username.replace(/^u\//i, '').replace(/[^\w-]/g, '').slice(0, 24) || 'player';
+  return `Suggested by u/${cleanUser}\n${command.trim()}`;
+}
+
+const APP_ATTRIBUTED_SUGGESTION_RE =
+  /^Suggested by u\/([A-Za-z0-9_-]{2,24})(?:[\r\n]+|\s+[-—:]\s*|\s+)(!challenge\b[^\r\n]*)/i;
+
 export function parseAndValidateChallengeComment(params: {
   body: string;
   authorUsername: string;
@@ -268,12 +287,23 @@ export function parseAndValidateChallengeComment(params: {
   commentId?: string | undefined;
   score?: number | undefined;
 }): ChallengeParseResult {
-  const trimmed = params.body.trim();
-  if (!/^!challenge\b/i.test(trimmed)) {
+  const rawTrimmed = params.body.trim();
+  let effectiveCommandLine = rawTrimmed.split(/\r?\n/)[0]?.trim() ?? rawTrimmed;
+  let creditedAuthor = params.authorUsername;
+  let creditedUserId = params.authorUserId;
+
+  const attributedMatch = APP_ATTRIBUTED_SUGGESTION_RE.exec(rawTrimmed);
+  if (attributedMatch?.[1] && attributedMatch[2]) {
+    creditedAuthor = attributedMatch[1];
+    creditedUserId = undefined;
+    effectiveCommandLine = attributedMatch[2].trim();
+  }
+
+  if (!/^!challenge\b/i.test(effectiveCommandLine)) {
     return { valid: false, reason: 'missing-prefix' };
   }
 
-  const afterPrefix = trimmed.replace(/^!challenge\b[:\s-]*/i, '').trim();
+  const afterPrefix = effectiveCommandLine.replace(/^!challenge\b[:\s-]*/i, '').trim();
   if (!afterPrefix || !isRedditSafeChallengeText(afterPrefix)) {
     return { valid: false, reason: 'unsafe-language' };
   }
@@ -333,8 +363,8 @@ export function parseAndValidateChallengeComment(params: {
       rule,
       limitSec,
       name: customName,
-      authorUsername: params.authorUsername,
-      authorUserId: params.authorUserId,
+      authorUsername: creditedAuthor,
+      authorUserId: creditedUserId,
       commentId: params.commentId,
       score: params.score ?? 1,
     },

@@ -441,7 +441,7 @@ describe('AtoZ v0.0.17 — Ghost-or-Live Custom Challenges, PB Ghosts & Safety (
 });
 
 describe('AtoZ v0.0.17 — Result Image Capabilities & Layout (Section 10)', () => {
-  it('orders Share first, Save image second, Copy text third on Phone and hides Copy image when unsupported', () => {
+  it('omits Copy text everywhere and hides Copy image when unsupported on Phone', () => {
     const mobileShareCaps = detectShareImageCapabilities({
       innerWidth: 390,
       userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile Reddit',
@@ -456,9 +456,8 @@ describe('AtoZ v0.0.17 — Result Image Capabilities & Layout (Section 10)', () 
     expect(mobileShareCaps.canWebShareFile).toBe(true);
     expect(mobileShareCaps.canCopyImage).toBe(false);
     expect(getOrderedResultImageActions(mobileShareCaps)).toEqual([
-      'share',
       'download',
-      'copy-text',
+      'share',
     ]);
 
     const mobileNoShareCaps = detectShareImageCapabilities({
@@ -472,11 +471,10 @@ describe('AtoZ v0.0.17 — Result Image Capabilities & Layout (Section 10)', () 
     });
     expect(getOrderedResultImageActions(mobileNoShareCaps, { runtimeCopyImageBlocked: true })).toEqual([
       'download',
-      'copy-text',
     ]);
   });
 
-  it('orders Copy image, Download, Share (when supported), Copy text in one PC row', () => {
+  it('orders Copy image, Download, Share (when supported) in one PC row with no Copy text', () => {
     const pcCaps = detectShareImageCapabilities({
       innerWidth: 1440,
       userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0',
@@ -493,7 +491,6 @@ describe('AtoZ v0.0.17 — Result Image Capabilities & Layout (Section 10)', () 
       'copy-image',
       'download',
       'share',
-      'copy-text',
     ]);
   });
 });

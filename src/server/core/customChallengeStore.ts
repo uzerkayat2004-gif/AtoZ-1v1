@@ -40,7 +40,7 @@ import {
   tryAcquireAtomicLock,
 } from './redisStore';
 
-type StoredCustomRaceToken = {
+export type StoredCustomRaceToken = {
   raceId: string;
   challengeId: string;
   userId: string;

@@ -113,6 +113,10 @@ export const REDIS_KEYS = {
   dailyPost: (dayKey: string) => `daily:${dayKey}:postId`,
   postDay: (postId: string) => `post:${postId}:dayKey`,
   pinnedComment: (postId: string) => `post:${postId}:pinnedCommentId`,
+  pinnedCreateLock: (postId: string) => `post:${postId}:pinnedCreateLock`,
+  pinnedUpdateLock: (postId: string) => `post:${postId}:pinnedUpdateLock`,
+  pinnedUpdateDirty: (postId: string) => `post:${postId}:pinnedUpdateDirty`,
+  pinnedTop3Sig: (postId: string) => `post:${postId}:pinnedTop3Sig`,
   pinnedFrozen: (postId: string) => `post:${postId}:pinnedFrozen`,
   champions: (dayKey: string) => `daily:champions:${dayKey}`,
   dailyChallengeOverride: (dayKey: string) => `daily:communityChallenge:${dayKey}`,
@@ -157,6 +161,9 @@ export const REDIS_KEYS = {
   cupSession: (dayKey: string, matchId: string, userId: string) =>
     `cup:session:${dayKey}:${matchId}:${userId}`,
   activeCupSession: (userId: string) => `cup:active:${userId}`,
+  cupReminder: (targetDayKey: string, userId: string) => `cup:reminder:${targetDayKey}:${userId}`,
+  cupReminderSent: (targetDayKey: string, userId: string, kind: string) =>
+    `cup:reminder:sent:${targetDayKey}:${userId}:${kind}`,
   dojoSession: (userId: string) => `dojo:session:${userId}`,
   appPinnedDailyPosts: 'daily:app_pinned_posts',
 };
@@ -1311,6 +1318,16 @@ export async function updateSprintPbIfFaster(
 
   const currentPb = profile?.sprintPbMs ?? null;
   if (currentPb !== null && timeMs >= currentPb) {
+    // Ensure lb:sprint still has the user's existing PB even if previously missing
+    if (typeof redis.zScore === 'function') {
+      const existingBoardScore = await redis.zScore(REDIS_KEYS.lbSprint, userId).catch(() => undefined);
+      if (existingBoardScore === undefined) {
+        await redis.zAdd(REDIS_KEYS.lbSprint, {
+          member: userId,
+          score: buildTieBreakScore(currentPb, nowMs),
+        });
+      }
+    }
     return { isNewPb: false, pbMs: currentPb };
   }
 
@@ -1327,6 +1344,170 @@ export async function updateSprintPbIfFaster(
   });
 
   return { isNewPb: true, pbMs: timeMs };
+}
+
+/**
+ * Idempotently backfills Rankings > Records boards (Sprint PBs, Most Wins, Cup Wins)
+ * from already-persisted Redis profile history (`sprintPbMs`, `modePbs`, `recentMatches`,
+ * `recentTimes`, `rankedWins`, `cupWins`, and today's Solo board).
+ * Monotonic only: never inflates or downgrades existing board scores.
+ */
+export async function backfillUserRecordsBoards(
+  userId: string,
+  dayKey: string,
+  monthKey: string,
+  nowMs: number = Date.now()
+): Promise<{
+  sprintBackfilled: boolean;
+  winsTodayBackfilled: boolean;
+  winsMonthBackfilled: boolean;
+  cupWinsBackfilled: boolean;
+}> {
+  const empty = {
+    sprintBackfilled: false,
+    winsTodayBackfilled: false,
+    winsMonthBackfilled: false,
+    cupWinsBackfilled: false,
+  };
+  if (
+    !userId ||
+    userId.startsWith('bot:') ||
+    userId.startsWith('bot-') ||
+    userId.startsWith('cupbot-') ||
+    typeof redis.zScore !== 'function' ||
+    typeof redis.zAdd !== 'function'
+  ) {
+    return empty;
+  }
+
+  const profile = await getProfile(userId, nowMs);
+  if (!profile) return empty;
+
+  let sprintBackfilled = false;
+  let winsTodayBackfilled = false;
+  let winsMonthBackfilled = false;
+  let cupWinsBackfilled = false;
+
+  // 1. Sprint PB backfill from profile + modePbs + recentMatches + recentTimes + today's solo board
+  const sprintCandidates: number[] = [];
+  if (profile.sprintPbMs !== null && profile.sprintPbMs > 0) {
+    sprintCandidates.push(profile.sprintPbMs);
+  }
+  for (const [pbKey, pb] of Object.entries(profile.modePbs ?? {})) {
+    if (
+      (pbKey.startsWith('sprint:') || pbKey.startsWith('solo:')) &&
+      Number.isFinite(pb.timeMs) &&
+      pb.timeMs > 0
+    ) {
+      sprintCandidates.push(Math.round(pb.timeMs));
+    }
+  }
+  for (const rm of profile.recentMatches ?? []) {
+    if (
+      (rm.mode === 'sprint' || rm.mode === 'solo') &&
+      typeof rm.timeMs === 'number' &&
+      Number.isFinite(rm.timeMs) &&
+      rm.timeMs > 0
+    ) {
+      sprintCandidates.push(Math.round(rm.timeMs));
+    }
+  }
+  for (const rt of profile.recentTimes ?? []) {
+    if (Number.isFinite(rt) && rt > 0) {
+      sprintCandidates.push(Math.round(rt));
+    }
+  }
+  const todaySoloRaw = await redis.zScore(REDIS_KEYS.lbSolo(dayKey), userId).catch(() => undefined);
+  if (typeof todaySoloRaw === 'number' && Number.isFinite(todaySoloRaw) && todaySoloRaw > 0) {
+    sprintCandidates.push(Math.floor(todaySoloRaw));
+  }
+
+  if (sprintCandidates.length > 0) {
+    const bestSprintMs = Math.min(...sprintCandidates);
+    const existingSprintScore = await redis.zScore(REDIS_KEYS.lbSprint, userId).catch(() => undefined);
+    const existingSprintMs =
+      typeof existingSprintScore === 'number' && Number.isFinite(existingSprintScore) && existingSprintScore > 0
+        ? Math.floor(existingSprintScore)
+        : null;
+    if (profile.sprintPbMs === null || bestSprintMs < profile.sprintPbMs) {
+      if (typeof redis.hSet === 'function') {
+        await redis.hSet(REDIS_KEYS.profile(userId), { sprintPbMs: String(bestSprintMs) }).catch(() => undefined);
+      }
+    }
+    if (existingSprintMs === null || bestSprintMs < existingSprintMs) {
+      await redis.zAdd(REDIS_KEYS.lbSprint, {
+        member: userId,
+        score: buildTieBreakScore(bestSprintMs, nowMs),
+      });
+      sprintBackfilled = true;
+    }
+  }
+
+  // 2. Most Wins (Today & This Month) backfill from recentMatches + profile.rankedWins
+  let todayFromRecent = 0;
+  let monthFromRecent = 0;
+  for (const rm of profile.recentMatches ?? []) {
+    if (rm.result !== 'win' || rm.mode === 'friend') continue;
+    if (rm.dayKey === dayKey) todayFromRecent += 1;
+    if (typeof rm.dayKey === 'string' && rm.dayKey.startsWith(monthKey)) {
+      monthFromRecent += 1;
+    }
+  }
+  const lastRankedDay = profile.lastRankedAt > 0 ? getUtcDayKey(profile.lastRankedAt) : null;
+  const lastRankedInMonth = Boolean(lastRankedDay && lastRankedDay.startsWith(monthKey));
+  const monthCandidate = Math.max(
+    monthFromRecent,
+    profile.rankedWins > 0 && (lastRankedInMonth || monthFromRecent === 0) ? profile.rankedWins : 0
+  );
+  const todayCandidate = Math.max(
+    todayFromRecent,
+    lastRankedDay === dayKey && profile.rankedWins > 0 && todayFromRecent === 0 ? 1 : 0
+  );
+
+  const dayBoard = REDIS_KEYS.winsDay(dayKey);
+  const monthBoard = REDIS_KEYS.winsMonth(monthKey);
+  const [existingDayRaw, existingMonthRaw] = await Promise.all([
+    redis.zScore(dayBoard, userId).catch(() => undefined),
+    redis.zScore(monthBoard, userId).catch(() => undefined),
+  ]);
+  const existingDayWins =
+    typeof existingDayRaw === 'number' && Number.isFinite(existingDayRaw) ? Math.floor(existingDayRaw) : 0;
+  const existingMonthWins =
+    typeof existingMonthRaw === 'number' && Number.isFinite(existingMonthRaw) ? Math.floor(existingMonthRaw) : 0;
+
+  if (todayCandidate > existingDayWins) {
+    await Promise.all([
+      redis.zAdd(dayBoard, { member: userId, score: todayCandidate }),
+      redis.expire(dayBoard, BOARD_CONFIG.dailyKeyTtlSec),
+    ]);
+    winsTodayBackfilled = true;
+  }
+  if (monthCandidate > existingMonthWins) {
+    await Promise.all([
+      redis.zAdd(monthBoard, { member: userId, score: monthCandidate }),
+      redis.expire(monthBoard, BOARD_CONFIG.monthlyKeyTtlSec),
+    ]);
+    winsMonthBackfilled = true;
+  }
+
+  // 3. Cup Wins backfill from profile.cupWins
+  const profileCupWins = profile.cupWins ?? 0;
+  if (profileCupWins > 0) {
+    const existingCupRaw = await redis.zScore(REDIS_KEYS.lbCupWins, userId).catch(() => undefined);
+    const existingCupWins =
+      typeof existingCupRaw === 'number' && Number.isFinite(existingCupRaw) ? Math.floor(existingCupRaw) : 0;
+    if (profileCupWins > existingCupWins) {
+      await redis.zAdd(REDIS_KEYS.lbCupWins, { member: userId, score: profileCupWins });
+      cupWinsBackfilled = true;
+    }
+  }
+
+  return {
+    sprintBackfilled,
+    winsTodayBackfilled,
+    winsMonthBackfilled,
+    cupWinsBackfilled,
+  };
 }
 
 export async function getSoloStatus(
@@ -1584,8 +1765,16 @@ export async function fetchBoard(
   dayKey: string,
   monthKey: string,
   scope?: RankingScope | undefined,
-  filterCode?: string | undefined
+  filterCode?: string | undefined,
+  skipRecordBackfill = false
 ): Promise<LeaderboardResponse> {
+  if (
+    !skipRecordBackfill &&
+    currentUserId &&
+    (tab === 'sprint' || tab === 'wins-today' || tab === 'wins-month' || tab === 'cup-wins')
+  ) {
+    await backfillUserRecordsBoards(currentUserId, dayKey, monthKey).catch(() => undefined);
+  }
   const cfg = getBoardConfig(tab, dayKey, monthKey, scope, filterCode);
   const [entries, totalPlayers] = await Promise.all([
     redis.zRange(cfg.key, 0, BOARD_CONFIG.topLimit - 1, {
@@ -1773,16 +1962,19 @@ export async function fetchAllBoards(
   dayKey: string,
   monthKey: string
 ): Promise<Record<BoardTabId, LeaderboardResponse>> {
+  if (currentUserId) {
+    await backfillUserRecordsBoards(currentUserId, dayKey, monthKey).catch(() => undefined);
+  }
   const [todaySolo, today1v1, todayTwist, todayTroll, winsToday, winsMonth, cupWins, ranked, sprint] = await Promise.all([
-    fetchBoard('today-solo', currentUserId, dayKey, monthKey),
-    fetchBoard('today-1v1', currentUserId, dayKey, monthKey),
-    fetchBoard('today-twist', currentUserId, dayKey, monthKey),
-    fetchBoard('today-troll', currentUserId, dayKey, monthKey),
-    fetchBoard('wins-today', currentUserId, dayKey, monthKey),
-    fetchBoard('wins-month', currentUserId, dayKey, monthKey),
-    fetchBoard('cup-wins', currentUserId, dayKey, monthKey),
-    fetchBoard('ranked', currentUserId, dayKey, monthKey),
-    fetchBoard('sprint', currentUserId, dayKey, monthKey),
+    fetchBoard('today-solo', currentUserId, dayKey, monthKey, undefined, undefined, true),
+    fetchBoard('today-1v1', currentUserId, dayKey, monthKey, undefined, undefined, true),
+    fetchBoard('today-twist', currentUserId, dayKey, monthKey, undefined, undefined, true),
+    fetchBoard('today-troll', currentUserId, dayKey, monthKey, undefined, undefined, true),
+    fetchBoard('wins-today', currentUserId, dayKey, monthKey, undefined, undefined, true),
+    fetchBoard('wins-month', currentUserId, dayKey, monthKey, undefined, undefined, true),
+    fetchBoard('cup-wins', currentUserId, dayKey, monthKey, undefined, undefined, true),
+    fetchBoard('ranked', currentUserId, dayKey, monthKey, undefined, undefined, true),
+    fetchBoard('sprint', currentUserId, dayKey, monthKey, undefined, undefined, true),
   ]);
 
   return {
@@ -1811,6 +2003,8 @@ export type StoredRaceToken = {
   typoTaxMs?: number | undefined;
   memoryFlashMs?: number | undefined;
   countdownSprint?: boolean | undefined;
+  clickOnly?: boolean | undefined;
+  mirrored?: boolean | undefined;
   dayKey: string;
   sequence: string[];
   serverStartAt: number | null;
@@ -1833,6 +2027,8 @@ export async function issueRaceToken(params: {
   typoTaxMs?: number | undefined;
   memoryFlashMs?: number | undefined;
   countdownSprint?: boolean | undefined;
+  clickOnly?: boolean | undefined;
+  mirrored?: boolean | undefined;
   dayKey: string;
   sequence: string[];
   limitMs: number | null;
@@ -1865,6 +2061,8 @@ export async function issueRaceToken(params: {
     ...(typeof params.typoTaxMs === 'number' ? { typoTaxMs: params.typoTaxMs } : {}),
     ...(typeof params.memoryFlashMs === 'number' ? { memoryFlashMs: params.memoryFlashMs } : {}),
     ...(params.countdownSprint ? { countdownSprint: true } : {}),
+    ...(params.clickOnly ? { clickOnly: true } : {}),
+    ...(params.mirrored ? { mirrored: true } : {}),
     dayKey: params.dayKey,
     sequence: params.sequence,
     serverStartAt: null,
@@ -2658,6 +2856,21 @@ export async function consumeTrollRaceToken(
     await redis.set(key, JSON.stringify({ ...parsed, used: true }), {
       expiration: new Date(Date.now() + 60_000),
     });
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export async function peekUnusedRaceTokenByKey<T extends { userId: string; used?: boolean }>(
+  key: string,
+  userId: string
+): Promise<T | null> {
+  const raw = await redis.get(key);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as T;
+    if (parsed.used || parsed.userId !== userId) return null;
     return parsed;
   } catch {
     return null;

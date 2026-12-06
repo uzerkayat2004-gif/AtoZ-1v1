@@ -66,8 +66,13 @@ import { ScreenNavBar } from './components/ScreenNavBar';
 import { SettingsModal } from './components/SettingsModal';
 import { TopAudioControls } from './components/TopAudioControls';
 import { apiClient, syncServerClock } from './engine/apiClient';
-import { soundEngine, type ActiveVoiceCaption } from './engine/soundEngine';
+import {
+  soundEngine,
+  type ActiveVoiceCaption,
+  type ExplainerPlaybackState,
+} from './engine/soundEngine';
 import { useUiPrefs } from './hooks/useUiPrefs';
+import { isTabHidden, stopMatchFoundTitleFlash } from './utils/tabMatchAlert';
 import { resolveRuntimeSubredditName } from './utils/subreddit';
 import {
   ArenaView,
@@ -310,8 +315,10 @@ export function App() {
   >({});
   const [activeFeatureExplainer, setActiveFeatureExplainer] = useState<{
     feature: FeatureExplainerDefinition;
+    audioStatus: ExplainerPlaybackState;
     onContinue?: (() => void) | undefined;
   } | null>(null);
+  const featureExplainerSeqRef = useRef(0);
 
   const navigateScreen = useCallback((next: ScreenState, pushCurrent = true) => {
     setScreen((prev) => {
@@ -431,6 +438,7 @@ export function App() {
 
   const handleTriggerFeature = useCallback(
     (featureId: FeatureExplainerId, onContinue: () => void) => {
+      soundEngine.unlockFromGesture();
       const seenMap = readSeenFeatureExplainers({
         serverSeen: init?.voiceState?.seenFeatureExplainers,
         localSeen: localSeenFeatureExplainers,
@@ -440,7 +448,7 @@ export function App() {
       const decision = resolveFeatureExplainerInteraction({
         featureId,
         seenMap,
-        soundMuted: settings.masterMuted,
+        soundMuted: settings.masterMuted || !settings.voiceEnabled,
         isReplay: false,
       });
       if (!decision.showCard) {
@@ -450,10 +458,24 @@ export function App() {
       if (decision.markSeen) {
         handleMarkFeatureExplainerSeen(featureId);
       }
-      setActiveFeatureExplainer({ feature: decision.feature, onContinue });
+      const seq = ++featureExplainerSeqRef.current;
+      setActiveFeatureExplainer({
+        feature: decision.feature,
+        audioStatus: decision.playAudio ? 'loading' : 'fallback',
+        onContinue,
+      });
       if (decision.playAudio) {
-        soundEngine.unlockFromGesture();
-        void soundEngine.playFeatureExplainer(featureId, { suppressCaption: true });
+        void soundEngine.playFeatureExplainer(featureId, {
+          suppressCaption: true,
+          onPlaybackState: (nextState) => {
+            if (featureExplainerSeqRef.current !== seq) return;
+            setActiveFeatureExplainer((prev) =>
+              prev && prev.feature.featureId === featureId
+                ? { ...prev, audioStatus: nextState }
+                : prev
+            );
+          },
+        });
       }
     },
     [
@@ -462,27 +484,43 @@ export function App() {
       init?.voiceState?.seenFeatureExplainers,
       localSeenFeatureExplainers,
       settings.masterMuted,
+      settings.voiceEnabled,
     ]
   );
 
   const handleReplayFeatureExplainer = useCallback(
     (featureId: FeatureExplainerId) => {
+      soundEngine.unlockFromGesture();
       const decision = resolveFeatureExplainerInteraction({
         featureId,
         seenMap: {},
-        soundMuted: settings.masterMuted,
+        soundMuted: settings.masterMuted || !settings.voiceEnabled,
         isReplay: true,
       });
-      setActiveFeatureExplainer({ feature: decision.feature });
+      const seq = ++featureExplainerSeqRef.current;
+      setActiveFeatureExplainer({
+        feature: decision.feature,
+        audioStatus: decision.playAudio ? 'loading' : 'fallback',
+      });
       if (decision.playAudio) {
-        soundEngine.unlockFromGesture();
-        void soundEngine.playFeatureExplainer(featureId, { suppressCaption: true });
+        void soundEngine.playFeatureExplainer(featureId, {
+          suppressCaption: true,
+          onPlaybackState: (nextState) => {
+            if (featureExplainerSeqRef.current !== seq) return;
+            setActiveFeatureExplainer((prev) =>
+              prev && prev.feature.featureId === featureId
+                ? { ...prev, audioStatus: nextState }
+                : prev
+            );
+          },
+        });
       }
     },
-    [settings.masterMuted]
+    [settings.masterMuted, settings.voiceEnabled]
   );
 
   const handleDismissFeatureExplainer = useCallback(() => {
+    featureExplainerSeqRef.current += 1;
     soundEngine.stopActiveVoice();
     const nextAction = activeFeatureExplainer?.onContinue;
     setActiveFeatureExplainer(null);
@@ -512,7 +550,7 @@ export function App() {
     return () => cancelAnimationFrame(rafId);
   }, [cup, init?.profile, screen.kind]);
 
-  // Sync active daily announcer whenever init loads or changes day
+  // Sync active daily announcer & preload today's rule explainers quietly after first interactive frame
   useEffect(() => {
     if (!init) return;
     if (init.voiceState?.announcerId) {
@@ -520,9 +558,17 @@ export function App() {
     } else {
       soundEngine.setActiveDayKey(init.postDayKey);
     }
+    const timer = window.setTimeout(() => {
+      void soundEngine.preloadDailyExplainersAfterFirstPaint([
+        init.daily.solo.ruleId,
+        init.daily.duel.ruleId,
+        init.twistStatus.twist.ruleId,
+      ]);
+    }, 180);
+    return () => window.clearTimeout(timer);
   }, [init]);
 
-  // First-ever visit: play the 10-second welcome explaining AtoZ once ever on first gesture
+  // First-ever visit: play the 10-second welcome explaining AtoZ once ever on first gesture (unless click already triggered an explainer/race)
   useEffect(() => {
     if (!init || screen.kind !== 'home' || welcomeTriggeredRef.current) return;
     const seenInServer = Boolean(init.voiceState?.welcomeSeen);
@@ -542,7 +588,12 @@ export function App() {
       welcomeTriggeredRef.current = true;
       soundEngine.unlockFromGesture();
       markWelcomeSeenEverywhere();
-      void soundEngine.playVoiceLine('welcome_first_visit', { skippable: true });
+      const seqBeforeClick = soundEngine.getVoicePlaySeq();
+      window.setTimeout(() => {
+        if (soundEngine.getVoicePlaySeq() === seqBeforeClick) {
+          void soundEngine.playVoiceLine('welcome_first_visit', { skippable: true });
+        }
+      }, 40);
     };
 
     window.addEventListener('pointerdown', triggerOnce, { capture: true, once: true, passive: true });
@@ -1362,19 +1413,31 @@ export function App() {
       setFriendOpen(false);
       setSharedRoomCode(undefined);
       await syncServerClock();
+      let resolvedMatch = match;
+      if (!isTabHidden()) {
+        stopMatchFoundTitleFlash();
+        if (resolvedMatch.status === 'ready-check') {
+          try {
+            const pres = await apiClient.setMatchPresence(resolvedMatch.matchId, false);
+            resolvedMatch = pres.match;
+          } catch {
+            // Keep existing match snapshot
+          }
+        }
+      }
       const existingProfile = init?.profile ?? null;
       if (!existingProfile) {
         const refreshed = await refreshInit();
         if (!refreshed?.profile) return;
         setScreen({
           kind: 'arena',
-          session: { kind: 'live-match', match, viewer: refreshed.profile },
+          session: { kind: 'live-match', match: resolvedMatch, viewer: refreshed.profile },
         });
         return;
       }
       setScreen({
         kind: 'arena',
-        session: { kind: 'live-match', match, viewer: existingProfile },
+        session: { kind: 'live-match', match: resolvedMatch, viewer: existingProfile },
       });
     },
     [init, refreshInit]
@@ -1387,6 +1450,7 @@ export function App() {
       lastRoundKeyLog?: KeyLogEntry[],
       lastRoundSequence?: string[]
     ) => {
+      stopMatchFoundTitleFlash();
       if (reason === 'cancelled' || finalMatch.status === 'cancelled') {
         setScreen({ kind: 'home' });
         setHomeTab('1v1');
@@ -1401,7 +1465,22 @@ export function App() {
           });
           return;
         }
-        showToast({ appearance: 'neutral', text: "Opponent didn't show up" });
+        const viewerId = init?.profile?.userId;
+        const viewerWasAway = Boolean(viewerId && finalMatch.awayBy?.[viewerId]);
+        if (viewerWasAway) {
+          showToast({
+            appearance: 'neutral',
+            text: 'Match cancelled fairly — you were away for 15s (no loss recorded).',
+          });
+          return;
+        }
+        showToast({
+          appearance: 'neutral',
+          text:
+            finalMatch.reason === 'away-timeout'
+              ? 'Opponent stayed away (15s) — returned to queue cleanly.'
+              : "Opponent didn't show up — returned to queue cleanly.",
+        });
         if (finalMatch.queueOrigin === 'ranked' || finalMatch.queueOrigin === 'duel-daily') {
           setActiveQueue(finalMatch.queueOrigin);
         }
@@ -1633,6 +1712,24 @@ export function App() {
       void launchSoloRace('solo-daily');
     }
   }, [init, launchSoloRace]);
+
+  const handleQueueMatched = useCallback(
+    (m: MatchState) => {
+      void handleLiveMatchFound(m);
+    },
+    [handleLiveMatchFound]
+  );
+  const handleQueueCancel = useCallback(() => {
+    stopMatchFoundTitleFlash();
+    setActiveQueue(null);
+  }, []);
+  const handleFriendMatched = useCallback(
+    (m: MatchState) => {
+      setAutoCreateFriendRoom(false);
+      void handleLiveMatchFound(m);
+    },
+    [handleLiveMatchFound]
+  );
 
   if (loading && !init) {
     return (
@@ -2100,8 +2197,9 @@ export function App() {
             queue={activeQueue}
             userId={init.profile.userId}
             challengeName={activeQueue === 'ranked' ? 'Ranked Best of 3' : init.daily.duel.name}
-            onMatched={(m) => void handleLiveMatchFound(m)}
-            onCancel={() => setActiveQueue(null)}
+            audioProfile={audioProfile}
+            onMatched={handleQueueMatched}
+            onCancel={handleQueueCancel}
             onHome={goHomeScreen}
           />
 
@@ -2112,10 +2210,8 @@ export function App() {
             autoCreate={autoCreateFriendRoom}
             todayPostUrl={init.todayPostUrl}
             subredditName={init.subredditName}
-            onMatched={(m) => {
-              setAutoCreateFriendRoom(false);
-              void handleLiveMatchFound(m);
-            }}
+            audioProfile={audioProfile}
+            onMatched={handleFriendMatched}
             onRecordGhostForRoom={(room: FriendRoom) => {
               setAutoCreateFriendRoom(false);
               void startFriendGhostRace(
@@ -2217,7 +2313,8 @@ export function App() {
         announcerName={
           init.voiceState?.announcerName ?? getDailyAnnouncerForDay(init.postDayKey).name
         }
-        soundMuted={settings.masterMuted}
+        soundMuted={settings.masterMuted || !settings.voiceEnabled}
+        audioStatus={activeFeatureExplainer?.audioStatus}
         onDismiss={handleDismissFeatureExplainer}
       />
 

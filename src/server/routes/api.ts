@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { context, redis } from '@devvit/web/server';
 import { DAILY_BOSSES, pickBossForDay } from '../../shared/bosses';
 import {
+  formatChallengeSuggestionComment,
   isRedditSafeChallengeText,
   sanitizeUserVisibleText,
   type SuggestedChallengeRule,
@@ -13,7 +14,7 @@ import {
   getYesterdayDayKey,
   isValidDayKey,
 } from '../../shared/calendar';
-import { BOARD_CONFIG, ELO_CONFIG } from '../../shared/config';
+import { BOARD_CONFIG, ELO_CONFIG, GAME_CONFIG } from '../../shared/config';
 import { resolveCustomChallengeIdForPost } from '../../shared/challengeRouting';
 import {
   analyzeKeyLogHeatmap,
@@ -43,6 +44,7 @@ import type {
   KeyLogEntry,
   MatchEmote,
   QueueType,
+  RaceInputMode,
   RaceStartRequest,
   RankingScope,
   ShareRequest,
@@ -52,6 +54,11 @@ import type {
   TwistFinishResponse,
   TwistStartResponse,
 } from '../../shared/types';
+import {
+  cancelCupReminder,
+  getCupReminderStatus,
+  setCupReminder,
+} from '../core/cupReminder';
 import {
   abandonActiveCupSession,
   getActiveCupSessionForInit,
@@ -83,6 +90,7 @@ import {
   relayMatchEmote,
   relayMatchProgress,
   requestMatchRematch,
+  setMatchPlayerPresence,
   submitMatchRoundFinish,
 } from '../core/matchEngine';
 import {
@@ -100,11 +108,14 @@ import {
   resolveCurrentRedditPlayer,
   submitChallengeSuggestionComment,
   submitDailyShareComment,
+  syncPinnedResultsAfterDailyFinish,
   syncUserRankedAndCupFlair,
   updateFlairAfterDailyCompletion,
 } from '../core/redditHelpers';
 import {
   REDIS_KEYS,
+  type StoredRaceToken,
+  type StoredTwistToken,
   appendNormalizedRecentTime,
   appendProfileRecentMatch,
   applyDailyCompletionStreak,
@@ -124,8 +135,10 @@ import {
   getSoloStatus,
   getTrollStatus,
   getTwistBossTargetForDay,
+  peekUnusedRaceTokenByKey,
   getTwistStatus,
   getVoiceSessionState,
+  incrementHumanWinsBoards,
   issueRaceToken,
   issueTwistRaceToken,
   markPlayerRacedToday,
@@ -508,6 +521,8 @@ api.post('/race/start', async (c) => {
   let typoTaxMs: number | undefined;
   let memoryFlashMs: number | undefined;
   let countdownSprint = false;
+  let clickOnly = false;
+  let mirrored = false;
 
   if (mode === 'solo-daily') {
     const soloDone = await redis.get(REDIS_KEYS.soloDone(dayKey, player.userId));
@@ -525,6 +540,8 @@ api.post('/race/start', async (c) => {
     typoTaxMs = daily.solo.typoTaxMs;
     memoryFlashMs = daily.solo.memoryFlashMs;
     countdownSprint = Boolean(daily.solo.countdownSprint);
+    clickOnly = Boolean(daily.solo.clickOnly || daily.solo.mirrored);
+    mirrored = Boolean(daily.solo.mirrored);
   } else {
     sequence = generateSequence('classic', { runs: 1 });
   }
@@ -541,6 +558,8 @@ api.post('/race/start', async (c) => {
     typoTaxMs,
     memoryFlashMs,
     countdownSprint,
+    clickOnly,
+    mirrored,
     dayKey,
     sequence,
     limitMs,
@@ -579,6 +598,8 @@ api.post('/race/start', async (c) => {
       typoTaxMs: issued.token.typoTaxMs,
       memoryFlashMs: issued.token.memoryFlashMs,
       countdownSprint: issued.token.countdownSprint,
+      clickOnly: issued.token.clickOnly,
+      mirrored: issued.token.mirrored,
       dayKey: issued.token.dayKey,
       sequence: issued.token.sequence,
       serverStartAt: null,
@@ -624,11 +645,18 @@ api.post('/solo/finish', async (c) => {
     return c.json({ error: 'Missing raceId.' }, 400);
   }
 
-  const token = await consumeRaceToken(body.raceId, player.userId);
-  if (!token) {
-    return c.json({ error: 'Invalid, expired, or already-used raceId.' }, 409);
+  const raceKey = REDIS_KEYS.race(body.raceId);
+  const inflightKey = `${raceKey}:inflight`;
+  if (!(await tryAcquireAtomicLock(inflightKey, 15))) {
+    return c.json({ error: 'Submission already in progress. Please wait.' }, 409);
   }
 
+  try {
+  const peekedToken = await peekUnusedRaceTokenByKey<StoredRaceToken>(raceKey, player.userId);
+  if (!peekedToken || peekedToken.serverStartAt === null) {
+    return c.json({ error: 'Invalid, expired, or already-used raceId.' }, 409);
+  }
+  const token = { ...peekedToken, serverStartAt: peekedToken.serverStartAt };
   const nowMs = Date.now();
   const keyLog: KeyLogEntry[] = Array.isArray(body.keyLog) ? body.keyLog : [];
   const soloSuddenDeathFailed = Boolean(token.suddenDeath && keyLog.some((e) => !e[2]));
@@ -644,6 +672,8 @@ api.post('/solo/finish', async (c) => {
     serverNowMs: nowMs,
     falseStarted: Boolean(body.falseStarted),
     allowIncomplete,
+    clickOnly: Boolean(token.clickOnly || token.mirrored),
+    inputMode: body.inputMode,
     mistakeStunMs: requiredMistakeStunMs,
     maxWallClockLagMs: 12_000,
     maxKeyTimestampMs: token.limitMs ? token.limitMs + 2_000 : undefined,
@@ -746,6 +776,7 @@ api.post('/solo/finish', async (c) => {
       sharedToday: false,
       profile: existingProfile,
     };
+    await consumeRaceToken(body.raceId, player.userId);
     return c.json(unscoredResponse, 200);
   }
 
@@ -870,6 +901,27 @@ api.post('/solo/finish', async (c) => {
           username: player.username,
           dayKey: token.dayKey,
           streak: streakRes.streak,
+        });
+      }
+
+      if (!effectiveFlaggedUnverified && !token.countdownSprint) {
+        const sprintCandidateMs =
+          token.sequence.length === GAME_CONFIG.alphabetLength
+            ? effectiveTimeMs
+            : (validation.equivalent26Ms ?? effectiveTimeMs);
+        await updateSprintPbIfFaster(
+          player.userId,
+          sprintCandidateMs,
+          false,
+          nowMs,
+          token.sequence.length === GAME_CONFIG.alphabetLength ? offsetsMs : undefined
+        );
+      }
+
+      if (boardRes.recorded && !effectiveFlaggedUnverified && (rank === null || rank <= 3)) {
+        await syncPinnedResultsAfterDailyFinish({
+          dayKey: token.dayKey,
+          postIdFallback: context.postId,
         });
       }
     } else {
@@ -1042,7 +1094,14 @@ api.post('/solo/finish', async (c) => {
     profile: finalProfile,
   };
 
+  const consumed = await consumeRaceToken(body.raceId, player.userId);
+  if (!consumed) {
+    return c.json({ error: 'Invalid, expired, or already-used raceId.' }, 409);
+  }
   return c.json(response, 200);
+  } finally {
+    await redis.del(inflightKey).catch(() => undefined);
+  }
 });
 
 api.post('/queue/join', async (c) => {
@@ -1052,7 +1111,7 @@ api.post('/queue/join', async (c) => {
   }
 
   const profile = await getProfile(player.userId);
-  const body = await c.req.json<{ queue?: QueueType }>();
+  const body = await c.req.json<{ queue?: QueueType; away?: boolean }>();
   const queue: QueueType = body.queue === 'duel-daily' ? 'duel-daily' : 'ranked';
 
   const status = await joinMatchmakingQueue(
@@ -1065,7 +1124,8 @@ api.post('/queue/join', async (c) => {
       isBot: false,
       recentTimes: profile?.recentTimes ?? [],
     },
-    queue
+    queue,
+    { away: Boolean(body.away) }
   );
 
   return c.json(status, 200);
@@ -1076,7 +1136,11 @@ api.get('/queue/status', async (c) => {
   if (!player) {
     return c.json({ error: 'Log in required.' }, 401);
   }
-  const status = await pollQueueStatus(player.userId);
+  const awayParam = c.req.query('away');
+  const status = await pollQueueStatus(
+    player.userId,
+    awayParam !== undefined ? { away: awayParam === '1' } : undefined
+  );
   return c.json(status, 200);
 });
 
@@ -1256,6 +1320,7 @@ api.post('/match/finish', async (c) => {
     falseStarted?: boolean;
     timedOut?: boolean;
     practiceGuideUsed?: boolean;
+    inputMode?: RaceInputMode;
   }>();
 
   if (!body.matchId || typeof body.round !== 'number' || !Array.isArray(body.keyLog)) {
@@ -1270,6 +1335,7 @@ api.post('/match/finish', async (c) => {
     falseStarted: Boolean(body.falseStarted),
     timedOut: Boolean(body.timedOut),
     practiceGuideUsed: Boolean(body.practiceGuideUsed),
+    inputMode: body.inputMode,
   });
 
   if (!res.ok) {
@@ -1304,6 +1370,22 @@ api.post('/match/ready', async (c) => {
     return c.json({ error: 'Missing matchId.' }, 400);
   }
   const res = await markMatchPlayerReady(body.matchId, player.userId);
+  if (!res.ok) {
+    return c.json({ error: res.error }, 400);
+  }
+  return c.json({ match: res.match, serverNow: Date.now() }, 200);
+});
+
+api.post('/match/presence', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) {
+    return c.json({ error: 'Log in required.' }, 401);
+  }
+  const body = await c.req.json<{ matchId?: string; hidden?: boolean }>();
+  if (!body.matchId) {
+    return c.json({ error: 'Missing matchId.' }, 400);
+  }
+  const res = await setMatchPlayerPresence(body.matchId, player.userId, Boolean(body.hidden));
   if (!res.ok) {
     return c.json({ error: res.error }, 400);
   }
@@ -1525,6 +1607,7 @@ api.post('/share', async (c) => {
       parentId: result.parentId,
       targetType: result.targetType,
       commentText: result.commentText,
+      reason: result.reason,
     },
     200
   );
@@ -1546,11 +1629,8 @@ api.post('/challenge/suggest', async (c) => {
     return c.json({ error: 'Please wait a minute before suggesting another challenge.' }, 429);
   }
   const dailyKey = REDIS_KEYS.suggestDailyCount(dayKey, player.userId);
-  const dailyCount = await redis.incrBy(dailyKey, 1);
-  if (dailyCount === 1) {
-    await redis.expire(dailyKey, 48 * 3600);
-  }
-  if (dailyCount > 3) {
+  const currentDailyCount = Number.parseInt((await redis.get(dailyKey)) ?? '0', 10);
+  if (Number.isFinite(currentDailyCount) && currentDailyCount >= 3) {
     return c.json({ error: 'You can suggest up to 3 challenges per day.' }, 429);
   }
 
@@ -1566,10 +1646,57 @@ api.post('/challenge/suggest', async (c) => {
     return c.json({ error: 'Please keep challenge names Reddit-safe and free of links.' }, 400);
   }
 
-  const postId = (await redis.get(REDIS_KEYS.dailyPost(dayKey))) ?? context.postId ?? '';
+  // Strictly target today's daily post (never yesterday's post or an unrelated demo/custom post).
+  let postId = await redis.get(REDIS_KEYS.dailyPost(dayKey));
+  if (!postId && context.postId) {
+    const mappedDay = await redis.get(REDIS_KEYS.postDay(context.postId));
+    if (mappedDay === dayKey) {
+      postId = context.postId;
+    }
+  }
+
+  if (!postId) {
+    const fallbackCommand = formatChallengeSuggestionComment({
+      kind,
+      rule,
+      limitSec,
+      name: cleanName,
+    });
+    console.warn(
+      `[comment-error] flow=suggest user=${player.username} dayKey=${dayKey} contextPostId=${String(context.postId ?? 'none')} reason=missing_daily_post`
+    );
+    return c.json(
+      {
+        ok: false,
+        postedAs: 'CLIPBOARD',
+        parentId: null,
+        commentId: null,
+        commentText: fallbackCommand,
+        reason: 'missing_daily_post',
+      },
+      200
+    );
+  }
+
+  const postNumber = await getOrAssignPostNumber(dayKey, false);
+  const daily = await getEffectiveDailyMetadata(dayKey, postNumber);
+  const pinnedCommentId = await ensurePinnedDailyResultsComment({
+    postId,
+    dayKey,
+    postNumber,
+    soloName: daily.solo.name,
+    formattedDate: daily.formattedDate,
+  }).catch((err) => {
+    const detail = err instanceof Error ? err.message : String(err);
+    console.warn(
+      `[comment-error] flow=suggest user=${player.username} postId=${postId} dayKey=${dayKey} reason=ensure_pinned_failed detail=${detail}`
+    );
+    return null;
+  });
 
   const res = await submitChallengeSuggestionComment({
     postId,
+    pinnedCommentId,
     username: player.username,
     kind,
     rule,
@@ -1578,14 +1705,59 @@ api.post('/challenge/suggest', async (c) => {
     allowRunAsUser: Boolean(body.allowRunAsUser),
   });
 
+  const posted = res.postedAs === 'USER' || res.postedAs === 'APP';
+  if (posted) {
+    const nextCount = await redis.incrBy(dailyKey, 1);
+    if (nextCount === 1) {
+      await redis.expire(dailyKey, 48 * 3600);
+    }
+  }
+
   return c.json(
     {
-      ok: res.postedAs === 'USER',
+      ok: posted,
       postedAs: res.postedAs,
+      parentId: res.parentId,
+      commentId: res.commentId,
       commentText: res.commentText,
+      reason: res.reason,
     },
     200
   );
+});
+
+api.post('/telemetry/audio-error', async (c) => {
+  const subject = context.userId ?? 'anon';
+  const ok = await checkRateLimit({
+    scope: 'audio-err',
+    subject,
+    maxCount: 15,
+    windowSec: 60,
+  });
+  if (!ok) {
+    return c.json({ ok: false }, 200);
+  }
+  try {
+    const body = await c.req.json<{
+      category?: string;
+      reason?: string;
+      file?: string;
+      detail?: string;
+    }>();
+    const clean = (v: unknown, max = 120) =>
+      typeof v === 'string' ? v.replace(/[\r\n\t]+/g, ' ').trim().slice(0, max) : '';
+    const category = clean(body.category, 64) || 'unknown';
+    const reason = clean(body.reason, 80) || 'unknown';
+    const file = clean(body.file, 120) || 'none';
+    const detail = clean(body.detail, 180);
+    console.warn(
+      `[audio-error] user=${context.username ?? subject} category=${category} reason=${reason} file=${file}${detail ? ` detail=${detail}` : ''}`
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn(`[audio-error] user=${subject} reason=malformed_payload detail=${msg}`);
+  }
+  return c.json({ ok: true }, 200);
 });
 
 api.get('/cup/state', async (c) => {
@@ -1595,6 +1767,47 @@ api.get('/cup/state', async (c) => {
   const view = await getCupTournamentView(dayKey, player?.userId ?? null, Date.now());
   c.header('Cache-Control', 'no-store, no-cache, must-revalidate');
   return c.json(view, 200);
+});
+
+api.get('/cup/reminder', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) {
+    return c.json({ reminded: false, targetDayKey: null, fireAtMs: null, preFireAtMs: null }, 200);
+  }
+  const status = await getCupReminderStatus(player.userId, Date.now());
+  c.header('Cache-Control', 'no-store, no-cache, must-revalidate');
+  return c.json(status, 200);
+});
+
+api.post('/cup/reminder', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) {
+    return c.json({ error: 'Log in required to set a Daily Cup reminder.' }, 401);
+  }
+  const body = await c.req.json<{ enabled?: boolean }>().catch(() => ({ enabled: true }));
+  const enable = body.enabled !== false;
+  try {
+    if (enable) {
+      const res = await setCupReminder({
+        userId: player.userId,
+        username: player.username,
+        nowMs: Date.now(),
+      });
+      return c.json({ ok: true, ...res }, 200);
+    }
+    const res = await cancelCupReminder({
+      userId: player.userId,
+      username: player.username,
+      nowMs: Date.now(),
+    });
+    return c.json({ ok: true, ...res }, 200);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    console.warn(
+      `[cup-reminder] user=${player.username} result=route_error detail=${detail}`
+    );
+    return c.json({ error: 'Unable to update Daily Cup reminder right now.' }, 500);
+  }
 });
 
 api.post('/cup/join', async (c) => {
@@ -2007,11 +2220,20 @@ api.post('/twist/finish', async (c) => {
     return c.json({ error: 'Missing raceId.' }, 400);
   }
 
-  const token = await consumeTwistRaceToken(body.raceId, player.userId);
+  if (!/^twist_[a-z0-9]+_[a-f0-9]{12}$/i.test(body.raceId)) {
+    return c.json({ error: 'Invalid, expired, or already-used raceId.' }, 409);
+  }
+  const twistKey = REDIS_KEYS.twistRace(body.raceId);
+  const twistInflightKey = `${twistKey}:inflight`;
+  if (!(await tryAcquireAtomicLock(twistInflightKey, 15))) {
+    return c.json({ error: 'Submission already in progress. Please wait.' }, 409);
+  }
+
+  try {
+  const token = await peekUnusedRaceTokenByKey<StoredTwistToken>(twistKey, player.userId);
   if (!token) {
     return c.json({ error: 'Invalid, expired, or already-used raceId.' }, 409);
   }
-
   const nowMs = Date.now();
   const twist = getTwistSpecById(token.twistId);
   const boss = DAILY_BOSSES.find((b) => b.id === token.bossId) ?? pickBossForDay(token.dayKey);
@@ -2031,6 +2253,8 @@ api.post('/twist/finish', async (c) => {
     serverNowMs: nowMs,
     falseStarted: Boolean(body.falseStarted),
     allowIncomplete,
+    clickOnly: Boolean(twist.clickOnly || twist.mirrored),
+    inputMode: body.inputMode,
     maxKeyTimestampMs: token.limitMs + 2_000,
   });
 
@@ -2110,6 +2334,7 @@ api.post('/twist/finish', async (c) => {
       beatenByCount: 0,
       profile: existingProfile,
     };
+    await consumeTwistRaceToken(body.raceId, player.userId);
     return c.json(unscoredResponse, 200);
   }
 
@@ -2147,6 +2372,17 @@ api.post('/twist/finish', async (c) => {
         nowMs,
       }).catch(() => undefined);
     }
+    if (!validation.flaggedUnverified && (rec.rank === null || rec.rank <= 3)) {
+      await syncPinnedResultsAfterDailyFinish({
+        dayKey: token.dayKey,
+        postIdFallback: context.postId,
+      });
+    }
+  }
+  if (beatBoss && !validation.flaggedUnverified) {
+    await incrementHumanWinsBoards(player.userId, token.dayKey, token.dayKey.slice(0, 7)).catch(
+      () => undefined
+    );
   }
   await appendProfileRecentMatch(player.userId, {
     id: token.raceId,
@@ -2205,5 +2441,12 @@ api.post('/twist/finish', async (c) => {
     profile: updatedProfile,
   };
 
+  const consumed = await consumeTwistRaceToken(body.raceId, player.userId);
+  if (!consumed) {
+    return c.json({ error: 'Invalid, expired, or already-used raceId.' }, 409);
+  }
   return c.json(response, 200);
+  } finally {
+    await redis.del(twistInflightKey).catch(() => undefined);
+  }
 });

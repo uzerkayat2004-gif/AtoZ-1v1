@@ -4,6 +4,7 @@ import type { UiResponse } from '@devvit/web/shared';
 import { type TaskResponse, context, createServer, getServerPort, redis } from '@devvit/web/server';
 import { getUtcDayKey } from '../shared/calendar';
 import { syncCupStateForDay } from './core/cupEngine';
+import { deliverCupReminder, type CupReminderKind } from './core/cupReminder';
 import { runDailyPostJob } from './core/dailyPostJob';
 import { getOrAssignPostNumber } from './core/post';
 import { updatePinnedResultsComment } from './core/redditHelpers';
@@ -95,6 +96,39 @@ internal.post('/update-pinned-results', async (c) => {
     return c.json<TaskResponse>({}, 200);
   } catch (error) {
     console.warn('[pinned] Error in /internal/update-pinned-results:', error);
+    return c.json<TaskResponse>({}, 500);
+  }
+});
+
+/**
+ * Scheduled one-shot Daily Cup reminder job (fires 10m early, at Cup start, or on mod test).
+ */
+internal.post('/cup-reminder', async (c) => {
+  try {
+    const body = await c.req.json<{
+      data?: {
+        userId?: string;
+        username?: string;
+        targetDayKey?: string;
+        kind?: CupReminderKind;
+      };
+    }>();
+    const d = body?.data;
+    if (!d?.userId || !d?.username || !d?.targetDayKey) {
+      console.warn('[cup-reminder] user=unknown result=invalid_payload');
+      return c.json<TaskResponse>({}, 200);
+    }
+    const kind: CupReminderKind =
+      d.kind === 'pre-10m' || d.kind === 'test' ? d.kind : 'start';
+    await deliverCupReminder({
+      userId: d.userId,
+      username: d.username,
+      targetDayKey: d.targetDayKey,
+      kind,
+    });
+    return c.json<TaskResponse>({}, 200);
+  } catch (error) {
+    console.warn('[cup-reminder] user=unknown result=handler_error', error);
     return c.json<TaskResponse>({}, 500);
   }
 });

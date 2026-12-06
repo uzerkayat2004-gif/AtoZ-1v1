@@ -3,14 +3,13 @@ import { resolveFriendlyTimeZoneName } from '../../shared/calendar';
 import { isForbiddenShareUrl, sanitizeRedditPermalink } from '../../shared/shareLinks';
 import { renderShareCardBlob, type ShareCardParams } from '../engine/shareCard';
 
-export type ShareImageActionId = 'share' | 'download' | 'copy-image' | 'copy-text';
+export type ShareImageActionId = 'share' | 'download' | 'copy-image';
 
 export type ShareImageCapabilities = {
   isMobile: boolean;
   canWebShareFile: boolean;
   canCopyImage: boolean;
   canDownload: boolean;
-  canCopyText: true;
 };
 
 export type ShareImageCardSpec = {
@@ -123,35 +122,22 @@ export function detectShareImageCapabilities(
     canWebShareFile,
     canCopyImage,
     canDownload,
-    canCopyText: true,
   };
 }
 
 /**
- * Returns the exact ordered list of visible image/text action buttons for the device:
- * - Phone: big Share first (if supported), then Save image, then Copy text (hides Copy image if unsupported)
- * - PC: Copy image (if supported), Download, Share (if supported), Copy text in one row
+ * Returns the exact ordered list of visible image action buttons in one row:
+ * Copy image (when supported), Download, Share (when supported). No Copy text.
  */
 export function getOrderedResultImageActions(
   caps: ShareImageCapabilities,
   opts?: { runtimeCopyImageBlocked?: boolean | undefined }
 ): ShareImageActionId[] {
   const allowCopyImg = caps.canCopyImage && !opts?.runtimeCopyImageBlocked;
-
-  if (caps.isMobile) {
-    const out: ShareImageActionId[] = [];
-    if (caps.canWebShareFile) out.push('share');
-    out.push('download');
-    if (allowCopyImg) out.push('copy-image');
-    out.push('copy-text');
-    return out;
-  }
-
   const out: ShareImageActionId[] = [];
   if (allowCopyImg) out.push('copy-image');
   out.push('download');
   if (caps.canWebShareFile) out.push('share');
-  out.push('copy-text');
   return out;
 }
 
@@ -481,35 +467,6 @@ export async function runShareImageAction(
   caps: ShareImageCapabilities
 ): Promise<ShareActionOutcome> {
   const textWithLink = formatShareImageText(spec);
-
-  if (action === 'copy-text') {
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(textWithLink);
-        return { ok: true, toast: 'Copied' };
-      }
-    } catch {
-      // try textarea fallback
-    }
-    try {
-      const ta = document.createElement('textarea');
-      ta.value = textWithLink;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      const copied = document.execCommand('copy');
-      document.body.removeChild(ta);
-      if (copied) return { ok: true, toast: 'Copied' };
-    } catch {
-      // fall through
-    }
-    return {
-      ok: false,
-      toast: 'Clipboard blocked — select and copy your result text manually.',
-    };
-  }
-
   const img = await getOrGenerateShareCardImage(spec);
 
   if (action === 'share') {

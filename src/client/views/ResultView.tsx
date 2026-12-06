@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -51,6 +51,7 @@ import type {
 } from './ArenaView';
 import { AvatarBadge } from '../components/AvatarBadge';
 import { ResultImageActions } from '../components/ResultImageActions';
+import type { ShareImageCardSpec } from '../utils/shareImage';
 import { ShareCardModal } from '../components/ShareCardModal';
 import { SuggestChallengeModal } from '../components/SuggestChallengeModal';
 import { TierBadge } from '../components/TierBadge';
@@ -179,6 +180,105 @@ type ResultViewProps = {
   onBackHome: () => void;
 };
 
+function ResultPlayBox({
+  topSlot,
+  onPlayAgain,
+  playLabel = 'Play again',
+  playIcon,
+  onSecondaryAction,
+  secondaryLabel = 'Boards',
+  onBackHome,
+}: {
+  topSlot?: ReactNode | undefined;
+  onPlayAgain?: (() => void) | undefined;
+  playLabel?: string | undefined;
+  playIcon?: ReactNode | undefined;
+  onSecondaryAction?: (() => void) | undefined;
+  secondaryLabel?: string | undefined;
+  onBackHome: () => void;
+}) {
+  return (
+    <div
+      className="subtile space-y-2 rounded-2xl p-3 text-left"
+      data-testid="result-primary-actions"
+    >
+      <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-ink-3">
+        PLAY
+      </div>
+      {topSlot}
+      {onPlayAgain && (
+        <div className={onSecondaryAction ? 'grid grid-cols-2 gap-2' : 'flex flex-col gap-2'}>
+          <button
+            type="button"
+            onClick={onPlayAgain}
+            className="btn btn-primary"
+            data-testid="result-play-again-btn"
+          >
+            {playIcon ?? <RotateCcw className="h-4 w-4" />}
+            {playLabel}
+          </button>
+          {onSecondaryAction && (
+            <button
+              type="button"
+              onClick={onSecondaryAction}
+              className="btn btn-secondary"
+              data-testid="result-boards-btn"
+            >
+              <Trophy className="h-4 w-4" />
+              {secondaryLabel}
+            </button>
+          )}
+        </div>
+      )}
+      <button
+        type="button"
+        onClick={onBackHome}
+        className="btn btn-primary w-full"
+        data-testid="result-back-btn"
+      >
+        <ArrowLeft className="h-4 w-4" />
+        Back
+      </button>
+    </div>
+  );
+}
+
+function ResultShareBox({
+  spec,
+  onPreviewCard,
+  previewLabel = 'Preview Result Card (1080×1350)',
+  copyingCard = false,
+}: {
+  spec: ShareImageCardSpec;
+  onPreviewCard?: (() => void) | undefined;
+  previewLabel?: string | undefined;
+  copyingCard?: boolean | undefined;
+}) {
+  return (
+    <div
+      className="subtile space-y-2 rounded-2xl p-3 text-left"
+      data-testid="result-share-actions"
+    >
+      <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-ink-3">
+        SHARE
+      </div>
+      {onPreviewCard && (
+        <button
+          type="button"
+          disabled={copyingCard}
+          onClick={onPreviewCard}
+          className="btn btn-secondary w-full"
+          data-testid="result-preview-card-btn"
+        >
+          <ImageIcon className="h-4 w-4" />
+          {copyingCard ? 'Preparing card...' : previewLabel}
+        </button>
+      )}
+      <ResultImageActions spec={spec} />
+    </div>
+  );
+}
+
 function TomorrowChallengePromptCard({ onOpen }: { onOpen: () => void }) {
   return (
     <div className="subtile space-y-2 rounded-2xl p-3 text-left">
@@ -231,6 +331,12 @@ export function ResultView({
   const [copyingCard, setCopyingCard] = useState(false);
   const [shareModalOpen, setShareModalOpen] = useState(false);
   const [sharePreviewUrl, setSharePreviewUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -306,6 +412,7 @@ export function ResultView({
           closeLoss: closeSoloLoss,
           soloFailed: soloFailed && !closeSoloLoss,
           keptStreak: data.streak,
+          lossDeckKey: `solo:${result.mode}:${result.dayKey ?? 'daily'}`,
         },
         gapMs: 300,
         resumeLobbyAfter: true,
@@ -318,6 +425,7 @@ export function ResultView({
           wonDuel: result.won,
           closeLoss: closeDojoLoss,
           lostToBot: !result.won && !closeDojoLoss,
+          lossDeckKey: `dojo:${result.botName.toLowerCase()}`,
         },
         gapMs: 300,
         resumeLobbyAfter: true,
@@ -340,15 +448,19 @@ export function ResultView({
       void soundEngine.playResultAudioSequence({
         sting,
         voice: response.botTookCup
-          ? { lostToBot: true }
+          ? { lostToBot: true, lossDeckKey: `cup:${result.postNumber}:bot` }
           : response.isChampion
             ? { tookRank1: true }
             : response.seriesWon === true
               ? { wonDuel: true }
               : response.seriesWon === false
                 ? closeCupLoss
-                  ? { closeLoss: true }
-                  : { lostToBot: Boolean(opp?.isBot), lostToHuman: !opp?.isBot }
+                  ? { closeLoss: true, lossDeckKey: `cup:${result.postNumber}:${opp?.isBot ? 'bot' : 'human'}` }
+                  : {
+                      lostToBot: Boolean(opp?.isBot),
+                      lostToHuman: !opp?.isBot,
+                      lossDeckKey: `cup:${result.postNumber}:${opp?.isBot ? 'bot' : 'human'}`,
+                    }
                 : { isNewPb: false },
         gapMs: 300,
         resumeLobbyAfter: true,
@@ -362,8 +474,8 @@ export function ResultView({
         voice: data.beatBoss
           ? { beatBoss: true }
           : data.deadAtLetter
-            ? { suddenDeathDied: true }
-            : { lostToBoss: true },
+            ? { suddenDeathDied: true, lossDeckKey: `twist:${result.dayKey ?? data.twist.id}` }
+            : { lostToBoss: true, lossDeckKey: `twist:${result.dayKey ?? data.twist.id}` },
         gapMs: 300,
         resumeLobbyAfter: true,
       });
@@ -373,7 +485,9 @@ export function ResultView({
         audioProfile === 'mute' ? null : data.beatGremlin ? 'pb' : data.passed ? 'win' : 'lose';
       void soundEngine.playResultAudioSequence({
         sting,
-        voice: data.beatGremlin ? { beatGremlin: true } : { lostToGremlin: true },
+        voice: data.beatGremlin
+          ? { beatGremlin: true }
+          : { lostToGremlin: true, lossDeckKey: `troll:${result.dayKey}` },
         gapMs: 300,
         resumeLobbyAfter: true,
       });
@@ -395,7 +509,7 @@ export function ResultView({
             ? { tookRank1: true }
             : result.data.passed
               ? { wonDuel: true }
-              : { soloFailed: true },
+              : { soloFailed: true, lossDeckKey: `custom-replay:${result.customSession.challengeId}` },
           gapMs: 300,
           resumeLobbyAfter: true,
         });
@@ -409,11 +523,12 @@ export function ResultView({
           if (sting) await soundEngine.playMusicJingle(sting);
           await new Promise((r) => setTimeout(r, 300));
           if (!cancelled) {
-            await soundEngine.playFriendTauntById(
-              taunts.winId!,
-              result.customSession.hostUsername,
-              taunts.customNote
-            );
+            await soundEngine.playFriendLossTaunt({
+              contextKey: `custom:${result.customSession.challengeId}`,
+              initialWinId: taunts.winId,
+              senderUsername: result.customSession.hostUsername,
+              customNote: taunts.customNote,
+            });
           }
         })();
         return () => {
@@ -449,8 +564,8 @@ export function ResultView({
         voice: won
           ? { wonDuel: true }
           : result.data.deadAtLetter
-            ? { suddenDeathDied: true }
-            : { lostToHuman: true },
+            ? { suddenDeathDied: true, lossDeckKey: `custom:${result.customSession.challengeId}` }
+            : { lostToHuman: true, lossDeckKey: `custom:${result.customSession.challengeId}` },
         gapMs: 300,
         resumeLobbyAfter: true,
       });
@@ -463,11 +578,12 @@ export function ResultView({
           if (sting) await soundEngine.playMusicJingle(sting);
           await new Promise((r) => setTimeout(r, 300));
           if (!cancelled) {
-            await soundEngine.playFriendTauntById(
-              result.taunts!.winId!,
-              result.friendName,
-              result.taunts!.customNote
-            );
+            await soundEngine.playFriendLossTaunt({
+              contextKey: `friend-ghost:${result.code}`,
+              initialWinId: result.taunts!.winId,
+              senderUsername: result.friendName,
+              customNote: result.taunts!.customNote,
+            });
           }
         })();
         return () => {
@@ -492,7 +608,9 @@ export function ResultView({
       }
       void soundEngine.playResultAudioSequence({
         sting,
-        voice: won ? { wonDuel: true } : { lostToHuman: true },
+        voice: won
+          ? { wonDuel: true }
+          : { lostToHuman: true, lossDeckKey: `friend-ghost:${result.code}` },
         gapMs: 300,
         resumeLobbyAfter: true,
       });
@@ -514,11 +632,12 @@ export function ResultView({
           if (sting) await soundEngine.playMusicJingle(sting);
           await new Promise((r) => setTimeout(r, 300));
           if (!cancelled) {
-            await soundEngine.playFriendTauntById(
-              match.taunts!.winId!,
-              oppP.username,
-              match.taunts!.customNote
-            );
+            await soundEngine.playFriendLossTaunt({
+              contextKey: `friend-duel:${oppP.userId}:${match.taunts!.winId}`,
+              initialWinId: match.taunts!.winId,
+              senderUsername: oppP.username,
+              customNote: match.taunts!.customNote,
+            });
           }
         })();
         return () => {
@@ -537,12 +656,15 @@ export function ResultView({
           wonSteal: won && Boolean(match.stealOnMistake),
           lostSteal: !won && Boolean(match.stealOnMistake),
           matchWon: won,
-          matchLost: !won,
+          // Bypass the 1-line `match_lose` bucket in ResultView so normal 1v1 losses
+          // rotate cleanly across the 8-line `roast_close_loss` / `roast_lost_bot` / `roast_lost_player` pools.
+          matchLost: false,
           wonDuel: won,
           closeLoss: closeMatchLoss,
           lostToBot: !won && !closeMatchLoss && oppP.isBot,
           lostToHuman: !won && !closeMatchLoss && !oppP.isBot,
           keptStreak: streakTotal,
+          lossDeckKey: `match:${match.mode}:${match.dayKey ?? 'daily'}:${oppP.isBot ? 'bot' : 'human'}`,
         },
         gapMs: 300,
         resumeLobbyAfter: true,
@@ -1016,44 +1138,39 @@ export function ResultView({
               </div>
             )}
 
-            <div className="flex flex-col gap-2">
-              {canPostDailyResult && (
-                <button
-                  type="button"
-                  disabled={sharing || postedTodayState || data.sharedToday}
-                  onClick={handleShare}
-                  className="btn btn-secondary w-full"
-                >
-                  {postedTodayState || data.sharedToday ? (
-                    <>
-                      <Check className="h-4 w-4 text-win" />
-                      Posted ✓
-                    </>
-                  ) : (
-                    <>
-                      <MessageSquare className="h-4 w-4" />
-                      {sharing ? 'Posting...' : 'Post my result'}
-                    </>
-                  )}
-                </button>
-              )}
+            <ResultPlayBox
+              onPlayAgain={onPlayAgain}
+              onSecondaryAction={onOpenBoards}
+              onBackHome={onBackHome}
+            />
+
+            {canPostDailyResult && (
               <button
                 type="button"
-                disabled={copyingCard}
-                onClick={() => void handleCopyCard()}
+                disabled={sharing || postedTodayState || data.sharedToday}
+                onClick={handleShare}
                 className="btn btn-secondary w-full"
+                data-testid="result-post-btn"
               >
-                <ImageIcon className="h-4 w-4" />
-                {copyingCard ? 'Preparing card...' : 'Preview Result Card (1080×1350)'}
+                {postedTodayState || data.sharedToday ? (
+                  <>
+                    <Check className="h-4 w-4 text-win" />
+                    Posted ✓
+                  </>
+                ) : (
+                  <>
+                    <MessageSquare className="h-4 w-4" />
+                    {sharing ? 'Posting...' : 'Post my result'}
+                  </>
+                )}
               </button>
-              <ResultImageActions spec={soloImageSpec} />
-            </div>
-
-            {isDailySolo && (
-              <TomorrowChallengePromptCard onOpen={() => setSuggestOpen(true)} />
             )}
 
-            <SuggestChallengeModal open={suggestOpen} onClose={() => setSuggestOpen(false)} />
+            <ResultShareBox
+              spec={soloImageSpec}
+              onPreviewCard={() => void handleCopyCard()}
+              copyingCard={copyingCard}
+            />
 
             {cardCopyMsg && (
               <div className="rounded-xl bg-accent/12 px-3 py-2 text-xs font-semibold text-accent">
@@ -1085,22 +1202,13 @@ export function ResultView({
 
             {shareError && <div className="text-xs font-semibold text-danger">{shareError}</div>}
 
-            <div className="flex flex-col gap-2">
-              <div className="grid grid-cols-2 gap-2">
-                <button type="button" onClick={onPlayAgain} className="btn btn-primary">
-                  <RotateCcw className="h-4 w-4" />
-                  {mode === 'solo-daily' ? 'Play again (practice)' : 'Sprint again'}
-                </button>
-                <button type="button" onClick={onOpenBoards} className="btn btn-secondary">
-                  <Trophy className="h-4 w-4" />
-                  Boards
-                </button>
+            {isDailySolo && (
+              <div data-testid="result-tomorrow-challenge-box">
+                <TomorrowChallengePromptCard onOpen={() => setSuggestOpen(true)} />
               </div>
-              <button type="button" onClick={onBackHome} className="btn btn-ghost w-full">
-                <ArrowLeft className="h-4 w-4" />
-                Back
-              </button>
-            </div>
+            )}
+
+            <SuggestChallengeModal open={suggestOpen} onClose={() => setSuggestOpen(false)} />
           </div>
         </div>
 
@@ -1152,16 +1260,11 @@ export function ResultView({
                 </div>
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-2">
-              <button type="button" onClick={onBackHome} className="btn btn-secondary">
-                <ArrowLeft className="h-4 w-4" />
-                Back
-              </button>
-              <button type="button" onClick={onPlayAgain} className="btn btn-primary">
-                <RotateCcw className="h-4 w-4" />
-                Rematch Bot
-              </button>
-            </div>
+            <ResultPlayBox
+              onPlayAgain={onPlayAgain}
+              onSecondaryAction={onOpenBoards}
+              onBackHome={onBackHome}
+            />
           </div>
         </div>
       </div>
@@ -1283,57 +1386,55 @@ export function ResultView({
               </div>
             </div>
 
-            <div className="flex flex-col gap-2">
-              <button
-                type="button"
-                disabled={sharing || postedTodayState}
-                onClick={() =>
-                  openPostResultPreview(
-                    {
-                      challengeKind: 'cup-daily',
-                      dayKey: response.cup.dayKey,
-                      sequence: result.lastRoundSequence,
-                      keyLog: result.lastRoundKeyLog,
-                      timeMs: bestSplitMs > 0 ? bestSplitMs : null,
-                      challengeName: response.isChampion ? 'Daily Cup Champion' : cm.roundLabel,
-                      rank: response.isChampion ? 1 : null,
-                    },
-                    {
-                      postNumber,
-                      streak: viewer.streak,
-                      username: viewer.username,
-                    }
-                  )
-                }
-                className="btn btn-secondary w-full"
-              >
-                {postedTodayState ? (
-                  <>
-                    <Check className="h-4 w-4 text-win" />
-                    Posted ✓
-                  </>
-                ) : (
-                  <>
-                    <MessageSquare className="h-4 w-4" />
-                    {sharing ? 'Posting...' : 'Post my result'}
-                  </>
-                )}
-              </button>
-              <button
-                type="button"
-                disabled={copyingCard}
-                onClick={() => void handleShareCupCard()}
-                className="btn btn-secondary w-full"
-              >
-                <ImageIcon className="h-4 w-4" />
-                {response.isChampion ? 'Preview Champion Card (1080×1350)' : 'Preview Card (1080×1350)'}
-              </button>
-              <ResultImageActions spec={cupImageSpec} />
-              <button type="button" onClick={onBackHome} className="btn btn-primary w-full">
-                <Trophy className="h-4 w-4" />
-                Back to Cup Bracket
-              </button>
-            </div>
+            <ResultPlayBox onBackHome={onBackHome} />
+
+            <button
+              type="button"
+              disabled={sharing || postedTodayState}
+              onClick={() =>
+                openPostResultPreview(
+                  {
+                    challengeKind: 'cup-daily',
+                    dayKey: response.cup.dayKey,
+                    sequence: result.lastRoundSequence,
+                    keyLog: result.lastRoundKeyLog,
+                    timeMs: bestSplitMs > 0 ? bestSplitMs : null,
+                    challengeName: response.isChampion ? 'Daily Cup Champion' : cm.roundLabel,
+                    rank: response.isChampion ? 1 : null,
+                  },
+                  {
+                    postNumber,
+                    streak: viewer.streak,
+                    username: viewer.username,
+                  }
+                )
+              }
+              className="btn btn-secondary w-full"
+              data-testid="result-post-btn"
+            >
+              {postedTodayState ? (
+                <>
+                  <Check className="h-4 w-4 text-win" />
+                  Posted ✓
+                </>
+              ) : (
+                <>
+                  <MessageSquare className="h-4 w-4" />
+                  {sharing ? 'Posting...' : 'Post my result'}
+                </>
+              )}
+            </button>
+
+            <ResultShareBox
+              spec={cupImageSpec}
+              onPreviewCard={() => void handleShareCupCard()}
+              previewLabel={
+                response.isChampion
+                  ? 'Preview Champion Card (1080×1350)'
+                  : 'Preview Result Card (1080×1350)'
+              }
+              copyingCard={copyingCard}
+            />
 
             {clipboardFallbackText && (
               <div
@@ -1514,70 +1615,54 @@ export function ResultView({
               </div>
             </div>
 
-            <div className="flex flex-col gap-2">
-              <button
-                type="button"
-                disabled={sharing || postedTodayState}
-                onClick={() =>
-                  openPostResultPreview(
-                    {
-                      challengeKind: 'twist-daily',
-                      dayKey,
-                      sequence: result.sequence,
-                      keyLog: result.keyLog,
-                      timeMs: data.timeMs,
-                      challengeName: challengeLabel,
-                      rank: data.rank,
-                    },
-                    {
-                      postNumber,
-                      streak: data.twistStreak,
-                      username: activeProfile.username,
-                    }
-                  )
-                }
-                className="btn btn-secondary w-full"
-              >
-                {postedTodayState ? (
-                  <>
-                    <Check className="h-4 w-4 text-win" />
-                    Posted ✓
-                  </>
-                ) : (
-                  <>
-                    <MessageSquare className="h-4 w-4" />
-                    {sharing ? 'Posting...' : 'Post my result'}
-                  </>
-                )}
-              </button>
+            <ResultPlayBox
+              onPlayAgain={onPlayAgain}
+              onSecondaryAction={onOpenBoards}
+              onBackHome={onBackHome}
+            />
 
-              <button
-                type="button"
-                disabled={copyingCard}
-                onClick={() => void handleShareTwistCard()}
-                className="btn btn-secondary w-full"
-              >
-                <ImageIcon className="h-4 w-4" />
-                {copyingCard ? 'Preparing card...' : 'Preview Card (1080×1350)'}
-              </button>
-              <ResultImageActions spec={twistImageSpec} />
+            <button
+              type="button"
+              disabled={sharing || postedTodayState}
+              onClick={() =>
+                openPostResultPreview(
+                  {
+                    challengeKind: 'twist-daily',
+                    dayKey,
+                    sequence: result.sequence,
+                    keyLog: result.keyLog,
+                    timeMs: data.timeMs,
+                    challengeName: challengeLabel,
+                    rank: data.rank,
+                  },
+                  {
+                    postNumber,
+                    streak: data.twistStreak,
+                    username: activeProfile.username,
+                  }
+                )
+              }
+              className="btn btn-secondary w-full"
+              data-testid="result-post-btn"
+            >
+              {postedTodayState ? (
+                <>
+                  <Check className="h-4 w-4 text-win" />
+                  Posted ✓
+                </>
+              ) : (
+                <>
+                  <MessageSquare className="h-4 w-4" />
+                  {sharing ? 'Posting...' : 'Post my result'}
+                </>
+              )}
+            </button>
 
-              <button type="button" onClick={onPlayAgain} className="btn btn-primary w-full">
-                <RotateCcw className="h-4 w-4" />
-                Play Twist Again
-              </button>
-
-              <div className="grid grid-cols-2 gap-2">
-                <button type="button" onClick={onOpenBoards} className="btn btn-secondary">
-                  <Trophy className="h-4 w-4" />
-                  Boards
-                </button>
-                <button type="button" onClick={onBackHome} className="btn btn-secondary">
-                  <ArrowLeft className="h-4 w-4" />
-                  Home
-                </button>
-              </div>
-            </div>
+            <ResultShareBox
+              spec={twistImageSpec}
+              onPreviewCard={() => void handleShareTwistCard()}
+              copyingCard={copyingCard}
+            />
 
             {sharedComment && (
               <div className="rounded-xl bg-win/12 px-3 py-2 text-xs font-semibold text-win">
@@ -1764,61 +1849,54 @@ export function ResultView({
               </div>
             </div>
 
-            <div className="flex flex-col gap-2">
-              <button
-                type="button"
-                disabled={sharing || postedTodayState}
-                onClick={() =>
-                  openPostResultPreview(
-                    {
-                      challengeKind: 'troll-daily',
-                      dayKey,
-                      sequence: result.sequence,
-                      keyLog: result.keyLog,
-                      timeMs: data.timeMs,
-                      challengeName: 'Daily Troll (Gremlin)',
-                      rank: data.rank,
-                    },
-                    {
-                      postNumber,
-                      streak: data.trollStreak,
-                      username: activeProfile.username,
-                    }
-                  )
-                }
-                className="btn btn-secondary w-full"
-              >
-                {postedTodayState ? (
-                  <>
-                    <Check className="h-4 w-4 text-win" />
-                    Posted ✓
-                  </>
-                ) : (
-                  <>
-                    <MessageSquare className="h-4 w-4" />
-                    {sharing ? 'Posting...' : 'Post my result'}
-                  </>
-                )}
-              </button>
+            <ResultPlayBox
+              onPlayAgain={onPlayAgain}
+              onSecondaryAction={onOpenBoards}
+              onBackHome={onBackHome}
+            />
 
-              <ResultImageActions spec={trollImageSpec} />
+            <button
+              type="button"
+              disabled={sharing || postedTodayState}
+              onClick={() =>
+                openPostResultPreview(
+                  {
+                    challengeKind: 'troll-daily',
+                    dayKey,
+                    sequence: result.sequence,
+                    keyLog: result.keyLog,
+                    timeMs: data.timeMs,
+                    challengeName: 'Daily Troll (Gremlin)',
+                    rank: data.rank,
+                  },
+                  {
+                    postNumber,
+                    streak: data.trollStreak,
+                    username: activeProfile.username,
+                  }
+                )
+              }
+              className="btn btn-secondary w-full"
+              data-testid="result-post-btn"
+            >
+              {postedTodayState ? (
+                <>
+                  <Check className="h-4 w-4 text-win" />
+                  Posted ✓
+                </>
+              ) : (
+                <>
+                  <MessageSquare className="h-4 w-4" />
+                  {sharing ? 'Posting...' : 'Post my result'}
+                </>
+              )}
+            </button>
 
-              <button type="button" onClick={onPlayAgain} className="btn btn-primary w-full">
-                <RotateCcw className="h-4 w-4" />
-                Play Troll Again
-              </button>
-
-              <div className="grid grid-cols-2 gap-2">
-                <button type="button" onClick={onOpenBoards} className="btn btn-secondary">
-                  <Trophy className="h-4 w-4" />
-                  Boards
-                </button>
-                <button type="button" onClick={onBackHome} className="btn btn-secondary">
-                  <ArrowLeft className="h-4 w-4" />
-                  Home
-                </button>
-              </div>
-            </div>
+            <ResultShareBox
+              spec={trollImageSpec}
+              onPreviewCard={() => void runShareCardAction(trollImageSpec.richCardParams)}
+              copyingCard={copyingCard}
+            />
 
             {sharedComment && (
               <div className="rounded-xl bg-win/12 px-3 py-2 text-xs font-semibold text-win">
@@ -1840,6 +1918,16 @@ export function ResultView({
         </div>
 
         {postPreviewModal}
+
+        <ShareCardModal
+          open={shareModalOpen}
+          previewUrl={sharePreviewUrl}
+          statusMessage={cardCopyMsg}
+          copying={copyingCard}
+          imageSpec={trollImageSpec}
+          onCopyAgain={() => void runShareCardAction(trollImageSpec.richCardParams)}
+          onClose={() => setShareModalOpen(false)}
+        />
       </div>
     );
   }
@@ -1993,33 +2081,14 @@ export function ResultView({
               </div>
             </div>
 
-            <div className="flex flex-col gap-2">
-              <ResultImageActions spec={customImageSpec} />
-              {onOpenCustomChallenge && (
-                <button
-                  type="button"
-                  onClick={() => onOpenCustomChallenge(data.view)}
-                  className="btn btn-primary w-full"
-                >
-                  <Trophy className="h-4 w-4" />
-                  {data.isHostSetup && data.passed
-                    ? 'Open Challenge & Share'
-                    : 'View Challenge Standings'}
-                </button>
-              )}
-              <button type="button" onClick={onPlayAgain} className="btn btn-secondary w-full">
-                <RotateCcw className="h-4 w-4" />
-                {data.isHostSetup && !data.passed
-                  ? 'Retry Setting Time'
-                  : data.isHostReplay && data.view.hostBeatenByUsername
-                    ? 'Try Again'
-                    : 'Race Again'}
-              </button>
-              <button type="button" onClick={onBackHome} className="btn btn-ghost w-full">
-                <ArrowLeft className="h-4 w-4" />
-                Home
-              </button>
-            </div>
+            <ResultPlayBox
+              onPlayAgain={onPlayAgain}
+              onSecondaryAction={onOpenCustomChallenge ? () => onOpenCustomChallenge(data.view) : undefined}
+              secondaryLabel={data.isHostSetup && data.passed ? 'Open & Share' : 'Standings'}
+              onBackHome={onBackHome}
+            />
+
+            <ResultShareBox spec={customImageSpec} />
           </div>
         </div>
       </div>
@@ -2078,17 +2147,9 @@ export function ResultView({
               </div>
             </div>
 
-            <div className="flex flex-col gap-2">
-              <ResultImageActions spec={friendGhostImageSpec} />
-              <button type="button" onClick={onPlayAgain} className="btn btn-primary w-full">
-                <RotateCcw className="h-4 w-4" />
-                Race Ghost Again
-              </button>
-              <button type="button" onClick={onBackHome} className="btn btn-secondary w-full">
-                <ArrowLeft className="h-4 w-4" />
-                Back Home
-              </button>
-            </div>
+            <ResultPlayBox onPlayAgain={onPlayAgain} onBackHome={onBackHome} />
+
+            <ResultShareBox spec={friendGhostImageSpec} />
           </div>
         </div>
       </div>
@@ -2514,42 +2575,62 @@ export function ResultView({
             </div>
           )}
 
-          <div className="flex flex-col gap-2">
-            {canShareMatchDaily && (
-              <button
-                type="button"
-                disabled={sharing || postedTodayState}
-                onClick={handleShareDuel}
-                className="btn btn-secondary w-full"
-              >
-                {postedTodayState ? (
-                  <>
-                    <Check className="h-4 w-4 text-win" />
-                    Posted ✓
-                  </>
-                ) : (
-                  <>
-                    <MessageSquare className="h-4 w-4" />
-                    {sharing ? 'Posting...' : 'Post my result'}
-                  </>
-                )}
-              </button>
-            )}
+          <ResultPlayBox
+            topSlot={
+              canRematch && onRematchReady ? (
+                <button
+                  type="button"
+                  disabled={selfRematched}
+                  onClick={() => void handleRematchClick()}
+                  className="btn btn-primary w-full"
+                >
+                  <Swords className="h-4 w-4" />
+                  {selfRematched
+                    ? oppRematched
+                      ? 'Starting Rematch...'
+                      : `Rematch Requested (${rematchLeftSec}s)`
+                    : oppRematched
+                      ? `Accept Rematch (${rematchLeftSec}s)`
+                      : `Rematch (${rematchLeftSec}s)`}
+                </button>
+              ) : undefined
+            }
+            onPlayAgain={onNextOpponent ?? onPlayAgain}
+            playLabel={onNextOpponent && isWinStreakMode ? 'Next Opponent' : 'Play again'}
+            playIcon={
+              onNextOpponent ? <ArrowRight className="h-4 w-4" /> : <RotateCcw className="h-4 w-4" />
+            }
+            onSecondaryAction={onOpenBoards}
+            onBackHome={onBackHome}
+          />
+
+          {canShareMatchDaily && (
             <button
               type="button"
-              disabled={copyingCard}
-              onClick={() => void handleCopyMatchCard()}
+              disabled={sharing || postedTodayState}
+              onClick={handleShareDuel}
               className="btn btn-secondary w-full"
+              data-testid="result-post-btn"
             >
-              <ImageIcon className="h-4 w-4" />
-              {copyingCard ? 'Preparing card...' : 'Preview Result Card (1080×1350)'}
+              {postedTodayState ? (
+                <>
+                  <Check className="h-4 w-4 text-win" />
+                  Posted ✓
+                </>
+              ) : (
+                <>
+                  <MessageSquare className="h-4 w-4" />
+                  {sharing ? 'Posting...' : 'Post my result'}
+                </>
+              )}
             </button>
-            <ResultImageActions spec={matchImageSpec} />
-          </div>
+          )}
 
-          {isDailyMatch && <TomorrowChallengePromptCard onOpen={() => setSuggestOpen(true)} />}
-
-          <SuggestChallengeModal open={suggestOpen} onClose={() => setSuggestOpen(false)} />
+          <ResultShareBox
+            spec={matchImageSpec}
+            onPreviewCard={() => void handleCopyMatchCard()}
+            copyingCard={copyingCard}
+          />
 
           {cardCopyMsg && (
             <div className="rounded-xl bg-accent/12 px-3 py-2 text-xs font-semibold text-accent">
@@ -2577,41 +2658,13 @@ export function ResultView({
           )}
           {shareError && <div className="text-xs font-semibold text-danger">{shareError}</div>}
 
-          <div className="flex flex-col gap-2">
-            {canRematch && onRematchReady && (
-              <button
-                type="button"
-                disabled={selfRematched}
-                onClick={() => void handleRematchClick()}
-                className="btn btn-primary w-full"
-              >
-                <Swords className="h-4 w-4" />
-                {selfRematched
-                  ? oppRematched
-                    ? 'Starting Rematch...'
-                    : `Rematch Requested (${rematchLeftSec}s)`
-                  : oppRematched
-                    ? `Accept Rematch (${rematchLeftSec}s)`
-                    : `Rematch (${rematchLeftSec}s)`}
-              </button>
-            )}
-            {onNextOpponent && (
-              <button type="button" onClick={onNextOpponent} className="btn btn-secondary w-full">
-                {isWinStreakMode ? 'Next Opponent' : 'Find New Opponent'}
-                <ArrowRight className="h-4 w-4" />
-              </button>
-            )}
-            <div className="grid grid-cols-2 gap-2">
-              <button type="button" onClick={onOpenBoards} className="btn btn-secondary">
-                <Trophy className="h-4 w-4" />
-                Boards
-              </button>
-              <button type="button" onClick={onBackHome} className="btn btn-secondary">
-                <ArrowLeft className="h-4 w-4" />
-                Back
-              </button>
+          {isDailyMatch && (
+            <div data-testid="result-tomorrow-challenge-box">
+              <TomorrowChallengePromptCard onOpen={() => setSuggestOpen(true)} />
             </div>
-          </div>
+          )}
+
+          <SuggestChallengeModal open={suggestOpen} onClose={() => setSuggestOpen(false)} />
         </div>
       </div>
 

@@ -19,11 +19,18 @@ import {
   type PlayableMusicTrackId,
 } from '../../shared/musicTracks';
 import { getRuleById } from '../../shared/rules';
-import { getFriendTauntById } from '../../shared/taunts';
+import { FRIEND_WIN_TAUNTS, getFriendTauntById } from '../../shared/taunts';
+import {
+  commitLossLineDeck,
+  isLossVoiceCategory,
+  prepareLossLineFromDeck,
+  resolveChallengeLossTaunt,
+} from '../../shared/lossTauntDeck';
 import type { AudioProfile, GameSettings, TierName } from '../../shared/types';
 import {
   getDailyAnnouncerForDay,
   resolveRoundResultVoiceCategory,
+  TO_RECORD_VOICE_CATEGORIES,
   type DailyAnnouncerId,
   type VoiceCategory,
   type VoiceCharacterId,
@@ -80,6 +87,7 @@ export type ResultVoiceParams = {
   lostToGremlin?: boolean | undefined;
   keptStreak?: number | undefined;
   captionOverride?: string | undefined;
+  lossDeckKey?: string | undefined;
 };
 
 export type VoicePlayOutcome = {
@@ -290,6 +298,10 @@ export function prepareSeamlessLoopBuffer(
   return out;
 }
 
+export type ExplainerPlaybackState = 'loading' | 'playing' | 'fallback';
+
+export const EXPLAINER_LOAD_TIMEOUT_MS = 3000;
+
 export class SoundEngine {
   private ctx: AudioContext | null = null;
   private sfxGain: GainNode | null = null;
@@ -302,7 +314,10 @@ export class SoundEngine {
   private sfxBuffers = new Map<string, AudioBuffer>();
   private musicBuffers = new Map<string, AudioBuffer>();
   private musicFetchPromises = new Map<string, Promise<AudioBuffer | null>>();
+  private rawAudioBytes = new Map<string, ArrayBuffer>();
+  private rawAudioFetchPromises = new Map<string, Promise<ArrayBuffer | null>>();
   private voiceBuffers = new Map<string, AudioBuffer>();
+  private voiceDecodePromises = new Map<string, Promise<{ buffer: AudioBuffer | null; error?: string | undefined }>>();
   private fallbackClickBuf: AudioBuffer | null = null;
 
   private unlocked = false;
@@ -444,6 +459,44 @@ export class SoundEngine {
     }
   }
 
+  private lastAudioErrorSent = new Map<string, number>();
+
+  private reportAudioError(params: {
+    category: string;
+    reason: string;
+    file?: string | undefined;
+    detail?: string | undefined;
+  }): void {
+    const key = `${params.category}:${params.reason}`;
+    const now = Date.now();
+    const prev = this.lastAudioErrorSent.get(key) ?? 0;
+    if (now - prev < 5000) return;
+    this.lastAudioErrorSent.set(key, now);
+
+    console.warn(
+      `[audio-error] category=${params.category} reason=${params.reason} file=${params.file ?? 'none'}${params.detail ? ` detail=${params.detail}` : ''}`
+    );
+
+    if (typeof window !== 'undefined' && typeof fetch === 'function') {
+      try {
+        void Promise.resolve(
+          fetch('/api/telemetry/audio-error', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              category: params.category,
+              reason: params.reason,
+              file: params.file ?? 'none',
+              ...(params.detail ? { detail: params.detail } : {}),
+            }),
+          })
+        ).catch(() => undefined);
+      } catch {
+        // Telemetry must never interrupt audio fallback
+      }
+    }
+  }
+
   private isMusicAudible(): boolean {
     return (
       !this.mix.masterMuted &&
@@ -574,6 +627,10 @@ export class SoundEngine {
     for (const fn of this.previewListeners) {
       fn(trackId);
     }
+  }
+
+  getVoicePlaySeq(): number {
+    return this.voicePlaySeq;
   }
 
   getActiveMusicTrackId(): PlayableMusicTrackId | null {
@@ -762,6 +819,64 @@ export class SoundEngine {
     return ctx.state === 'running' ? ctx : null;
   }
 
+  private async ensureResumedContextWithin(timeoutMs: number): Promise<AudioContext | null> {
+    const ctx = this.ensureContext(true);
+    if (!ctx) return null;
+    if (ctx.state === 'running') return ctx;
+    if (timeoutMs <= 0) return null;
+
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      await Promise.race([
+        ctx.resume(),
+        new Promise<void>((resolve) => {
+          timer = globalThis.setTimeout(resolve, timeoutMs);
+        }),
+      ]);
+    } catch {
+      return null;
+    } finally {
+      if (timer !== null) globalThis.clearTimeout(timer);
+    }
+    const finalState = (ctx as { state: AudioContextState }).state;
+    return finalState === 'running' ? ctx : null;
+  }
+
+  private async fetchRawAudioBytes(relPath: string): Promise<{ bytes: ArrayBuffer | null; error?: string | undefined }> {
+    const cached = this.rawAudioBytes.get(relPath);
+    if (cached) return { bytes: cached };
+
+    const existing = this.rawAudioFetchPromises.get(relPath);
+    if (existing) {
+      const b = await existing;
+      return b ? { bytes: b } : { bytes: null, error: 'fetch_failed' };
+    }
+
+    let lastError: string | undefined;
+    const p = (async () => {
+      try {
+        const resolvedUrl = resolveWebviewAssetUrl(relPath);
+        const res = await fetch(resolvedUrl);
+        if (!res.ok) {
+          lastError = `HTTP ${res.status}`;
+          return null;
+        }
+        const arr = await res.arrayBuffer();
+        this.rawAudioBytes.set(relPath, arr);
+        return arr;
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : 'fetch/decode failure';
+        return null;
+      } finally {
+        this.rawAudioFetchPromises.delete(relPath);
+      }
+    })();
+
+    this.rawAudioFetchPromises.set(relPath, p);
+    const bytes = await p;
+    return bytes ? { bytes } : { bytes: null, error: lastError ?? 'fetch/decode failure' };
+  }
+
   private buildInstantFallbackClick(ctx: AudioContext): void {
     if (this.fallbackClickBuf) return;
     const sr = ctx.sampleRate;
@@ -782,21 +897,48 @@ export class SoundEngine {
     relPath: string,
     trimSilence = true
   ): Promise<{ buffer: AudioBuffer | null; error?: string | undefined }> {
-    try {
-      const resolvedUrl = resolveWebviewAssetUrl(relPath);
-      const res = await fetch(resolvedUrl);
-      if (!res.ok) {
-        return { buffer: null, error: `HTTP ${res.status}` };
+    const cachedBuf = this.voiceBuffers.get(relPath);
+    if (cachedBuf) return { buffer: cachedBuf };
+
+    const cacheKey = `${trimSilence ? 'T' : 'R'}:${relPath}`;
+    const inFlight = this.voiceDecodePromises.get(cacheKey);
+    if (inFlight) return inFlight;
+
+    const promise = (async (): Promise<{ buffer: AudioBuffer | null; error?: string | undefined }> => {
+      try {
+        const cachedBytes = this.rawAudioBytes.get(relPath);
+        let arr: ArrayBuffer | null = cachedBytes ? cachedBytes.slice(0) : null;
+        if (!arr) {
+          const existingRaw = this.rawAudioFetchPromises.get(relPath);
+          if (existingRaw) {
+            const b = await existingRaw;
+            arr = b ? b.slice(0) : null;
+          } else {
+            const resolvedUrl = resolveWebviewAssetUrl(relPath);
+            const res = await fetch(resolvedUrl);
+            if (!res.ok) {
+              return { buffer: null, error: `HTTP ${res.status}` };
+            }
+            arr = await res.arrayBuffer();
+          }
+        }
+        if (!arr) {
+          return { buffer: null, error: 'fetch/decode failure' };
+        }
+        const decoded = await ctx.decodeAudioData(arr);
+        return { buffer: trimSilence ? trimSilentStart(ctx, decoded) : decoded };
+      } catch (err) {
+        return {
+          buffer: null,
+          error: err instanceof Error ? err.message : 'fetch/decode failure',
+        };
+      } finally {
+        this.voiceDecodePromises.delete(cacheKey);
       }
-      const arr = await res.arrayBuffer();
-      const decoded = await ctx.decodeAudioData(arr);
-      return { buffer: trimSilence ? trimSilentStart(ctx, decoded) : decoded };
-    } catch (err) {
-      return {
-        buffer: null,
-        error: err instanceof Error ? err.message : 'fetch/decode failure',
-      };
-    }
+    })();
+
+    this.voiceDecodePromises.set(cacheKey, promise);
+    return promise;
   }
 
   private async preloadAllSfx(ctx: AudioContext): Promise<void> {
@@ -886,6 +1028,42 @@ export class SoundEngine {
         })
       );
     }
+  }
+
+  /**
+   * Preloads manifest + today's daily rule explainer files into memory/AudioBuffer
+   * after the first interactive frame without blocking initial paint.
+   */
+  async preloadDailyExplainersAfterFirstPaint(ruleIds: readonly string[]): Promise<void> {
+    if (this.mix.masterMuted || !this.mix.voiceEnabled) return;
+    const entries = await this.ensureVoiceManifestLoaded();
+    const clipCategories = new Set<string>(['explain_troll_daily']);
+    for (const rid of ruleIds) {
+      const r = getRuleById(rid);
+      if (r?.explainerClipId) clipCategories.add(r.explainerClipId);
+    }
+    const targetFiles = new Map<string, boolean>();
+    for (const e of entries) {
+      if (!e.available || !clipCategories.has(e.category)) continue;
+      if (e.characterId && e.characterId !== this.activeAnnouncerId && e.characterId !== 'gremlin') {
+        continue;
+      }
+      if (!targetFiles.has(e.file)) {
+        targetFiles.set(e.file, typeof e.startMs !== 'number');
+      }
+    }
+    await Promise.all(
+      Array.from(targetFiles.entries()).map(async ([relFile, trimSilence]) => {
+        if (this.ctx && this.ctx.state === 'running') {
+          if (!this.voiceBuffers.has(relFile)) {
+            const res = await this.fetchDecodeBuffer(this.ctx, relFile, trimSilence);
+            if (res.buffer) this.voiceBuffers.set(relFile, res.buffer);
+          }
+        } else {
+          await this.fetchRawAudioBytes(relFile);
+        }
+      })
+    );
   }
 
   setMusicContext(mode: MusicContextMode, fadeMs = 420): void {
@@ -1620,8 +1798,17 @@ export class SoundEngine {
     this.playSfxBuffer('tick_last5', 0.9, 0.4);
   }
 
-  playMatchFound(profile: AudioProfile): void {
+  playMatchFound(profile: AudioProfile, opts?: { allowWhenHidden?: boolean | undefined }): void {
     if (profile === 'mute' || this.mix.masterMuted) return;
+    if (opts?.allowWhenHidden && this.tabHidden && typeof Audio === 'function') {
+      try {
+        const el = new Audio(resolveWebviewAssetUrl(SFX_FILES['elo_up']!));
+        el.volume = Math.max(0, Math.min(1, this.mix.sfxVolume * 0.85));
+        void el.play().catch(() => undefined);
+      } catch {
+        // Fallback to WebAudio buffer below
+      }
+    }
     this.playSfxBuffer('elo_up', 1.05, 0.85);
   }
 
@@ -1729,6 +1916,11 @@ export class SoundEngine {
         .then(async (res) => {
           if (!res.ok) {
             console.info(`[voice] manifest url=${manifestUrl} ok=false error=HTTP_${res.status}`);
+            this.reportAudioError({
+              category: 'manifest',
+              reason: `HTTP_${res.status}`,
+              file: VOICE_MANIFEST_REL,
+            });
             this.voiceManifest = [];
             return;
           }
@@ -1743,6 +1935,12 @@ export class SoundEngine {
         .catch((err) => {
           const msg = err instanceof Error ? err.message : 'manifest fetch failed';
           console.info(`[voice] manifest url=${manifestUrl} ok=false error=${msg}`);
+          this.reportAudioError({
+            category: 'manifest',
+            reason: 'manifest_fetch_failed',
+            file: VOICE_MANIFEST_REL,
+            detail: msg,
+          });
           this.voiceManifest = [];
         });
     }
@@ -1818,6 +2016,8 @@ export class SoundEngine {
     opts?: {
       skippable?: boolean | undefined;
       suppressCaption?: boolean | undefined;
+      loadTimeoutMs?: number | undefined;
+      onPlaybackState?: ((state: ExplainerPlaybackState, reason?: string) => void) | undefined;
       onStep?: ((index: number, ruleId: string) => void) | undefined;
     }
   ): Promise<VoicePlayOutcome[]> {
@@ -1836,6 +2036,8 @@ export class SoundEngine {
         captionOverride: rule.explainerScript,
         suppressCaption: opts?.suppressCaption,
         skippable: opts?.skippable ?? true,
+        loadTimeoutMs: opts?.loadTimeoutMs ?? EXPLAINER_LOAD_TIMEOUT_MS,
+        onPlaybackState: opts?.onPlaybackState,
       });
       outcomes.push(outcome);
       if (outcome.error === 'superseded') {
@@ -1854,10 +2056,12 @@ export class SoundEngine {
     outcome: 'win' | 'lose' | 'draw'
   ): Promise<VoicePlayOutcome> {
     const category = resolveRoundResultVoiceCategory(roundNumber, outcome);
+    const clampedRound = Math.max(1, Math.min(5, Math.floor(roundNumber)));
     return this.playVoiceLine(category, {
       characterIdOverride: this.activeAnnouncerId,
       suppressCaption: true,
       skippable: true,
+      ...(outcome === 'lose' ? { lossDeckContextKey: `match-round:${clampedRound}` } : {}),
     });
   }
 
@@ -1868,10 +2072,15 @@ export class SoundEngine {
    */
   async playFeatureExplainer(
     featureId: string,
-    opts?: { suppressCaption?: boolean | undefined }
+    opts?: {
+      suppressCaption?: boolean | undefined;
+      loadTimeoutMs?: number | undefined;
+      onPlaybackState?: ((state: ExplainerPlaybackState, reason?: string) => void) | undefined;
+    }
   ): Promise<VoicePlayOutcome> {
     const feature = getFeatureExplainerById(featureId);
     if (!feature) {
+      opts?.onPlaybackState?.('fallback', 'unknown_feature_id');
       return {
         ok: false,
         category: 'explain_feature_ranked',
@@ -1881,7 +2090,8 @@ export class SoundEngine {
     }
 
     const clipCategory = feature.explainerClipId;
-    if (this.mix.masterMuted) {
+    if (this.mix.masterMuted || !this.mix.voiceEnabled || this.mix.voiceVolume <= 0.01) {
+      opts?.onPlaybackState?.('fallback', 'muted');
       return {
         ok: false,
         category: clipCategory,
@@ -1892,11 +2102,19 @@ export class SoundEngine {
     }
 
     const targetChar: VoiceCharacterId = this.activeAnnouncerId;
+    opts?.onPlaybackState?.('loading');
     const entries = await this.ensureVoiceManifestLoaded();
     const exactMatch = entries.find(
       (e) => e.category === clipCategory && e.characterId === targetChar && e.available
     );
     if (!exactMatch) {
+      opts?.onPlaybackState?.('fallback', 'missing_feature_explainer_clip');
+      this.reportAudioError({
+        category: clipCategory,
+        reason: 'missing_feature_explainer_clip',
+        file: 'none',
+        detail: `char=${targetChar}`,
+      });
       return {
         ok: false,
         category: clipCategory,
@@ -1911,6 +2129,8 @@ export class SoundEngine {
       captionOverride: feature.explainerScript,
       suppressCaption: opts?.suppressCaption ?? true,
       skippable: true,
+      loadTimeoutMs: opts?.loadTimeoutMs ?? EXPLAINER_LOAD_TIMEOUT_MS,
+      onPlaybackState: opts?.onPlaybackState,
     });
   }
 
@@ -1949,6 +2169,69 @@ export class SoundEngine {
     });
   }
 
+  /**
+   * Plays the challenger's chosen taunt on the first loss in a Friend Duel / Custom Challenge,
+   * then rotates through all available `friend_win` lines without repeating until all 20 are used.
+   */
+  async playFriendLossTaunt(params: {
+    contextKey: string;
+    initialWinId?: string | null | undefined;
+    senderUsername: string;
+    customNote?: string | null | undefined;
+    bypassMute?: boolean | undefined;
+  }): Promise<VoicePlayOutcome> {
+    if (!params.bypassMute && this.getTrashTalkMuted()) {
+      return {
+        ok: false,
+        category: 'friend_win',
+        file: 'none',
+        error: 'trash_talk_muted',
+      };
+    }
+
+    const entries = await this.ensureVoiceManifestLoaded();
+    const manifestWinIds = entries
+      .filter(
+        (e) =>
+          e.category === 'friend_win' &&
+          (!e.characterId || e.characterId === 'friend') &&
+          e.available &&
+          e.tauntId
+      )
+      .map((e) => e.tauntId!);
+    const allowedIds =
+      manifestWinIds.length > 0 ? manifestWinIds : FRIEND_WIN_TAUNTS.map((t) => t.id);
+
+    const resolved = resolveChallengeLossTaunt({
+      contextKey: params.contextKey,
+      initialWinId: params.initialWinId,
+      allowedIds,
+      commit: false,
+    });
+    if (!resolved) {
+      return { ok: false, category: 'friend_win', file: 'none', error: 'unknown_taunt_id' };
+    }
+
+    const caption = `u/${params.senderUsername} says: "${resolved.taunt.text}"`;
+    const note = resolved.usedInitialPick ? params.customNote?.trim() || undefined : undefined;
+    const outcome = await this.playVoiceLine('friend_win', {
+      characterIdOverride: 'friend',
+      tauntIdOverride: resolved.taunt.id,
+      captionOverride: caption,
+      customNote: note,
+      skippable: true,
+    });
+
+    if (
+      outcome.error !== 'superseded' &&
+      outcome.error !== 'load_timeout' &&
+      outcome.error !== 'to_record'
+    ) {
+      commitLossLineDeck(resolved.storageKey, resolved.nextState);
+    }
+    return outcome;
+  }
+
   async previewFriendTauntById(tauntId: string): Promise<VoicePlayOutcome> {
     this.unlockFromGesture();
     const taunt = getFriendTauntById(tauntId);
@@ -1973,29 +2256,87 @@ export class SoundEngine {
       tauntIdOverride?: string | undefined;
       characterIdOverride?: VoiceCharacterId | undefined;
       skippable?: boolean | undefined;
+      loadTimeoutMs?: number | undefined;
+      lossDeckContextKey?: string | undefined;
+      onPlaybackState?: ((state: ExplainerPlaybackState, reason?: string) => void) | undefined;
     }
   ): Promise<VoicePlayOutcome> {
     const mySeq = ++this.voicePlaySeq;
+    if (TO_RECORD_VOICE_CATEGORIES.has(category)) {
+      opts?.onPlaybackState?.('fallback', 'to_record');
+      return { ok: false, category, file: 'none', error: 'to_record' };
+    }
     const isCountdownLine = category.startsWith('countdown_');
     const isLongExplainer =
       category === 'welcome_first_visit' || category.startsWith('explain_');
 
+    const loadTimeoutMs = opts?.loadTimeoutMs;
+    const deadlineAtMs =
+      typeof loadTimeoutMs === 'number' && Number.isFinite(loadTimeoutMs) && loadTimeoutMs > 0
+        ? Date.now() + loadTimeoutMs
+        : null;
+    const remainBudgetMs = () =>
+      deadlineAtMs === null ? Number.POSITIVE_INFINITY : Math.max(0, deadlineAtMs - Date.now());
+
     if (!this.mix.voiceEnabled && (!this.mix.captionsEnabled || opts?.suppressCaption)) {
+      opts?.onPlaybackState?.('fallback', 'voice_and_captions_disabled');
       if (!isCountdownLine) {
         console.info(`[voice] category=${category} file=none ok=false error=voice_and_captions_disabled`);
       }
       return { ok: false, category, file: 'none', error: 'voice_and_captions_disabled' };
     }
 
-    const entries = await this.ensureVoiceManifestLoaded();
+    if (this.mix.voiceEnabled && !this.mix.masterMuted && this.mix.voiceVolume > 0.01) {
+      opts?.onPlaybackState?.('loading');
+    }
+
+    const withBudget = <T>(p: Promise<T>, timeoutValue: T): Promise<T> => {
+      if (deadlineAtMs === null) return p;
+      const ms = remainBudgetMs();
+      if (ms <= 0) return Promise.resolve(timeoutValue);
+      return new Promise<T>((resolve, reject) => {
+        const timer = globalThis.setTimeout(() => resolve(timeoutValue), ms);
+        p.then(
+          (val) => {
+            globalThis.clearTimeout(timer);
+            resolve(val);
+          },
+          (err) => {
+            globalThis.clearTimeout(timer);
+            reject(err);
+          }
+        );
+      });
+    };
+
+    const entries = await withBudget(this.ensureVoiceManifestLoaded(), null);
     if (mySeq !== this.voicePlaySeq) {
       return { ok: false, category, file: 'none', error: 'superseded' };
+    }
+    if (entries === null) {
+      opts?.onPlaybackState?.('fallback', 'load_timeout');
+      this.reportAudioError({
+        category,
+        reason: 'load_timeout',
+        file: VOICE_MANIFEST_REL,
+        detail: 'manifest_timeout',
+      });
+      if (opts?.captionOverride && !opts?.suppressCaption) {
+        this.emitCaption(category, opts.captionOverride, 3600, { skippable: true });
+      }
+      return { ok: false, category, file: 'none', error: 'load_timeout' };
     }
 
     let pool = entries.filter((e) => e.category === category);
     if (pool.length === 0) {
+      opts?.onPlaybackState?.('fallback', 'no_manifest_entries');
       if (!isCountdownLine) {
         console.info(`[voice] category=${category} file=none ok=false error=no_manifest_entries`);
+        this.reportAudioError({
+          category,
+          reason: 'no_manifest_entries',
+          file: 'none',
+        });
       }
       return { ok: false, category, file: 'none', error: 'no_manifest_entries' };
     }
@@ -2024,38 +2365,57 @@ export class SoundEngine {
       if (matched.length > 0) pool = matched;
     }
 
-    // Never repeat one of the last 5 lines the player heard (skip tracking for countdown ticks)
+    // Full-deck no-repeat rotation for losing lines per (challenge/mode + voice);
+    // keep the recent-5 exclusion for non-loss lines and skip tracking for countdown ticks.
     const entryKey = (e: VoiceManifestEntry): string =>
-      e.id ?? `${e.file}#${e.startMs ?? 0}`;
-    let candidates = pool;
-    if (!isCountdownLine && pool.length > 1) {
-      const recentSet = new Set(this.recentLineIds);
-      const fresh = pool.filter((e) => !recentSet.has(entryKey(e)));
-      if (fresh.length > 0) {
-        candidates = fresh;
-      } else {
-        // Every item in a tiny pool was in recent 5 -> pick least recently heard
-        const leastRecent = [...pool].sort(
-          (a, b) => this.recentLineIds.indexOf(entryKey(a)) - this.recentLineIds.indexOf(entryKey(b))
-        );
-        candidates = [leastRecent[0]!];
-      }
-    }
+      e.id ?? e.tauntId ?? `${e.file}#${e.startMs ?? 0}`;
+    const preparedLossDeck =
+      !isCountdownLine && !opts?.tauntIdOverride && isLossVoiceCategory(category)
+        ? prepareLossLineFromDeck({
+            contextKey: opts?.lossDeckContextKey ?? `mode:${category}`,
+            category,
+            voiceId: targetChar,
+            availableLineIds: pool.map(entryKey),
+          })
+        : null;
 
-    const pick = candidates[Math.floor(Math.random() * candidates.length)] ?? pool[0];
+    let pick: VoiceManifestEntry | undefined;
+    if (preparedLossDeck) {
+      pick = pool.find((e) => entryKey(e) === preparedLossDeck.pickedId) ?? pool[0];
+    } else {
+      let candidates = pool;
+      if (!isCountdownLine && pool.length > 1) {
+        const recentSet = new Set(this.recentLineIds);
+        const fresh = pool.filter((e) => !recentSet.has(entryKey(e)));
+        if (fresh.length > 0) {
+          candidates = fresh;
+        } else {
+          // Every item in a tiny pool was in recent 5 -> pick least recently heard
+          const leastRecent = [...pool].sort(
+            (a, b) => this.recentLineIds.indexOf(entryKey(a)) - this.recentLineIds.indexOf(entryKey(b))
+          );
+          candidates = [leastRecent[0]!];
+        }
+      }
+      pick = candidates[Math.floor(Math.random() * candidates.length)] ?? pool[0];
+    }
     if (!pick) {
       return { ok: false, category, file: 'none', error: 'empty_pick' };
     }
 
     const pickKey = entryKey(pick);
-    if (!isCountdownLine) {
-      this.recordPlayedLine(pickKey);
-    }
     const captionText = opts?.captionOverride ?? pick.caption;
     const skippable = opts?.skippable ?? isLongExplainer;
+    const commitLossDeckIfNeeded = () => {
+      if (preparedLossDeck) {
+        commitLossLineDeck(preparedLossDeck.storageKey, preparedLossDeck.nextState);
+      }
+    };
 
     if (!this.mix.voiceEnabled) {
+      opts?.onPlaybackState?.('fallback', 'voice_toggle_off');
       if (!opts?.suppressCaption) {
+        commitLossDeckIfNeeded();
         this.emitCaption(category, captionText, (pick.durationMs ?? 2400) + 450, {
           characterName: pick.characterName,
           skippable,
@@ -2074,7 +2434,9 @@ export class SoundEngine {
       };
     }
     if (this.mix.masterMuted || this.mix.voiceVolume <= 0.01) {
+      opts?.onPlaybackState?.('fallback', 'muted_or_zero_volume');
       if (!opts?.suppressCaption) {
+        commitLossDeckIfNeeded();
         this.emitCaption(category, captionText, (pick.durationMs ?? 2400) + 450, {
           characterName: pick.characterName,
           skippable,
@@ -2093,7 +2455,9 @@ export class SoundEngine {
       };
     }
     if (!pick.available) {
+      opts?.onPlaybackState?.('fallback', 'clip_unavailable');
       if (!opts?.suppressCaption) {
+        commitLossDeckIfNeeded();
         this.emitCaption(category, captionText, (pick.durationMs ?? 2400) + 450, {
           characterName: pick.characterName,
           skippable,
@@ -2112,12 +2476,28 @@ export class SoundEngine {
       };
     }
 
-    const ctx = await this.ensureResumedContext();
+    const ctx =
+      deadlineAtMs === null
+        ? await this.ensureResumedContext()
+        : await this.ensureResumedContextWithin(remainBudgetMs());
     if (mySeq !== this.voicePlaySeq) {
       return { ok: false, category, file: pick.file, lineId: pickKey, error: 'superseded' };
     }
     if (!ctx || !this.voiceGain) {
+      opts?.onPlaybackState?.('fallback', 'audiocontext_locked');
+      if (!opts?.suppressCaption) {
+        commitLossDeckIfNeeded();
+        this.emitCaption(category, captionText, (pick.durationMs ?? 2400) + 450, {
+          characterName: pick.characterName,
+          skippable,
+        });
+      }
       console.info(`[voice] category=${category} file=${pick.file} ok=false error=audiocontext_locked`);
+      this.reportAudioError({
+        category,
+        reason: 'audiocontext_locked',
+        file: pick.file,
+      });
       return {
         ok: false,
         category,
@@ -2133,7 +2513,11 @@ export class SoundEngine {
     const isSprite = typeof pick.startMs === 'number';
     let buf = this.voiceBuffers.get(pick.file) ?? null;
     if (!buf) {
-      const res = await this.fetchDecodeBuffer(ctx, pick.file, !isSprite);
+      const decodePromise = this.fetchDecodeBuffer(ctx, pick.file, !isSprite);
+      const res =
+        deadlineAtMs === null
+          ? await decodePromise
+          : await withBudget(decodePromise, { buffer: null, error: 'load_timeout' as string | undefined });
       if (mySeq !== this.voicePlaySeq) {
         return { ok: false, category, file: pick.file, lineId: pickKey, error: 'superseded' };
       }
@@ -2142,7 +2526,19 @@ export class SoundEngine {
         this.voiceBuffers.set(pick.file, buf);
       } else {
         const errMsg = res.error ?? 'decode_failed';
+        opts?.onPlaybackState?.('fallback', errMsg);
+        if (!opts?.suppressCaption) {
+          this.emitCaption(category, captionText, (pick.durationMs ?? 2400) + 450, {
+            characterName: pick.characterName,
+            skippable,
+          });
+        }
         console.info(`[voice] category=${category} file=${pick.file} ok=false error=${errMsg}`);
+        this.reportAudioError({
+          category,
+          reason: errMsg,
+          file: pick.file,
+        });
         return {
           ok: false,
           category,
@@ -2154,6 +2550,11 @@ export class SoundEngine {
           error: errMsg,
         };
       }
+    }
+
+    commitLossDeckIfNeeded();
+    if (!isCountdownLine) {
+      this.recordPlayedLine(pickKey);
     }
 
     // Cancel any previous playing voice line with a 30ms fade-out so strictly one voice line plays at a time
@@ -2229,6 +2630,8 @@ export class SoundEngine {
       } else {
         src.start(startWhen);
       }
+      // Audio playback has now started synchronously on a running AudioContext -> sync UI animation!
+      opts?.onPlaybackState?.('playing');
       if (!isCountdownLine) {
         console.info(
           `[voice] category=${category} file=${pick.file} ok=true`
@@ -2278,6 +2681,7 @@ export class SoundEngine {
     const opts = {
       ...(resolved.promotedTier ? { promotedTier: resolved.promotedTier } : {}),
       ...(params.captionOverride ? { captionOverride: params.captionOverride } : {}),
+      ...(params.lossDeckKey ? { lossDeckContextKey: params.lossDeckKey } : {}),
     };
     void this.playVoiceLine(resolved.category, Object.keys(opts).length > 0 ? opts : undefined);
   }
@@ -2339,6 +2743,9 @@ export class SoundEngine {
         ...(resolved.promotedTier ? { promotedTier: resolved.promotedTier } : {}),
         ...(params.voice.captionOverride
           ? { captionOverride: params.voice.captionOverride }
+          : {}),
+        ...(params.voice.lossDeckKey
+          ? { lossDeckContextKey: params.voice.lossDeckKey }
           : {}),
       };
       voiceOutcome = await this.playVoiceLine(

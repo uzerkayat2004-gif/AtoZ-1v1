@@ -1,5 +1,15 @@
 import { LIVE_MATCH_CONFIG } from './config';
 
+export const BOT_READY_DELAY_MIN_MS = 900;
+export const BOT_READY_DELAY_MAX_MS = 2200;
+
+export function pickBotReadyDelayMs(): number {
+  return (
+    BOT_READY_DELAY_MIN_MS +
+    Math.floor(Math.random() * (BOT_READY_DELAY_MAX_MS - BOT_READY_DELAY_MIN_MS + 1))
+  );
+}
+
 export type ReadyMatchPhase =
   | 'ready-check'
   | 'countdown'
@@ -12,18 +22,50 @@ export type ReadyCountdownState = {
   status: ReadyMatchPhase;
   playerIds: readonly [string, string];
   readyBy: Record<string, boolean>;
+  awayBy?: Record<string, boolean> | undefined;
+  awayDeadlineAt?: number | undefined;
+  botReadyAtByUser?: Record<string, number> | undefined;
   readyDeadlineAt: number;
   roundStartAt: number;
   cancelReason?: string | undefined;
 };
 
+function applyElapsedBotReady(
+  readyBy: Record<string, boolean>,
+  botReadyAtByUser: Record<string, number> | undefined,
+  nowMs: number
+): Record<string, boolean> {
+  if (!botReadyAtByUser) return readyBy;
+  let next: Record<string, boolean> | null = null;
+  for (const [uid, readyAt] of Object.entries(botReadyAtByUser)) {
+    if (!readyBy[uid] && readyAt > 0 && nowMs >= readyAt) {
+      if (!next) next = { ...readyBy };
+      next[uid] = true;
+    }
+  }
+  return next ?? readyBy;
+}
+
 export function createInitialReadyState(params: {
   playerIds: readonly [string, string];
   botUserIds?: readonly string[] | undefined;
+  awayBy?: Record<string, boolean> | undefined;
   nowMs: number;
   readyTimeoutMs?: number | undefined;
 }): ReadyCountdownState {
-  const timeoutMs = params.readyTimeoutMs ?? LIVE_MATCH_CONFIG.readyTimeoutMs;
+  const awayMap: Record<string, boolean> = {};
+  let hasAwayPlayer = false;
+  if (params.awayBy) {
+    for (const uid of params.playerIds) {
+      if (params.awayBy[uid]) {
+        awayMap[uid] = true;
+        hasAwayPlayer = true;
+      }
+    }
+  }
+  const timeoutMs = hasAwayPlayer
+    ? LIVE_MATCH_CONFIG.awayCancelMs
+    : (params.readyTimeoutMs ?? LIVE_MATCH_CONFIG.readyTimeoutMs);
   const botSet = new Set(params.botUserIds ?? []);
   const readyBy: Record<string, boolean> = {};
   for (const uid of params.playerIds) {
@@ -34,32 +76,41 @@ export function createInitialReadyState(params: {
     status: 'ready-check',
     playerIds: params.playerIds,
     readyBy,
+    ...(hasAwayPlayer ? { awayBy: awayMap, awayDeadlineAt: params.nowMs + LIVE_MATCH_CONFIG.awayCancelMs } : {}),
     readyDeadlineAt: params.nowMs + timeoutMs,
     roundStartAt: 0,
   };
 }
 
 /**
- * Starts a 30-second inter-round break between rounds of multi-round matches.
- * Bots / async ghosts are marked ready right away; human players tap Ready or auto-start at 30s.
+ * Starts an inter-round break between rounds of multi-round matches.
+ * Both players (including bots / async opponents) start UNREADY; bots confirm Ready after
+ * a short realistic delay (900-2200ms) or the round auto-starts once the break timer hits 0.
  */
 export function createInterRoundBreakState(params: {
   playerIds: readonly [string, string];
   botUserIds?: readonly string[] | undefined;
   nowMs: number;
   breakDurationMs?: number | undefined;
+  botReadyDelayMs?: number | undefined;
 }): ReadyCountdownState {
   const breakMs = params.breakDurationMs ?? LIVE_MATCH_CONFIG.interRoundBreakMs;
   const botSet = new Set(params.botUserIds ?? []);
   const readyBy: Record<string, boolean> = {};
+  const botReadyAtByUser: Record<string, number> = {};
   for (const uid of params.playerIds) {
-    readyBy[uid] = botSet.has(uid);
+    readyBy[uid] = false;
+    if (botSet.has(uid)) {
+      const delay = params.botReadyDelayMs ?? pickBotReadyDelayMs();
+      botReadyAtByUser[uid] = params.nowMs + Math.max(0, delay);
+    }
   }
 
   return {
     status: 'round-over',
     playerIds: params.playerIds,
     readyBy,
+    ...(Object.keys(botReadyAtByUser).length > 0 ? { botReadyAtByUser } : {}),
     readyDeadlineAt: params.nowMs + breakMs,
     roundStartAt: 0,
   };
@@ -91,27 +142,42 @@ export function markPlayerReadyInState(params: {
 
   const cdMs = params.countdownMs ?? LIVE_MATCH_CONFIG.readyCountdownMs;
 
-  if (nowMs >= state.readyDeadlineAt) {
+  const effectiveReadyBy = applyElapsedBotReady(state.readyBy, state.botReadyAtByUser, nowMs);
+  const effectiveDeadline =
+    state.awayDeadlineAt && state.awayDeadlineAt > 0
+      ? Math.min(state.readyDeadlineAt, state.awayDeadlineAt)
+      : state.readyDeadlineAt;
+
+  if (nowMs >= effectiveDeadline) {
     if (state.status === 'ready-check') {
+      const hadAway =
+        Object.values(state.awayBy ?? {}).some(Boolean) ||
+        Boolean(state.awayDeadlineAt && nowMs >= state.awayDeadlineAt);
       return {
         ...state,
         status: 'cancelled',
-        cancelReason: 'ready-timeout',
+        cancelReason: hadAway ? 'away-timeout' : 'ready-timeout',
       };
     }
-    // Inter-round break: 30s elapsed -> start the 5-second countdown automatically
+    // Inter-round break elapsed -> start the 5-second countdown automatically
     return {
       ...state,
       status: 'countdown',
-      readyBy: { ...state.readyBy, [userId]: true },
+      readyBy: { ...effectiveReadyBy, [userId]: true },
       roundStartAt: nowMs + cdMs,
     };
   }
 
-  const nextReadyBy = { ...state.readyBy, [userId]: true };
-  if (areAllPlayersReady(state.playerIds, nextReadyBy)) {
+  const nextAwayBy = state.awayBy ? { ...state.awayBy, [userId]: false } : undefined;
+  const anyRemainingAway = Boolean(
+    nextAwayBy && state.playerIds.some((uid) => Boolean(nextAwayBy[uid]))
+  );
+  const nextReadyBy = { ...effectiveReadyBy, [userId]: true };
+  if (areAllPlayersReady(state.playerIds, nextReadyBy) && !anyRemainingAway) {
     return {
       ...state,
+      ...(nextAwayBy ? { awayBy: nextAwayBy } : {}),
+      awayDeadlineAt: undefined,
       status: 'countdown',
       readyBy: nextReadyBy,
       roundStartAt: nowMs + cdMs,
@@ -120,6 +186,73 @@ export function markPlayerReadyInState(params: {
 
   return {
     ...state,
+    ...(nextAwayBy ? { awayBy: nextAwayBy } : {}),
+    ...(!anyRemainingAway ? { awayDeadlineAt: undefined } : {}),
+    readyBy: nextReadyBy,
+  };
+}
+
+export function markPlayerPresenceInState(params: {
+  state: ReadyCountdownState;
+  userId: string;
+  hidden: boolean;
+  botUserIds?: readonly string[] | undefined;
+  nowMs: number;
+  countdownMs?: number | undefined;
+}): ReadyCountdownState {
+  const { state, userId, hidden, nowMs } = params;
+  if (!state.playerIds.includes(userId)) return state;
+
+  const nextAwayBy: Record<string, boolean> = {
+    ...(state.awayBy ?? {}),
+    [userId]: hidden,
+  };
+  const anyAway = state.playerIds.some((uid) => Boolean(nextAwayBy[uid]));
+
+  if (state.status !== 'ready-check') {
+    return {
+      ...state,
+      awayBy: nextAwayBy,
+    };
+  }
+
+  const effectiveReadyBy = applyElapsedBotReady(state.readyBy, state.botReadyAtByUser, nowMs);
+  if (hidden) {
+    const awayDeadlineAt = state.awayDeadlineAt ?? nowMs + LIVE_MATCH_CONFIG.awayCancelMs;
+    return {
+      ...state,
+      awayBy: nextAwayBy,
+      awayDeadlineAt,
+      readyDeadlineAt: Math.min(state.readyDeadlineAt, awayDeadlineAt),
+      readyBy: { ...effectiveReadyBy, [userId]: false },
+    };
+  }
+
+  // Player became visible again. Never auto-ready: players must explicitly press Start / Enter
+  // after reading today's rules (including vs bots and after returning from a hidden tab).
+  const nextReadyBy = effectiveReadyBy;
+  const cdMs = params.countdownMs ?? LIVE_MATCH_CONFIG.readyCountdownMs;
+
+  if (!anyAway && areAllPlayersReady(state.playerIds, nextReadyBy)) {
+    return {
+      ...state,
+      awayBy: nextAwayBy,
+      awayDeadlineAt: undefined,
+      readyBy: nextReadyBy,
+      status: 'countdown',
+      roundStartAt: nowMs + cdMs,
+    };
+  }
+
+  return {
+    ...state,
+    awayBy: nextAwayBy,
+    ...(anyAway
+      ? {}
+      : {
+          awayDeadlineAt: undefined,
+          readyDeadlineAt: Math.max(state.readyDeadlineAt, nowMs + LIVE_MATCH_CONFIG.readyTimeoutMs),
+        }),
     readyBy: nextReadyBy,
   };
 }
@@ -134,7 +267,8 @@ export function advanceReadyAndCountdownState(params: {
   const legacyCountdownMs = params.countdownMs ?? LIVE_MATCH_CONFIG.countdownMs;
 
   if (state.status === 'ready-check') {
-    if (areAllPlayersReady(state.playerIds, state.readyBy)) {
+    const anyAway = state.playerIds.some((uid) => Boolean(state.awayBy?.[uid]));
+    if (areAllPlayersReady(state.playerIds, state.readyBy) && !anyAway) {
       return {
         ...state,
         status: 'countdown',
@@ -144,11 +278,17 @@ export function advanceReadyAndCountdownState(params: {
             : nowMs + LIVE_MATCH_CONFIG.readyCountdownMs,
       };
     }
-    if (nowMs >= state.readyDeadlineAt) {
+    const effectiveDeadline =
+      state.awayDeadlineAt && state.awayDeadlineAt > 0
+        ? Math.min(state.readyDeadlineAt, state.awayDeadlineAt)
+        : state.readyDeadlineAt;
+    if (nowMs >= effectiveDeadline) {
+      const hadAway =
+        anyAway || Boolean(state.awayDeadlineAt && nowMs >= state.awayDeadlineAt);
       return {
         ...state,
         status: 'cancelled',
-        cancelReason: 'ready-timeout',
+        cancelReason: hadAway ? 'away-timeout' : 'ready-timeout',
       };
     }
     return state;
@@ -165,14 +305,22 @@ export function advanceReadyAndCountdownState(params: {
       return state;
     }
 
+    const effectiveReadyBy = applyElapsedBotReady(state.readyBy, state.botReadyAtByUser, nowMs);
     if (
-      areAllPlayersReady(state.playerIds, state.readyBy) ||
+      areAllPlayersReady(state.playerIds, effectiveReadyBy) ||
       nowMs >= state.readyDeadlineAt
     ) {
       return {
         ...state,
+        readyBy: effectiveReadyBy,
         status: 'countdown',
         roundStartAt: nowMs + breakCountdownMs,
+      };
+    }
+    if (effectiveReadyBy !== state.readyBy) {
+      return {
+        ...state,
+        readyBy: effectiveReadyBy,
       };
     }
     return state;

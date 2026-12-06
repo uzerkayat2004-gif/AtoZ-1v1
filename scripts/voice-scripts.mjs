@@ -1064,6 +1064,15 @@ export const ROUND_AND_MATCH_RESULT_SCRIPTS = {
   match_lose: 'You lost the match.',
 };
 
+// New lines queued for recording (not yet generated into audio/voice/manifest.json).
+export const TO_RECORD_VOICE_LINES = [
+  {
+    category: 'mouse_only_keyboard_off',
+    status: 'TO RECORD',
+    script: 'Mouse only. Your keyboard is off.',
+  },
+];
+
 export function getAllCharacterScriptLines() {
   const result = {};
   for (const cfg of CHARACTER_CONFIGS) {

@@ -443,13 +443,16 @@ export function validateTrollKeyLog(params: {
     return fail('malformed-keylog');
   }
 
+  const detourTrigger = pranks.find((p) => p.kind === 'detour')?.triggerIndex;
+  const shiftForDetour = (trig: number) =>
+    detourTrigger !== undefined && trig > detourTrigger ? trig + 1 : trig;
+
   const rewindTriggers = pranks.filter((p) => p.kind === 'rewind').map((p) => p.triggerIndex);
   const doubleTapIndices = new Set(
-    pranks.filter((p) => p.kind === 'double-tap').map((p) => p.triggerIndex)
+    pranks.filter((p) => p.kind === 'double-tap').map((p) => shiftForDetour(p.triggerIndex) + 1)
   );
   const usedRewinds = new Set<number>();
   const usedDoubleTaps = new Set<number>();
-  const hasDetour = pranks.some((p) => p.kind === 'detour');
 
   let prevEventMs = -1;
   let prevCorrectMs: number | null = null;
@@ -490,16 +493,14 @@ export function validateTrollKeyLog(params: {
         }
       } else if (idx === lastIndex + 1) {
         // Normal forward step
-      } else if (
-        idx === lastIndex &&
-        (doubleTapIndices.has(idx) || (hasDetour && doubleTapIndices.has(idx - 1))) &&
-        !usedDoubleTaps.has(idx)
-      ) {
+      } else if (idx === lastIndex && doubleTapIndices.has(idx) && !usedDoubleTaps.has(idx)) {
         usedDoubleTaps.add(idx);
-      } else if (idx < lastIndex && lastIndex - idx <= 3 && rewindTriggers.length > 0) {
+      } else if (idx <= lastIndex && lastIndex - idx <= 3 && rewindTriggers.length > 0) {
         // Allow rewind rollback once per rewind prank trigger (accounting for detour index shift)
         const matchingRewind = rewindTriggers.find(
-          (trig) => !usedRewinds.has(trig) && (lastIndex === trig || (hasDetour && lastIndex === trig + 1))
+          (trig) =>
+            !usedRewinds.has(trig) &&
+            (lastIndex === trig || lastIndex === shiftForDetour(trig))
         );
         if (matchingRewind === undefined) {
           return fail('wrong-letter-order');

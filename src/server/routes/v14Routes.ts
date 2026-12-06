@@ -35,6 +35,7 @@ import type {
   FriendTauntConfig,
   KeyLogEntry,
   PlayerProfile,
+  RaceInputMode,
   SequenceMode,
   TrollFinishRequest,
   TrollFinishResponse,
@@ -57,6 +58,7 @@ import {
   recordHostCustomFinishWithMeta,
   saveCustomChallenge,
   startLiveCustomChallenge,
+  type StoredCustomRaceToken,
 } from '../core/customChallengeStore';
 import {
   createFriendRoom,
@@ -74,6 +76,7 @@ import {
 } from '../core/redditHelpers';
 import {
   REDIS_KEYS,
+  type StoredTrollToken,
   appendProfileRecentMatch,
   checkRateLimit,
   consumeTrollRaceToken,
@@ -81,13 +84,16 @@ import {
   getProfile,
   getTrollGremlinTargetForDay,
   getUserRulePbGhosts,
+  incrementHumanWinsBoards,
   issueTrollRaceToken,
   markPlayerRacedToday,
   markVoiceExplainerSeen,
   markVoiceFeatureExplainerSeen,
   markVoiceWelcomeSeen,
+  peekUnusedRaceTokenByKey,
   recordProfileModePb,
   recordTrollDailyFinish,
+  tryAcquireAtomicLock,
 } from '../core/redisStore';
 
 export const v14Routes = new Hono();
@@ -338,11 +344,20 @@ v14Routes.post('/troll/finish', async (c) => {
     return c.json({ error: 'Missing raceId.' }, 400);
   }
 
-  const token = await consumeTrollRaceToken(body.raceId, player.userId);
+  if (!/^troll_[a-z0-9]+_[a-f0-9]{12}$/i.test(body.raceId)) {
+    return c.json({ error: 'Invalid, expired, or already-used raceId.' }, 409);
+  }
+  const trollKey = REDIS_KEYS.trollRace(body.raceId);
+  const trollInflightKey = `${trollKey}:inflight`;
+  if (!(await tryAcquireAtomicLock(trollInflightKey, 15))) {
+    return c.json({ error: 'Submission already in progress. Please wait.' }, 409);
+  }
+
+  try {
+  const token = await peekUnusedRaceTokenByKey<StoredTrollToken>(trollKey, player.userId);
   if (!token) {
     return c.json({ error: 'Invalid, expired, or already-used raceId.' }, 409);
   }
-
   const nowMs = Date.now();
   const keyLog: KeyLogEntry[] = Array.isArray(body.keyLog) ? body.keyLog : [];
   const validation = validateTrollKeyLog({
@@ -407,6 +422,7 @@ v14Routes.post('/troll/finish', async (c) => {
       pranksSurvived,
       profile: existingProfile,
     };
+    await consumeTrollRaceToken(body.raceId, player.userId);
     return c.json(unscoredResponse, 200);
   }
 
@@ -430,6 +446,11 @@ v14Routes.post('/troll/finish', async (c) => {
       timeMs: totalTimeMs,
       dayKey: token.dayKey,
     });
+  }
+  if (beatGremlin && !validation.flaggedUnverified) {
+    await incrementHumanWinsBoards(player.userId, token.dayKey, token.dayKey.slice(0, 7)).catch(
+      () => undefined
+    );
   }
   await appendProfileRecentMatch(player.userId, {
     id: token.raceId,
@@ -477,7 +498,14 @@ v14Routes.post('/troll/finish', async (c) => {
     profile: updatedProfile,
   };
 
+  const consumed = await consumeTrollRaceToken(body.raceId, player.userId);
+  if (!consumed) {
+    return c.json({ error: 'Invalid, expired, or already-used raceId.' }, 409);
+  }
   return c.json(response, 200);
+  } finally {
+    await redis.del(trollInflightKey).catch(() => undefined);
+  }
 });
 
 // ---------- Custom Challenges ("Challenge anyone") ----------
@@ -883,6 +911,7 @@ v14Routes.post('/custom/finish', async (c) => {
     falseStarted?: boolean;
     timedOut?: boolean;
     practiceGuideUsed?: boolean;
+    inputMode?: RaceInputMode;
   }>();
 
   if (body.practiceGuideUsed) {
@@ -891,7 +920,17 @@ v14Routes.post('/custom/finish', async (c) => {
   if (!body.raceId || typeof body.raceId !== 'string') {
     return c.json({ error: 'Missing raceId.' }, 400);
   }
-  const token = await consumeCustomChallengeRaceToken(body.raceId, player.userId);
+  if (!/^ccrace_[a-z0-9]+_[a-f0-9]{12}$/i.test(body.raceId)) {
+    return c.json({ error: 'Invalid or used custom challenge raceId.' }, 409);
+  }
+  const customKey = REDIS_KEYS.customRace(body.raceId);
+  const customInflightKey = `${customKey}:inflight`;
+  if (!(await tryAcquireAtomicLock(customInflightKey, 15))) {
+    return c.json({ error: 'Submission already in progress. Please wait.' }, 409);
+  }
+
+  try {
+  const token = await peekUnusedRaceTokenByKey<StoredCustomRaceToken>(customKey, player.userId);
   if (!token) return c.json({ error: 'Invalid or used custom challenge raceId.' }, 409);
 
   const challenge = await getCustomChallenge(token.challengeId);
@@ -931,6 +970,8 @@ v14Routes.post('/custom/finish', async (c) => {
     serverNowMs: nowMs,
     falseStarted: Boolean(body.falseStarted),
     allowIncomplete,
+    clickOnly: Boolean(rule.clickOnly || rule.mirrored || challenge.clickOnly || challenge.mirrored),
+    inputMode: body.inputMode,
     maxKeyTimestampMs: token.limitMs + 2_000,
   });
   if (!validation.valid) {
@@ -1022,6 +1063,10 @@ v14Routes.post('/custom/finish', async (c) => {
       timeMs < challenge.hostTimeMs
   );
 
+  const consumed = await consumeCustomChallengeRaceToken(body.raceId, player.userId);
+  if (!consumed) {
+    return c.json({ error: 'Invalid or used custom challenge raceId.' }, 409);
+  }
   return c.json(
     {
       accepted: true,
@@ -1041,6 +1086,9 @@ v14Routes.post('/custom/finish', async (c) => {
     },
     200
   );
+  } finally {
+    await redis.del(customInflightKey).catch(() => undefined);
+  }
 });
 
 v14Routes.post('/custom/publish-post', async (c) => {

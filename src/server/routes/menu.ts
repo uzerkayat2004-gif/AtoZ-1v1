@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { context, reddit } from '@devvit/web/server';
 import type { UiResponse } from '@devvit/web/shared';
 import { formatMs } from '../../shared/typingEngine';
+import { deliverCupReminder, scheduleTestCupReminder } from '../core/cupReminder';
 import { runDailyPostJob } from '../core/dailyPostJob';
 import { createDemoPost, pinTodaysDailyPost } from '../core/post';
 import { listPendingFlaggedRuns } from '../core/redisStore';
@@ -163,5 +164,58 @@ menu.post('/pin-today', async (c) => {
   } catch (error) {
     console.error('[daily-pin] Error in /internal/menu/pin-today:', error);
     return c.json<UiResponse>({ showToast: "Failed to pin today's AtoZ post." }, 400);
+  }
+});
+
+menu.post('/test-cup-reminder', async (c) => {
+  try {
+    if (!(await isCurrentUserModerator())) {
+      return c.json<UiResponse>({ showToast: 'Moderator permissions required.' }, 403);
+    }
+    const userId = context.userId;
+    const username = (await reddit.getCurrentUsername().catch(() => undefined)) ?? context.username;
+    if (!userId || !username) {
+      return c.json<UiResponse>({ showToast: 'Log in required to test Cup reminder.' }, 401);
+    }
+    try {
+      const scheduled = await scheduleTestCupReminder({
+        userId,
+        username,
+        delayMs: 5000,
+      });
+      return c.json<UiResponse>(
+        {
+          showToast: {
+            appearance: 'success',
+            text: `Scheduled test Cup reminder for u/${username} in 5s (job ${scheduled.jobId}). Check your inbox & logs!`,
+          },
+        },
+        200
+      );
+    } catch (schedErr) {
+      // Fallback: deliver directly so mods can still verify PM delivery even if scheduler rejects short delay
+      const detail = schedErr instanceof Error ? schedErr.message : String(schedErr);
+      console.warn(`[cup-reminder] user=${username} result=test_schedule_fallback detail=${detail}`);
+      const res = await deliverCupReminder({
+        userId,
+        username,
+        targetDayKey: new Date().toISOString().slice(0, 10),
+        kind: 'test',
+      });
+      return c.json<UiResponse>(
+        {
+          showToast: {
+            appearance: res.sent ? 'success' : 'neutral',
+            text: res.sent
+              ? `Sent test Cup reminder PM directly to u/${username}.`
+              : `Test Cup reminder failed: ${res.result}`,
+          },
+        },
+        200
+      );
+    }
+  } catch (error) {
+    console.error('[cup-reminder] Error in /internal/menu/test-cup-reminder:', error);
+    return c.json<UiResponse>({ showToast: 'Failed to trigger test Cup reminder.' }, 400);
   }
 });

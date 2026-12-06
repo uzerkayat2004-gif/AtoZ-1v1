@@ -63,6 +63,7 @@ export function CupCeremonyModal({
       void soundEngine.playVoiceLine('cup_ceremony_close', {
         captionOverride: medalLine,
         skippable: true,
+        lossDeckContextKey: `cup-ceremony:${dayKey}`,
       });
     }
 
@@ -70,7 +71,7 @@ export function CupCeremonyModal({
       soundEngine.stopActiveVoice();
       soundEngine.setLobbyMusicWanted(true, 400);
     };
-  }, [audioProfile, open, outcome, profile]);
+  }, [audioProfile, dayKey, open, outcome, profile]);
 
   if (!open || !outcome || !profile) return null;
 

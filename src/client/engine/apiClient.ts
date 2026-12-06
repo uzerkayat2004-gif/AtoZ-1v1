@@ -27,6 +27,7 @@ import type {
   PlayerProfile,
   QueueStatusResponse,
   QueueType,
+  RaceInputMode,
   RaceStartRequest,
   RaceStartResponse,
   RankedStanding,
@@ -212,15 +213,28 @@ export const apiClient = {
       3
     );
   },
-  joinQueue(queue: QueueType): Promise<QueueStatusResponse> {
+  joinQueue(queue: QueueType, opts?: { away?: boolean | undefined }): Promise<QueueStatusResponse> {
     return fetchJson<QueueStatusResponse>('/api/queue/join', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ queue }),
+      body: JSON.stringify({ queue, ...(typeof opts?.away === 'boolean' ? { away: opts.away } : {}) }),
     });
   },
-  getQueueStatus(): Promise<QueueStatusResponse> {
-    return fetchJson<QueueStatusResponse>('/api/queue/status', { cache: 'no-store' });
+  getQueueStatus(opts?: { away?: boolean | undefined }): Promise<QueueStatusResponse> {
+    const qs = typeof opts?.away === 'boolean' ? `?away=${opts.away ? '1' : '0'}` : '';
+    return fetchJson<QueueStatusResponse>(`/api/queue/status${qs}`, { cache: 'no-store' });
+  },
+  leaveQueueKeepalive(): void {
+    try {
+      void fetch('/api/queue/leave', {
+        method: 'POST',
+        keepalive: true,
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+    } catch {
+      // Ignore keepalive unload errors
+    }
   },
   acceptBotMatch(): Promise<{ match: MatchState }> {
     return fetchJson<{ match: MatchState }>('/api/queue/accept-bot', {
@@ -283,6 +297,7 @@ export const apiClient = {
     keyLog: KeyLogEntry[];
     falseStarted: boolean;
     timedOut: boolean;
+    inputMode?: RaceInputMode | undefined;
   }): Promise<{ match: MatchState; serverNow: number }> {
     return fetchJson<{ match: MatchState; serverNow: number }>(
       '/api/match/finish',
@@ -306,6 +321,16 @@ export const apiClient = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ matchId }),
+    });
+  },
+  setMatchPresence(
+    matchId: string,
+    hidden: boolean
+  ): Promise<{ match: MatchState; serverNow: number }> {
+    return fetchJson<{ match: MatchState; serverNow: number }>('/api/match/presence', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ matchId, hidden }),
     });
   },
   sendEmote(matchId: string, emote: MatchEmote): Promise<{ ok: boolean }> {
@@ -363,6 +388,27 @@ export const apiClient = {
   getCupState(dayKey?: string): Promise<CupTournamentView> {
     const qs = dayKey ? `?dayKey=${encodeURIComponent(dayKey)}` : '';
     return fetchJson<CupTournamentView>(`/api/cup/state${qs}`, { cache: 'no-store' }, 2);
+  },
+  getCupReminder(): Promise<{
+    reminded: boolean;
+    targetDayKey: string | null;
+    fireAtMs: number | null;
+    preFireAtMs: number | null;
+  }> {
+    return fetchJson('/api/cup/reminder', { cache: 'no-store' });
+  },
+  setCupReminder(enabled: boolean): Promise<{
+    ok: boolean;
+    reminded: boolean;
+    targetDayKey: string;
+    fireAtMs: number;
+    preFireAtMs: number | null;
+  }> {
+    return fetchJson('/api/cup/reminder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled }),
+    });
   },
   joinCup(dayKey?: string): Promise<CupTournamentView> {
     return fetchJson<CupTournamentView>('/api/cup/join', {
@@ -738,6 +784,7 @@ export const apiClient = {
     mistakes: number;
     falseStarted: boolean;
     timedOut?: boolean | undefined;
+    inputMode?: RaceInputMode | undefined;
   }): Promise<{
     accepted: boolean;
     isHostSetup: boolean;

@@ -58,6 +58,9 @@
       "update-pinned-results": {
         "endpoint": "/internal/update-pinned-results",
         "cron": "*/5 * * * *"
+      },
+      "cup-reminder": {
+        "endpoint": "/internal/cup-reminder"
       }
     }
   },
@@ -83,6 +86,13 @@
         "location": "subreddit",
         "forUserType": "moderator",
         "endpoint": "/internal/menu/create-demo"
+      },
+      {
+        "label": "AtoZ: send test Cup reminder now",
+        "description": "Schedule a Daily Cup reminder to fire in 5 seconds for testing on this subreddit",
+        "location": "subreddit",
+        "forUserType": "moderator",
+        "endpoint": "/internal/menu/test-cup-reminder"
       },
       {
         "label": "AtoZ: review flagged runs",
