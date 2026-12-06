@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { showToast } from '@devvit/web/client';
-import { Check, Copy, Download, FileText, Share2, X } from 'lucide-react';
+import { Check, Copy, Download, Share2, X } from 'lucide-react';
 import {
   detectShareImageCapabilities,
   getOrderedResultImageActions,
@@ -53,7 +53,7 @@ export function ResultImageActions({ spec, compact = false }: ResultImageActions
         setStatusNotice((prev) => (prev === outcome.toast ? null : prev));
       }, 3200);
     } catch {
-      const msg = 'Image action failed — try Copy text instead.';
+      const msg = 'Image action failed — try Download or Share instead.';
       setStatusNotice(msg);
       try {
         showToast(msg);
@@ -67,29 +67,20 @@ export function ResultImageActions({ spec, compact = false }: ResultImageActions
 
   const labelFor = (action: ShareImageActionId): string => {
     if (action === 'share') return 'Share';
-    if (action === 'download') return caps.isMobile ? 'Save image' : 'Download';
-    if (action === 'copy-image') return 'Copy image';
-    return 'Copy text';
+    if (action === 'download') return 'Download';
+    return 'Copy image';
   };
 
   const iconFor = (action: ShareImageActionId) => {
     if (action === 'share') return <Share2 className="h-4 w-4 shrink-0" />;
     if (action === 'download') return <Download className="h-4 w-4 shrink-0" />;
-    if (action === 'copy-image') return <Copy className="h-4 w-4 shrink-0" />;
-    return <FileText className="h-4 w-4 shrink-0" />;
+    return <Copy className="h-4 w-4 shrink-0" />;
   };
 
   return (
     <div className="space-y-1.5" data-testid="result-image-actions">
-      <div
-        className={
-          caps.isMobile
-            ? 'flex flex-col gap-2'
-            : 'flex flex-wrap items-center gap-2'
-        }
-      >
-        {orderedActions.map((action, idx) => {
-          const isMobilePrimaryShare = caps.isMobile && action === 'share' && idx === 0;
+      <div className="flex items-center gap-2">
+        {orderedActions.map((action) => {
           const isBusy = busyAction === action;
           return (
             <button
@@ -98,20 +89,12 @@ export function ResultImageActions({ spec, compact = false }: ResultImageActions
               disabled={Boolean(busyAction)}
               onClick={() => void handleAction(action)}
               data-action-id={action}
-              className={
-                isMobilePrimaryShare
-                  ? 'btn btn-primary w-full py-3 text-sm font-black'
-                  : `btn btn-secondary ${
-                      caps.isMobile
-                        ? 'w-full py-2.5 text-xs'
-                        : compact
-                          ? 'btn-sm text-xs'
-                          : 'px-3 py-2 text-xs'
-                    }`
-              }
+              className={`btn btn-secondary min-w-0 flex-1 whitespace-nowrap ${
+                compact ? 'btn-sm px-2 text-xs' : 'px-2.5 py-2 text-xs'
+              }`}
             >
               {iconFor(action)}
-              <span>{isBusy ? 'Working…' : labelFor(action)}</span>
+              <span className="truncate">{isBusy ? 'Working…' : labelFor(action)}</span>
             </button>
           );
         })}

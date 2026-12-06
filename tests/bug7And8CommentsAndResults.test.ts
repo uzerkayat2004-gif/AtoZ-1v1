@@ -110,15 +110,16 @@ describe('Bug 6, Bug 7 & Bug 8: Audio error telemetry, Suggestion replies & Pinn
     expect(res.commentId).toBe('t1_reply_42');
   });
 
-  it('Bug 7: handles user posting not allowed, missing pinned ID, and thrown USER error without falling back to APP, and logs every reason', async () => {
+  it('Bug 7: falls back to attributed APP reply when USER posting is blocked, returns CLIPBOARD only on real failure, and logs every reason', async () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const { submitChallengeSuggestionComment } = await import(
       '../src/server/core/redditHelpers'
     );
 
-    // 1. User posting not allowed (allowRunAsUser = false)
+    // 1. User posting not allowed (allowRunAsUser = false) -> falls back to APP reply with user credit
     const exec = vi.fn();
-    const denied = await submitChallengeSuggestionComment({
+    const appCalls: Array<{ id: string; text: string; runAs: 'APP' }> = [];
+    const fallbackFromDenied = await submitChallengeSuggestionComment({
       postId: 't3_today_post',
       pinnedCommentId: 't1_today_pinned',
       username: 'uzkay2525',
@@ -127,11 +128,21 @@ describe('Bug 6, Bug 7 & Bug 8: Audio error telemetry, Suggestion replies & Pinn
       limitSec: 15,
       allowRunAsUser: false,
       executor: exec,
+      appExecutor: async (opts) => {
+        appCalls.push(opts);
+        return { id: 't1_app_fallback_1', authorName: 'atoz-1v1' };
+      },
     });
     expect(exec).not.toHaveBeenCalled();
-    expect(denied.postedAs).toBe('CLIPBOARD');
-    expect(denied.parentId).toBeNull();
-    expect(denied.reason).toBe('user_actions_not_allowed');
+    expect(appCalls).toHaveLength(1);
+    expect(appCalls[0]!.id).toBe('t1_today_pinned');
+    expect(appCalls[0]!.text).toBe(
+      'Suggested by u/uzkay2525\n!challenge mode=solo | rule=classic | limit=15s'
+    );
+    expect(fallbackFromDenied.postedAs).toBe('APP');
+    expect(fallbackFromDenied.parentId).toBe('t1_today_pinned');
+    expect(fallbackFromDenied.commentId).toBe('t1_app_fallback_1');
+    expect(fallbackFromDenied.reason).toBe('user_actions_not_allowed');
     expect(warnSpy).toHaveBeenCalledWith(
       expect.stringContaining('[comment-error] flow=suggest')
     );
@@ -139,7 +150,7 @@ describe('Bug 6, Bug 7 & Bug 8: Audio error telemetry, Suggestion replies & Pinn
       expect.stringContaining('reason=user_actions_not_allowed')
     );
 
-    // 2. Missing pinned comment ID -> never posts top-level on t3_post
+    // 2. Missing pinned comment ID -> never posts top-level on t3_post, returns CLIPBOARD
     const missingPinned = await submitChallengeSuggestionComment({
       postId: 't3_today_post',
       pinnedCommentId: null,
@@ -157,9 +168,12 @@ describe('Bug 6, Bug 7 & Bug 8: Audio error telemetry, Suggestion replies & Pinn
       expect.stringContaining('reason=missing_pinned_comment_id')
     );
 
-    // 3. submitComment({ runAs: 'USER' }) throws -> returns CLIPBOARD, never retries as APP, logs error reason
+    // 3. Both USER and APP fallback throw -> returns CLIPBOARD and logs real reason
     const throwingExec = vi.fn(async () => {
       throw new Error('User actions not approved');
+    });
+    const throwingAppExec = vi.fn(async () => {
+      throw new Error('Reddit comment endpoint down');
     });
     const failed = await submitChallengeSuggestionComment({
       postId: 't3_today_post',
@@ -170,12 +184,17 @@ describe('Bug 6, Bug 7 & Bug 8: Audio error telemetry, Suggestion replies & Pinn
       limitSec: 30,
       allowRunAsUser: true,
       executor: throwingExec,
+      appExecutor: throwingAppExec,
     });
     expect(throwingExec).toHaveBeenCalledTimes(1);
+    expect(throwingAppExec).toHaveBeenCalledTimes(1);
     expect(failed.postedAs).toBe('CLIPBOARD');
-    expect(failed.reason).toBe('submit_comment_failed');
+    expect(failed.reason).toBe('app_fallback_failed');
     expect(warnSpy).toHaveBeenCalledWith(
       expect.stringContaining('detail=User actions not approved')
+    );
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining('reason=app_fallback_failed')
     );
   });
 

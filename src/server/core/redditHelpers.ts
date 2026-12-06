@@ -4,6 +4,7 @@ import { getAtoZDayIndex, getDailyMetadata, getUtcMonthKey } from '../../shared/
 import {
   applyCommunityChallengeToMetadata,
   buildWordleEmojiGrid,
+  formatAppAttributedSuggestionComment,
   formatChallengeSuggestionComment,
   formatPinnedDailyResultsComment,
   formatWordleResultComment,
@@ -280,6 +281,15 @@ export type UserCommentExecutor = (opts: {
   id: string;
   authorName?: string | undefined;
   delete?: () => Promise<void>;
+}>;
+
+export type SuggestAppCommentExecutor = (opts: {
+  id: string;
+  text: string;
+  runAs: 'APP';
+}) => Promise<{
+  id: string;
+  authorName?: string | undefined;
 }>;
 
 /**
@@ -866,8 +876,9 @@ export async function submitChallengeSuggestionComment(params: {
   name?: string | undefined;
   allowRunAsUser: boolean;
   executor?: UserCommentExecutor | undefined;
+  appExecutor?: SuggestAppCommentExecutor | undefined;
 }): Promise<{
-  postedAs: 'USER' | 'CLIPBOARD';
+  postedAs: 'USER' | 'APP' | 'CLIPBOARD';
   parentId: string | null;
   commentId: string | null;
   commentText: string;
@@ -908,13 +919,61 @@ export async function submitChallengeSuggestionComment(params: {
     executor: params.executor,
   });
 
-  return {
-    postedAs: outcome.postedAs,
-    parentId: outcome.postedAs === 'USER' ? candidatePinnedId : null,
-    commentId: outcome.commentId,
-    commentText: command,
-    reason: outcome.reason,
-  };
+  if (outcome.postedAs === 'USER') {
+    return {
+      postedAs: 'USER',
+      parentId: candidatePinnedId,
+      commentId: outcome.commentId,
+      commentText: command,
+    };
+  }
+
+  // When Reddit blocks runAs: 'USER' (e.g. unpublished/unapproved app or silent app downgrade),
+  // fall back to posting the reply as the APP under today's pinned comment with explicit user credit.
+  const attributedText = formatAppAttributedSuggestionComment(params.username, command);
+  const runAppSubmit: SuggestAppCommentExecutor =
+    params.appExecutor ??
+    (async (opts) => {
+      const created = await reddit.submitComment({
+        id: opts.id as `t1_${string}`,
+        text: opts.text,
+        runAs: 'APP',
+      });
+      return {
+        id: created.id,
+        authorName: created.authorName,
+      };
+    });
+
+  try {
+    const appCreated = await runAppSubmit({
+      id: candidatePinnedId,
+      text: attributedText,
+      runAs: 'APP',
+    });
+    console.info(
+      `[comment-info] flow=suggest user=${params.username} targetId=${candidatePinnedId} commentId=${appCreated.id} postedAs=APP fallbackFrom=${outcome.reason ?? 'user_blocked'}`
+    );
+    return {
+      postedAs: 'APP',
+      parentId: candidatePinnedId,
+      commentId: appCreated.id,
+      commentText: attributedText,
+      reason: outcome.reason,
+    };
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    console.warn(
+      `[comment-error] flow=suggest user=${params.username} targetId=${candidatePinnedId} reason=app_fallback_failed userReason=${outcome.reason ?? 'unknown'} detail=${detail}`
+    );
+    return {
+      postedAs: 'CLIPBOARD',
+      parentId: null,
+      commentId: null,
+      commentText: command,
+      reason: 'app_fallback_failed',
+    };
+  }
 }
 
 export async function pickTopChallengeSuggestionFromPost(
@@ -961,7 +1020,7 @@ export async function pickTopChallengeSuggestionFromPost(
       const author = c.authorName?.trim();
       if (!author || author === '[deleted]' || author === 'AutoModerator') continue;
       const parsed = parseAndValidateChallengeComment({
-        body: c.body.split('\n')[0] ?? c.body,
+        body: c.body,
         authorUsername: author,
         authorUserId: c.authorId,
         commentId: c.id,

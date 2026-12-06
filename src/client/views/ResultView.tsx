@@ -233,6 +233,12 @@ export function ResultView({
   const [sharePreviewUrl, setSharePreviewUrl] = useState<string | null>(null);
 
   useEffect(() => {
+    if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+  }, []);
+
+  useEffect(() => {
     return () => {
       if (sharePreviewUrl) URL.revokeObjectURL(sharePreviewUrl);
     };
@@ -1032,13 +1038,46 @@ export function ResultView({
               </div>
             )}
 
-            <div className="flex flex-col gap-2">
+            <div className="flex flex-col gap-2" data-testid="result-primary-actions">
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={onPlayAgain}
+                  className="btn btn-primary"
+                  data-testid="result-play-again-btn"
+                >
+                  <RotateCcw className="h-4 w-4" />
+                  Play again
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenBoards}
+                  className="btn btn-secondary"
+                  data-testid="result-boards-btn"
+                >
+                  <Trophy className="h-4 w-4" />
+                  Boards
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={onBackHome}
+                className="btn btn-primary w-full"
+                data-testid="result-back-btn"
+              >
+                <ArrowLeft className="h-4 w-4" />
+                Back
+              </button>
+            </div>
+
+            <div className="flex flex-col gap-2" data-testid="result-share-actions">
               {canPostDailyResult && (
                 <button
                   type="button"
                   disabled={sharing || postedTodayState || data.sharedToday}
                   onClick={handleShare}
                   className="btn btn-secondary w-full"
+                  data-testid="result-post-btn"
                 >
                   {postedTodayState || data.sharedToday ? (
                     <>
@@ -1058,18 +1097,13 @@ export function ResultView({
                 disabled={copyingCard}
                 onClick={() => void handleCopyCard()}
                 className="btn btn-secondary w-full"
+                data-testid="result-preview-card-btn"
               >
                 <ImageIcon className="h-4 w-4" />
                 {copyingCard ? 'Preparing card...' : 'Preview Result Card (1080×1350)'}
               </button>
               <ResultImageActions spec={soloImageSpec} />
             </div>
-
-            {isDailySolo && (
-              <TomorrowChallengePromptCard onOpen={() => setSuggestOpen(true)} />
-            )}
-
-            <SuggestChallengeModal open={suggestOpen} onClose={() => setSuggestOpen(false)} />
 
             {cardCopyMsg && (
               <div className="rounded-xl bg-accent/12 px-3 py-2 text-xs font-semibold text-accent">
@@ -1101,22 +1135,13 @@ export function ResultView({
 
             {shareError && <div className="text-xs font-semibold text-danger">{shareError}</div>}
 
-            <div className="flex flex-col gap-2">
-              <div className="grid grid-cols-2 gap-2">
-                <button type="button" onClick={onPlayAgain} className="btn btn-primary">
-                  <RotateCcw className="h-4 w-4" />
-                  {mode === 'solo-daily' ? 'Play again (practice)' : 'Sprint again'}
-                </button>
-                <button type="button" onClick={onOpenBoards} className="btn btn-secondary">
-                  <Trophy className="h-4 w-4" />
-                  Boards
-                </button>
+            {isDailySolo && (
+              <div data-testid="result-tomorrow-challenge-box">
+                <TomorrowChallengePromptCard onOpen={() => setSuggestOpen(true)} />
               </div>
-              <button type="button" onClick={onBackHome} className="btn btn-ghost w-full">
-                <ArrowLeft className="h-4 w-4" />
-                Back
-              </button>
-            </div>
+            )}
+
+            <SuggestChallengeModal open={suggestOpen} onClose={() => setSuggestOpen(false)} />
           </div>
         </div>
 
@@ -1168,14 +1193,20 @@ export function ResultView({
                 </div>
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-2">
-              <button type="button" onClick={onBackHome} className="btn btn-secondary">
+            <div className="flex flex-col gap-2">
+              <div className="grid grid-cols-2 gap-2">
+                <button type="button" onClick={onPlayAgain} className="btn btn-primary">
+                  <RotateCcw className="h-4 w-4" />
+                  Play again
+                </button>
+                <button type="button" onClick={onOpenBoards} className="btn btn-secondary">
+                  <Trophy className="h-4 w-4" />
+                  Boards
+                </button>
+              </div>
+              <button type="button" onClick={onBackHome} className="btn btn-primary w-full">
                 <ArrowLeft className="h-4 w-4" />
                 Back
-              </button>
-              <button type="button" onClick={onPlayAgain} className="btn btn-primary">
-                <RotateCcw className="h-4 w-4" />
-                Rematch Bot
               </button>
             </div>
           </div>
@@ -1302,6 +1333,15 @@ export function ResultView({
             <div className="flex flex-col gap-2">
               <button
                 type="button"
+                onClick={onBackHome}
+                className="btn btn-primary w-full"
+                data-testid="result-back-btn"
+              >
+                <ArrowLeft className="h-4 w-4" />
+                Back
+              </button>
+              <button
+                type="button"
                 disabled={sharing || postedTodayState}
                 onClick={() =>
                   openPostResultPreview(
@@ -1342,13 +1382,9 @@ export function ResultView({
                 className="btn btn-secondary w-full"
               >
                 <ImageIcon className="h-4 w-4" />
-                {response.isChampion ? 'Preview Champion Card (1080×1350)' : 'Preview Card (1080×1350)'}
+                {response.isChampion ? 'Preview Champion Card (1080×1350)' : 'Preview Result Card (1080×1350)'}
               </button>
               <ResultImageActions spec={cupImageSpec} />
-              <button type="button" onClick={onBackHome} className="btn btn-primary w-full">
-                <Trophy className="h-4 w-4" />
-                Back to Cup Bracket
-              </button>
             </div>
 
             {clipboardFallbackText && (
@@ -1531,6 +1567,28 @@ export function ResultView({
             </div>
 
             <div className="flex flex-col gap-2">
+              <div className="grid grid-cols-2 gap-2">
+                <button type="button" onClick={onPlayAgain} className="btn btn-primary">
+                  <RotateCcw className="h-4 w-4" />
+                  Play again
+                </button>
+                <button type="button" onClick={onOpenBoards} className="btn btn-secondary">
+                  <Trophy className="h-4 w-4" />
+                  Boards
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={onBackHome}
+                className="btn btn-primary w-full"
+                data-testid="result-back-btn"
+              >
+                <ArrowLeft className="h-4 w-4" />
+                Back
+              </button>
+            </div>
+
+            <div className="flex flex-col gap-2">
               <button
                 type="button"
                 disabled={sharing || postedTodayState}
@@ -1574,25 +1632,9 @@ export function ResultView({
                 className="btn btn-secondary w-full"
               >
                 <ImageIcon className="h-4 w-4" />
-                {copyingCard ? 'Preparing card...' : 'Preview Card (1080×1350)'}
+                {copyingCard ? 'Preparing card...' : 'Preview Result Card (1080×1350)'}
               </button>
               <ResultImageActions spec={twistImageSpec} />
-
-              <button type="button" onClick={onPlayAgain} className="btn btn-primary w-full">
-                <RotateCcw className="h-4 w-4" />
-                Play Twist Again
-              </button>
-
-              <div className="grid grid-cols-2 gap-2">
-                <button type="button" onClick={onOpenBoards} className="btn btn-secondary">
-                  <Trophy className="h-4 w-4" />
-                  Boards
-                </button>
-                <button type="button" onClick={onBackHome} className="btn btn-secondary">
-                  <ArrowLeft className="h-4 w-4" />
-                  Home
-                </button>
-              </div>
             </div>
 
             {sharedComment && (
@@ -1781,6 +1823,28 @@ export function ResultView({
             </div>
 
             <div className="flex flex-col gap-2">
+              <div className="grid grid-cols-2 gap-2">
+                <button type="button" onClick={onPlayAgain} className="btn btn-primary">
+                  <RotateCcw className="h-4 w-4" />
+                  Play again
+                </button>
+                <button type="button" onClick={onOpenBoards} className="btn btn-secondary">
+                  <Trophy className="h-4 w-4" />
+                  Boards
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={onBackHome}
+                className="btn btn-primary w-full"
+                data-testid="result-back-btn"
+              >
+                <ArrowLeft className="h-4 w-4" />
+                Back
+              </button>
+            </div>
+
+            <div className="flex flex-col gap-2">
               <button
                 type="button"
                 disabled={sharing || postedTodayState}
@@ -1818,22 +1882,6 @@ export function ResultView({
               </button>
 
               <ResultImageActions spec={trollImageSpec} />
-
-              <button type="button" onClick={onPlayAgain} className="btn btn-primary w-full">
-                <RotateCcw className="h-4 w-4" />
-                Play Troll Again
-              </button>
-
-              <div className="grid grid-cols-2 gap-2">
-                <button type="button" onClick={onOpenBoards} className="btn btn-secondary">
-                  <Trophy className="h-4 w-4" />
-                  Boards
-                </button>
-                <button type="button" onClick={onBackHome} className="btn btn-secondary">
-                  <ArrowLeft className="h-4 w-4" />
-                  Home
-                </button>
-              </div>
             </div>
 
             {sharedComment && (
@@ -2010,31 +2058,32 @@ export function ResultView({
             </div>
 
             <div className="flex flex-col gap-2">
-              <ResultImageActions spec={customImageSpec} />
-              {onOpenCustomChallenge && (
-                <button
-                  type="button"
-                  onClick={() => onOpenCustomChallenge(data.view)}
-                  className="btn btn-primary w-full"
-                >
-                  <Trophy className="h-4 w-4" />
-                  {data.isHostSetup && data.passed
-                    ? 'Open Challenge & Share'
-                    : 'View Challenge Standings'}
+              <div className={onOpenCustomChallenge ? 'grid grid-cols-2 gap-2' : 'flex flex-col gap-2'}>
+                <button type="button" onClick={onPlayAgain} className="btn btn-primary">
+                  <RotateCcw className="h-4 w-4" />
+                  Play again
                 </button>
-              )}
-              <button type="button" onClick={onPlayAgain} className="btn btn-secondary w-full">
-                <RotateCcw className="h-4 w-4" />
-                {data.isHostSetup && !data.passed
-                  ? 'Retry Setting Time'
-                  : data.isHostReplay && data.view.hostBeatenByUsername
-                    ? 'Try Again'
-                    : 'Race Again'}
-              </button>
-              <button type="button" onClick={onBackHome} className="btn btn-ghost w-full">
+                {onOpenCustomChallenge && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenCustomChallenge(data.view)}
+                    className="btn btn-secondary"
+                  >
+                    <Trophy className="h-4 w-4" />
+                    {data.isHostSetup && data.passed ? 'Open & Share' : 'Standings'}
+                  </button>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={onBackHome}
+                className="btn btn-primary w-full"
+                data-testid="result-back-btn"
+              >
                 <ArrowLeft className="h-4 w-4" />
-                Home
+                Back
               </button>
+              <ResultImageActions spec={customImageSpec} />
             </div>
           </div>
         </div>
@@ -2095,15 +2144,20 @@ export function ResultView({
             </div>
 
             <div className="flex flex-col gap-2">
-              <ResultImageActions spec={friendGhostImageSpec} />
               <button type="button" onClick={onPlayAgain} className="btn btn-primary w-full">
                 <RotateCcw className="h-4 w-4" />
-                Race Ghost Again
+                Play again
               </button>
-              <button type="button" onClick={onBackHome} className="btn btn-secondary w-full">
+              <button
+                type="button"
+                onClick={onBackHome}
+                className="btn btn-primary w-full"
+                data-testid="result-back-btn"
+              >
                 <ArrowLeft className="h-4 w-4" />
-                Back Home
+                Back
               </button>
+              <ResultImageActions spec={friendGhostImageSpec} />
             </div>
           </div>
         </div>
@@ -2531,6 +2585,59 @@ export function ResultView({
           )}
 
           <div className="flex flex-col gap-2">
+            {canRematch && onRematchReady && (
+              <button
+                type="button"
+                disabled={selfRematched}
+                onClick={() => void handleRematchClick()}
+                className="btn btn-primary w-full"
+              >
+                <Swords className="h-4 w-4" />
+                {selfRematched
+                  ? oppRematched
+                    ? 'Starting Rematch...'
+                    : `Rematch Requested (${rematchLeftSec}s)`
+                  : oppRematched
+                    ? `Accept Rematch (${rematchLeftSec}s)`
+                    : `Rematch (${rematchLeftSec}s)`}
+              </button>
+            )}
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={onNextOpponent ?? onPlayAgain}
+                className="btn btn-primary"
+                data-testid="result-play-again-btn"
+              >
+                {onNextOpponent ? (
+                  <>
+                    {isWinStreakMode ? 'Next Opponent' : 'Play again'}
+                    <ArrowRight className="h-4 w-4" />
+                  </>
+                ) : (
+                  <>
+                    <RotateCcw className="h-4 w-4" />
+                    Play again
+                  </>
+                )}
+              </button>
+              <button type="button" onClick={onOpenBoards} className="btn btn-secondary">
+                <Trophy className="h-4 w-4" />
+                Boards
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={onBackHome}
+              className="btn btn-primary w-full"
+              data-testid="result-back-btn"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              Back
+            </button>
+          </div>
+
+          <div className="flex flex-col gap-2">
             {canShareMatchDaily && (
               <button
                 type="button"
@@ -2563,10 +2670,6 @@ export function ResultView({
             <ResultImageActions spec={matchImageSpec} />
           </div>
 
-          {isDailyMatch && <TomorrowChallengePromptCard onOpen={() => setSuggestOpen(true)} />}
-
-          <SuggestChallengeModal open={suggestOpen} onClose={() => setSuggestOpen(false)} />
-
           {cardCopyMsg && (
             <div className="rounded-xl bg-accent/12 px-3 py-2 text-xs font-semibold text-accent">
               {cardCopyMsg}
@@ -2593,41 +2696,13 @@ export function ResultView({
           )}
           {shareError && <div className="text-xs font-semibold text-danger">{shareError}</div>}
 
-          <div className="flex flex-col gap-2">
-            {canRematch && onRematchReady && (
-              <button
-                type="button"
-                disabled={selfRematched}
-                onClick={() => void handleRematchClick()}
-                className="btn btn-primary w-full"
-              >
-                <Swords className="h-4 w-4" />
-                {selfRematched
-                  ? oppRematched
-                    ? 'Starting Rematch...'
-                    : `Rematch Requested (${rematchLeftSec}s)`
-                  : oppRematched
-                    ? `Accept Rematch (${rematchLeftSec}s)`
-                    : `Rematch (${rematchLeftSec}s)`}
-              </button>
-            )}
-            {onNextOpponent && (
-              <button type="button" onClick={onNextOpponent} className="btn btn-secondary w-full">
-                {isWinStreakMode ? 'Next Opponent' : 'Find New Opponent'}
-                <ArrowRight className="h-4 w-4" />
-              </button>
-            )}
-            <div className="grid grid-cols-2 gap-2">
-              <button type="button" onClick={onOpenBoards} className="btn btn-secondary">
-                <Trophy className="h-4 w-4" />
-                Boards
-              </button>
-              <button type="button" onClick={onBackHome} className="btn btn-secondary">
-                <ArrowLeft className="h-4 w-4" />
-                Back
-              </button>
+          {isDailyMatch && (
+            <div data-testid="result-tomorrow-challenge-box">
+              <TomorrowChallengePromptCard onOpen={() => setSuggestOpen(true)} />
             </div>
-          </div>
+          )}
+
+          <SuggestChallengeModal open={suggestOpen} onClose={() => setSuggestOpen(false)} />
         </div>
       </div>
 

@@ -1682,7 +1682,8 @@ api.post('/challenge/suggest', async (c) => {
     allowRunAsUser: Boolean(body.allowRunAsUser),
   });
 
-  if (res.postedAs === 'USER') {
+  const posted = res.postedAs === 'USER' || res.postedAs === 'APP';
+  if (posted) {
     const nextCount = await redis.incrBy(dailyKey, 1);
     if (nextCount === 1) {
       await redis.expire(dailyKey, 48 * 3600);
@@ -1691,7 +1692,7 @@ api.post('/challenge/suggest', async (c) => {
 
   return c.json(
     {
-      ok: res.postedAs === 'USER',
+      ok: posted,
       postedAs: res.postedAs,
       parentId: res.parentId,
       commentId: res.commentId,

@@ -51,10 +51,13 @@ export function SuggestChallengeModal({ open, onClose }: SuggestChallengeModalPr
         allowRunAsUser,
       });
 
-      if (res.ok && res.postedAs === 'USER') {
+      if (res.ok && (res.postedAs === 'USER' || res.postedAs === 'APP')) {
         showToast({
           appearance: 'success',
-          text: "Posted your !challenge reply under today's pinned comment!",
+          text:
+            res.postedAs === 'APP'
+              ? "Posted your !challenge suggestion under today's pinned comment (credited to you)!"
+              : "Posted your !challenge reply under today's pinned comment!",
         });
         onClose();
         return;

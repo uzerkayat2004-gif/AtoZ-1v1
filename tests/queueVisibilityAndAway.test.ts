@@ -53,11 +53,21 @@ describe('Bug 4: Queue tab visibility preservation & away match handling', () =>
       hidden: false,
       nowMs: t0 + 8000,
     });
-    expect(returned.status).toBe('countdown');
-    expect(returned.roundStartAt).toBeGreaterThan(t0 + 8000);
+    // Returning clears away state without auto-starting; explicit Start begins countdown.
+    expect(returned.status).toBe('ready-check');
+    expect(returned.awayBy?.['away-p']).toBe(false);
+    expect(returned.awayDeadlineAt).toBeUndefined();
+
+    const started = markPlayerReadyInState({
+      state: returned,
+      userId: 'away-p',
+      nowMs: t0 + 9000,
+    });
+    expect(started.status).toBe('countdown');
+    expect(started.roundStartAt).toBeGreaterThan(t0 + 9000);
   });
 
-  it('holds bot match in ready-check when human is away and starts on return', () => {
+  it('holds bot match in ready-check when human is away and waits for explicit Start on return', () => {
     const t0 = 2_000_000;
     const s0 = createInitialReadyState({
       playerIds: ['away-human', 'bot-1'],
@@ -77,8 +87,17 @@ describe('Bug 4: Queue tab visibility preservation & away match handling', () =>
       nowMs: t0 + 4000,
       countdownMs: 3000,
     });
-    expect(returned.status).toBe('countdown');
-    expect(returned.roundStartAt).toBe(t0 + 7000);
+    expect(returned.status).toBe('ready-check');
+    expect(returned.readyBy['away-human']).toBe(false);
+
+    const started = markPlayerReadyInState({
+      state: returned,
+      userId: 'away-human',
+      nowMs: t0 + 5000,
+      countdownMs: 3000,
+    });
+    expect(started.status).toBe('countdown');
+    expect(started.roundStartAt).toBe(t0 + 8000);
   });
 
   it('flashes tab title "Match found! AtoZ 1v1" when hidden and restores original title on return', () => {

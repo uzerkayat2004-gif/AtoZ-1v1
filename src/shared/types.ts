@@ -1388,7 +1388,7 @@ export type ChallengeSuggestRequest = {
 
 export type ChallengeSuggestResponse = {
   ok: boolean;
-  postedAs: 'USER' | 'CLIPBOARD';
+  postedAs: 'USER' | 'APP' | 'CLIPBOARD';
   parentId?: string | null | undefined;
   commentId?: string | null | undefined;
   commentText: string;
