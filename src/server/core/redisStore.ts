@@ -161,6 +161,9 @@ export const REDIS_KEYS = {
   cupSession: (dayKey: string, matchId: string, userId: string) =>
     `cup:session:${dayKey}:${matchId}:${userId}`,
   activeCupSession: (userId: string) => `cup:active:${userId}`,
+  cupReminder: (targetDayKey: string, userId: string) => `cup:reminder:${targetDayKey}:${userId}`,
+  cupReminderSent: (targetDayKey: string, userId: string, kind: string) =>
+    `cup:reminder:sent:${targetDayKey}:${userId}:${kind}`,
   dojoSession: (userId: string) => `dojo:session:${userId}`,
   appPinnedDailyPosts: 'daily:app_pinned_posts',
 };

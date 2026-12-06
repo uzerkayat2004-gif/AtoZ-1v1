@@ -3862,30 +3862,56 @@ function ArenaRoundRunner({
                   </span>
                   <span className="font-mono text-accent">{readyLeftSec}s left</span>
                 </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <div className="subtile flex items-center justify-between gap-2 rounded-xl px-2.5 py-1.5">
-                    <span className="min-w-0 truncate text-xs font-bold text-ink">
+                <div className="grid grid-cols-2 gap-2.5" data-testid="ready-check-tiles">
+                  <div
+                    className="subtile flex min-w-0 flex-col items-center justify-center gap-1.5 rounded-xl px-2.5 py-3 text-center"
+                    data-testid="ready-check-self-tile"
+                  >
+                    <AvatarCircle
+                      username={selfPlayer?.username ?? 'You'}
+                      snoovatarUrl={selfPlayer?.snoovatarUrl}
+                      isBot={Boolean(selfPlayer && 'isBot' in selfPlayer && selfPlayer.isBot)}
+                      size="sm"
+                    />
+                    <span
+                      className="w-full truncate whitespace-nowrap text-xs font-extrabold text-ink"
+                      title={selfPlayer?.username ?? 'You'}
+                    >
                       {selfPlayer?.username ?? 'You'}
                     </span>
                     <span
-                      className={`shrink-0 font-mono text-[11px] font-extrabold ${
+                      className={`whitespace-nowrap font-mono text-[11px] font-extrabold ${
                         selfReady ? 'text-win' : 'text-ink-3'
                       }`}
+                      data-testid="ready-check-self-status"
                     >
                       {selfReady ? 'Ready ✔' : 'Waiting...'}
                     </span>
                   </div>
-                  <div className="subtile flex items-center justify-between gap-2 rounded-xl px-2.5 py-1.5">
-                    <span className="min-w-0 truncate text-xs font-bold text-ink">
+                  <div
+                    className="subtile flex min-w-0 flex-col items-center justify-center gap-1.5 rounded-xl px-2.5 py-3 text-center"
+                    data-testid="ready-check-opp-tile"
+                  >
+                    <AvatarCircle
+                      username={oppPlayer?.username ?? 'Opponent'}
+                      snoovatarUrl={oppPlayer?.snoovatarUrl}
+                      isBot={oppPlayer?.isBot}
+                      size="sm"
+                    />
+                    <span
+                      className="w-full truncate whitespace-nowrap text-xs font-extrabold text-ink"
+                      title={oppPlayer?.username ?? 'Opponent'}
+                    >
                       {oppPlayer?.username ?? 'Opponent'}
                     </span>
                     <span
-                      className={`shrink-0 font-mono text-[11px] font-extrabold ${
+                      className={`whitespace-nowrap font-mono text-[11px] font-extrabold ${
                         oppReady ? 'text-win' : 'text-ink-3'
                       }`}
+                      data-testid="ready-check-opp-status"
                     >
                       {oppPlayer && liveMatch.awayBy?.[oppPlayer.userId]
-                        ? 'Away (tab hidden)...'
+                        ? 'Away...'
                         : oppReady
                           ? 'Ready ✔'
                           : 'Waiting...'}
@@ -4260,34 +4286,58 @@ function ArenaRoundRunner({
               </span>
               <span className="font-mono text-accent">{readyLeftSec}s left</span>
             </div>
-            <div className="grid grid-cols-2 gap-2">
-              <div className="subtile flex items-center justify-between gap-2 rounded-xl px-3 py-2">
-                <span className="min-w-0 break-words text-xs font-bold leading-tight text-ink">
+            <div className="grid grid-cols-2 gap-2.5" data-testid="ready-check-tiles">
+              <div
+                className="subtile flex min-w-0 flex-col items-center justify-center gap-1.5 rounded-xl px-2.5 py-3 text-center"
+                data-testid="ready-check-self-tile"
+              >
+                <AvatarCircle
+                  username={selfPlayer?.username ?? 'You'}
+                  snoovatarUrl={selfPlayer?.snoovatarUrl}
+                  isBot={Boolean(selfPlayer && 'isBot' in selfPlayer && selfPlayer.isBot)}
+                  size="sm"
+                />
+                <span
+                  className="w-full truncate whitespace-nowrap text-xs font-extrabold text-ink"
+                  title={selfPlayer?.username ?? 'You'}
+                >
                   {selfPlayer?.username ?? 'You'}
                 </span>
                 <span
-                  className={`shrink-0 font-mono text-xs font-extrabold ${
+                  className={`whitespace-nowrap font-mono text-xs font-extrabold ${
                     selfReady ? 'text-win' : 'text-ink-3'
                   }`}
+                  data-testid="ready-check-self-status"
                 >
                   {selfReady ? 'Ready ✔' : 'Waiting...'}
                 </span>
               </div>
-              <div className="subtile flex items-center justify-between gap-2 rounded-xl px-3 py-2">
-                <span className="min-w-0 break-words text-xs font-bold leading-tight text-ink">
+              <div
+                className="subtile flex min-w-0 flex-col items-center justify-center gap-1.5 rounded-xl px-2.5 py-3 text-center"
+                data-testid="ready-check-opp-tile"
+              >
+                <AvatarCircle
+                  username={oppPlayer?.username ?? 'Opponent'}
+                  snoovatarUrl={oppPlayer?.snoovatarUrl}
+                  isBot={oppPlayer?.isBot}
+                  size="sm"
+                />
+                <span
+                  className="w-full truncate whitespace-nowrap text-xs font-extrabold text-ink"
+                  title={oppPlayer?.username ?? 'Opponent'}
+                >
                   {oppPlayer?.username ?? 'Opponent'}
                 </span>
                 <span
-                  className={`shrink-0 font-mono text-xs font-extrabold ${
+                  className={`whitespace-nowrap font-mono text-xs font-extrabold ${
                     oppReady ? 'text-win' : 'text-ink-3'
                   }`}
+                  data-testid="ready-check-opp-status"
                 >
                   {oppPlayer && liveMatch.awayBy?.[oppPlayer.userId]
-                    ? 'Away (tab hidden)...'
+                    ? 'Away...'
                     : oppReady
-                      ? oppPlayer?.isBot
-                        ? `${oppPlayer.username} is ready ✔`
-                        : 'Ready ✔'
+                      ? 'Ready ✔'
                       : 'Waiting...'}
                 </span>
               </div>

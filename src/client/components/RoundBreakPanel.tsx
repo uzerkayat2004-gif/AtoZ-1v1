@@ -98,38 +98,44 @@ export function RoundBreakPanel({
 
       {/* Round N times comparison */}
       <div
-        className="grid grid-cols-2 gap-2 text-left"
+        className="grid grid-cols-2 gap-2.5 text-center"
         data-testid="round-break-result"
       >
-        <div className="subtile rounded-xl px-2.5 py-1.5 sm:px-3 sm:py-2">
-          <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-ink-2">
-            <span className="min-w-0 break-words leading-tight">{selfName}</span>
-            <span
-              className={`shrink-0 font-mono text-[10px] font-extrabold ${
-                selfReady ? 'text-win' : 'text-ink-3'
-              }`}
-            >
-              {selfReady ? 'Ready ✔' : 'Break'}
-            </span>
-          </div>
-          <div className="mt-0.5 font-mono text-sm font-extrabold text-ink">
+        <div className="subtile flex min-w-0 flex-col items-center justify-center gap-1 rounded-xl px-2.5 py-2.5">
+          <span
+            className="w-full truncate whitespace-nowrap text-xs font-extrabold text-ink"
+            title={selfName}
+          >
+            {selfName}
+          </span>
+          <span
+            className={`whitespace-nowrap font-mono text-[11px] font-extrabold ${
+              selfReady ? 'text-win' : 'text-ink-3'
+            }`}
+          >
+            {selfReady ? 'Ready ✔' : 'Waiting...'}
+          </span>
+          <div className="font-mono text-sm font-extrabold text-ink">
             {selfTimeMs !== null ? formatMs(selfTimeMs) : 'DNF'}
           </div>
         </div>
 
-        <div className="subtile rounded-xl px-2.5 py-1.5 sm:px-3 sm:py-2">
-          <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-ink-2">
-            <span className="min-w-0 break-words leading-tight">{oppName}</span>
-            <span
-              className={`shrink-0 font-mono text-[10px] font-extrabold ${
-                oppReady ? 'text-win' : 'text-ink-3'
-              }`}
-              data-testid="round-break-opp-status"
-            >
-              {oppReady ? 'Ready ✔' : 'Waiting...'}
-            </span>
-          </div>
-          <div className="mt-0.5 font-mono text-sm font-extrabold text-ink">
+        <div className="subtile flex min-w-0 flex-col items-center justify-center gap-1 rounded-xl px-2.5 py-2.5">
+          <span
+            className="w-full truncate whitespace-nowrap text-xs font-extrabold text-ink"
+            title={oppName}
+          >
+            {oppName}
+          </span>
+          <span
+            className={`whitespace-nowrap font-mono text-[11px] font-extrabold ${
+              oppReady ? 'text-win' : 'text-ink-3'
+            }`}
+            data-testid="round-break-opp-status"
+          >
+            {oppReady ? 'Ready ✔' : 'Waiting...'}
+          </span>
+          <div className="font-mono text-sm font-extrabold text-ink">
             {oppTimeMs !== null ? formatMs(oppTimeMs) : 'DNF'}
           </div>
         </div>

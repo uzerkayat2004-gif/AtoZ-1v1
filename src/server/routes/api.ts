@@ -55,6 +55,11 @@ import type {
   TwistStartResponse,
 } from '../../shared/types';
 import {
+  cancelCupReminder,
+  getCupReminderStatus,
+  setCupReminder,
+} from '../core/cupReminder';
+import {
   abandonActiveCupSession,
   getActiveCupSessionForInit,
   getCupMatchWatchData,
@@ -1744,6 +1749,47 @@ api.get('/cup/state', async (c) => {
   const view = await getCupTournamentView(dayKey, player?.userId ?? null, Date.now());
   c.header('Cache-Control', 'no-store, no-cache, must-revalidate');
   return c.json(view, 200);
+});
+
+api.get('/cup/reminder', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) {
+    return c.json({ reminded: false, targetDayKey: null, fireAtMs: null, preFireAtMs: null }, 200);
+  }
+  const status = await getCupReminderStatus(player.userId, Date.now());
+  c.header('Cache-Control', 'no-store, no-cache, must-revalidate');
+  return c.json(status, 200);
+});
+
+api.post('/cup/reminder', async (c) => {
+  const player = await resolveCurrentRedditPlayer();
+  if (!player) {
+    return c.json({ error: 'Log in required to set a Daily Cup reminder.' }, 401);
+  }
+  const body = await c.req.json<{ enabled?: boolean }>().catch(() => ({ enabled: true }));
+  const enable = body.enabled !== false;
+  try {
+    if (enable) {
+      const res = await setCupReminder({
+        userId: player.userId,
+        username: player.username,
+        nowMs: Date.now(),
+      });
+      return c.json({ ok: true, ...res }, 200);
+    }
+    const res = await cancelCupReminder({
+      userId: player.userId,
+      username: player.username,
+      nowMs: Date.now(),
+    });
+    return c.json({ ok: true, ...res }, 200);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    console.warn(
+      `[cup-reminder] user=${player.username} result=route_error detail=${detail}`
+    );
+    return c.json({ error: 'Unable to update Daily Cup reminder right now.' }, 500);
+  }
 });
 
 api.post('/cup/join', async (c) => {

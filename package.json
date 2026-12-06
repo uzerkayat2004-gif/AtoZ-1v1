@@ -1,7 +1,7 @@
 {
   "private": true,
   "name": "atoz-1v1",
-  "version": "0.0.41",
+  "version": "0.0.42",
   "description": "Race the alphabet. Beat Reddit. Every day. Competitive daily & 1v1 typing game built natively on Reddit Devvit Web.",
   "license": "BSD-3-Clause",
   "type": "module",

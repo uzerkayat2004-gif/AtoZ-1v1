@@ -269,8 +269,8 @@ describe('Fix 3: Rankings > Records writes, reads, and backfill (Sprint PBs, Mos
     expect(cupWins.rows[0]?.score).toBe(1);
   });
 
-  it('wires APP_VERSION to 0.0.41 and credits human wins even vs Smart Bots in matchEngine', () => {
-    expect(APP_VERSION).toBe('0.0.41');
+  it('wires APP_VERSION to 0.0.42 and credits human wins even vs Smart Bots in matchEngine', () => {
+    expect(APP_VERSION).toBe('0.0.42');
     const matchEngineSrc = fs.readFileSync(
       path.resolve(process.cwd(), 'src/server/core/matchEngine.ts'),
       'utf8'

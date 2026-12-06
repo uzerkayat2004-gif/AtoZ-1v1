@@ -389,6 +389,27 @@ export const apiClient = {
     const qs = dayKey ? `?dayKey=${encodeURIComponent(dayKey)}` : '';
     return fetchJson<CupTournamentView>(`/api/cup/state${qs}`, { cache: 'no-store' }, 2);
   },
+  getCupReminder(): Promise<{
+    reminded: boolean;
+    targetDayKey: string | null;
+    fireAtMs: number | null;
+    preFireAtMs: number | null;
+  }> {
+    return fetchJson('/api/cup/reminder', { cache: 'no-store' });
+  },
+  setCupReminder(enabled: boolean): Promise<{
+    ok: boolean;
+    reminded: boolean;
+    targetDayKey: string;
+    fireAtMs: number;
+    preFireAtMs: number | null;
+  }> {
+    return fetchJson('/api/cup/reminder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled }),
+    });
+  },
   joinCup(dayKey?: string): Promise<CupTournamentView> {
     return fetchJson<CupTournamentView>('/api/cup/join', {
       method: 'POST',
